@@ -47,6 +47,7 @@ git init "$WORK_DIR/chat"
 git -C "$WORK_DIR/chat" remote add origin https://github.com/simplex-chat/simplex-chat.git
 git -C "$WORK_DIR/chat" fetch --depth 1 origin "$CHAT_COMMIT"
 git -C "$WORK_DIR/chat" checkout --detach FETCH_HEAD
+git -C "$WORK_DIR/chat" submodule update --init --recursive --depth 1
 python3 "$ROOT_DIR/scripts/ci/verify-sources.py" \
 	"$ROOT_DIR/sources/simplex-chat.lock" "$WORK_DIR/chat/cabal.project" "$MQ_COMMIT"
 
@@ -54,6 +55,7 @@ git init "$WORK_DIR/mq"
 git -C "$WORK_DIR/mq" remote add origin https://github.com/simplex-chat/simplexmq.git
 git -C "$WORK_DIR/mq" fetch --depth 1 origin "$MQ_COMMIT"
 git -C "$WORK_DIR/mq" checkout --detach FETCH_HEAD
+git -C "$WORK_DIR/mq" submodule update --init --recursive --depth 1
 
 # Build simplex-chat for the selected client store; upstream chooses SQLite/
 # SQLCipher or PostgreSQL at compile time. Install the executable, version and
