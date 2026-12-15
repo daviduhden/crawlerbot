@@ -311,7 +311,7 @@ jobs:
       - name: Validate compose configuration and isolation
         run: |
           python scripts/ci/check-compose.py podman-compose.yml
-          if command -v podman-compose >/dev/null 2>&1; then podman-compose config >/dev/null; else podman compose config >/dev/null; fi
+          if command -v podman-compose >/dev/null 2>&1; then podman-compose -f podman-compose.yml config >/dev/null; else podman compose -f podman-compose.yml config >/dev/null; fi
       - name: Build container images (no push)
         run: |
           podman build --pull=missing -f Dockerfile -t crawlerbot-bot-ci .

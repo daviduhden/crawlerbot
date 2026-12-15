@@ -422,6 +422,11 @@ def extract_simplex_links(text):
         return []
     if len(text) > MAX_INPUT_LEN:
         text = text[:MAX_INPUT_LEN]
+    # Reject non-text control bytes instead of silently stripping them; this
+    # prevents a control character from turning an invalid token into a valid
+    # prefix link during recovery.
+    if any((ord(ch) < 32 and ch not in "\t\n\r") or ord(ch) == 127 for ch in text):
+        return []
 
     # Separate concatenated links without spaces: when a user pastes
     # several links stuck together (...1230https://...), text.split()
@@ -496,7 +501,7 @@ def extract_simplex_links(text):
     # Second pass: links obfuscated with spaces (hasObfuscatedSimplexLink)
     # Only if the first pass found no links
     if not links:
-        no_spaces = re.sub(r"\s+", "", text)
+        no_spaces = text.replace(" ", "")
         if len(no_spaces) <= MAX_INPUT_LEN:
             for m in re.finditer(
                 r"(?:simplex:/|https?://[a-zA-Z0-9.-]+/)(?:[gG])#[A-Za-z0-9_-]+(?:\?[a-zA-Z0-9%._~+-=&]+)?",

@@ -411,10 +411,11 @@ def list_managed_links(
     elif not include_revoked:
         clauses.append("state='active'")
     where = ("WHERE " + " AND ".join(clauses)) if clauses else ""
-    rows = conn.execute(
-        f"SELECT * FROM managed_links {where} ORDER BY link_type, component, id DESC",
-        tuple(params),
-    ).fetchall()
+    # where is built only from the fixed clauses above; all values are bound.
+    query = (
+        f"SELECT * FROM managed_links {where} ORDER BY link_type, component, id DESC"  # nosec B608
+    )
+    rows = conn.execute(query, tuple(params)).fetchall()
     out = []
     for row in rows:
         d = _as_dict(row)
