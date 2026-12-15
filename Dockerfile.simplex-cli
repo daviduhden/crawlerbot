@@ -125,8 +125,8 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends \
         bash ca-certificates libgmp10 libpq5 libssl3 zlib1g libnuma1 libffi8 libsqlite3-0 \
     && rm -rf /var/lib/apt/lists/* \
-    && groupadd -g 1000 simplex \
-    && useradd -u 1000 -g 1000 -M -s /usr/sbin/nologin simplex \
+    && if ! getent group 1000 >/dev/null; then groupadd -g 1000 simplex; fi \
+    && if ! getent passwd 1000 >/dev/null; then useradd -u 1000 -g 1000 -M -s /usr/sbin/nologin simplex; fi \
     && mkdir -p /root/.simplex-bot /bot-data /app/shared-exports \
     && chmod 0755 /root \
     && chown -R 1000:1000 /root/.simplex-bot /bot-data /app/shared-exports

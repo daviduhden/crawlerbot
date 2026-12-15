@@ -264,6 +264,8 @@ jobs:
         with:
           name: simplex-source-build
           path: ${{ runner.temp }}/simplex-out
+      - name: Restore executable bit on built binary
+        run: chmod +x "${{ runner.temp }}/simplex-out/simplex-chat"
       # Install only runtime shared libraries plus the pinned WebSocket client;
       # no compiler/toolchain is needed for this smoke test.
       - name: Install runtime libs and WebSocket client
