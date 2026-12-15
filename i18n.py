@@ -125,7 +125,9 @@ def available_locales() -> tuple[str, ...]:
     return SUPPORTED_LOCALES
 
 
-def t(locale: str | None, key: str, default: str | None = None, **kwargs: Any) -> str:
+def t(
+    locale: str | None, key: str, /, default: str | None = None, **kwargs: Any
+) -> str:
     """Translate key with fallback to en-US and optional safe interpolation.
 
     Lookup order is the normalized locale catalog, the en-US catalog, the
@@ -135,7 +137,9 @@ def t(locale: str | None, key: str, default: str | None = None, **kwargs: Any) -
     ``int(count) == 1``. Interpolation only receives kwargs whose names appear
     as placeholders in the chosen template; unknown kwargs are ignored and
     missing placeholders or malformed format strings cause the unformatted
-    template to be returned rather than raising.
+    template to be returned rather than raising. ``locale`` and ``key`` are
+    positional-only so catalog placeholders may use parameter names such as
+    ``{locale}`` without colliding with the locale argument.
     """
     loc = normalize_locale(locale)
     try:
@@ -151,7 +155,7 @@ def t(locale: str | None, key: str, default: str | None = None, **kwargs: Any) -
     if "count" in kwargs:
         count = kwargs.get("count")
         try:
-            is_one = int(count) == 1
+            is_one = False if count is None else int(count) == 1
         except (TypeError, ValueError):
             is_one = False
         suffix = "_one" if is_one else "_other"
@@ -184,24 +188,25 @@ def get_user_locale(conn: Any, contact_id: int) -> str:
 def set_user_locale(conn: Any, contact_id: int, locale: str) -> str:
     """Persist a contact's normalized locale and return the normalized value.
 
-    The fallback upsert only runs when the UPDATE/commit raises a supported
-    database/interface error. A zero-row UPDATE (unknown contact) succeeds
-    without raising, so this path does not detect or insert missing rows.
+    Updates an existing contact row; if no row matched (first contact event),
+    inserts a minimal row via upsert. A database/interface error also falls
+    back to the upsert path for compatibility with early schema states.
     """
     normalized = normalize_locale(locale)
+    cid = int(contact_id)
+    upsert_sql = (
+        "INSERT INTO contacts (contact_id, language) VALUES (?, ?) "
+        "ON CONFLICT(contact_id) DO UPDATE SET language=excluded.language"
+    )
     try:
-        conn.execute(
+        cur = conn.execute(
             "UPDATE contacts SET language=? WHERE contact_id=?",
-            (normalized, int(contact_id)),
+            (normalized, cid),
         )
+        if not getattr(cur, "rowcount", 0):
+            conn.execute(upsert_sql, (cid, normalized))
         conn.commit()
     except (sqlite3.Error, AttributeError, KeyError, TypeError, ValueError):
-        # Compatibility fallback for missing schema during early setup; note
-        # that a zero-row UPDATE does not enter this handler.
-        conn.execute(
-            "INSERT INTO contacts (contact_id, language) VALUES (?, ?) "
-            "ON CONFLICT(contact_id) DO UPDATE SET language=excluded.language",
-            (int(contact_id), normalized),
-        )
+        conn.execute(upsert_sql, (cid, normalized))
         conn.commit()
     return normalized

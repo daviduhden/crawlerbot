@@ -71,8 +71,8 @@ class WebUiSecurityTests(unittest.TestCase):
         import inspect
 
         src = inspect.getsource(web_ui.export_database)
-        self.assertIn("'format'", src)
-        self.assertIn("'version'", src)
+        self.assertIn('"format"', src)
+        self.assertIn('"version"', src)
         self.assertNotIn("contact_id", src)
 
 

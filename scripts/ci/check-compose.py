@@ -80,7 +80,7 @@ def main() -> int:
     # SimpleX CLI instances must only reach Tor's internal network, never
     # egress directly (that would bypass Tor-only traffic handling).
     for name in ("simplex-cli", "simplex-cli-frontend"):
-        nets = services[name].get("networks") or {}
+        nets = services.get(name, {}).get("networks") or {}
         require("egress" not in nets, f"{name}: must not attach to egress network")
         require(
             "simplex_scraper" in nets or "simplex_frontend" in nets,
@@ -101,14 +101,14 @@ def main() -> int:
     # Credentials are provided as mounted secret files, not inline env values.
     require(
         any(
-            str(v).startswith("secrets/")
+            str(v).startswith(("secrets/", "./secrets/"))
             for v in (services.get("postgres", {}).get("volumes") or [])
         ),
         "postgres secrets must be mounted as files",
     )
     # PostgreSQL is the default backend and its password comes from a file.
     for name in ("crawler-bot", "crawler-bot-frontend"):
-        env = services[name].get("environment") or []
+        env = services.get(name, {}).get("environment") or []
         require(
             any("CRAWLER_DB_BACKEND=postgres" in str(e) for e in env),
             f"{name}: PostgreSQL must be the default backend",

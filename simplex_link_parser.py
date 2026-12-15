@@ -27,8 +27,8 @@ Key rules from the Haskell code:
 7. base64url: charset A-Za-z0-9-_, padding = optional, length mod 4 != 1
 
 Input is untrusted: lengths, token counts, link counts and query sizes are
-bounded by the MAX_* constants, control characters are rejected (NUL is
-stripped from the whole message), and extraction only returns group links.
+bounded by the MAX_* constants, control characters are rejected, and
+extraction only returns group links.
 This parser REPLACES the SIMPLEX_LINK_RE regex and clean_link.
 """
 
@@ -410,8 +410,8 @@ def extract_simplex_links(text):
 
     Also supports links obfuscated with spaces (hasObfuscatedSimplexLink).
     Input is treated as untrusted: input length and token count are truncated,
-    NUL bytes are stripped, tokens containing control/space characters are
-    rejected, query/link lengths are bounded, and at most
+    tokens containing control/space characters are rejected, query/link
+    lengths are bounded, and at most
     MAX_LINKS_PER_MESSAGE links are returned. Only group links are returned
     (personal contact links, invitations without groupLinkId and channel links
     are dropped). The space-obfuscated second pass runs only when the normal
@@ -422,8 +422,6 @@ def extract_simplex_links(text):
         return []
     if len(text) > MAX_INPUT_LEN:
         text = text[:MAX_INPUT_LEN]
-    if "\x00" in text:
-        text = text.replace("\x00", "")
 
     # Separate concatenated links without spaces: when a user pastes
     # several links stuck together (...1230https://...), text.split()

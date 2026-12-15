@@ -219,7 +219,7 @@ def set_group_publication_authorization(
     conn.execute(
         "INSERT INTO managed_group_publications "
         "(component, group_id, publication_authorized, authorized_at, updated_at) "
-        "VALUES (?, ?, ?, CASE WHEN ? THEN datetime('now') ELSE NULL END, datetime('now')) "
+        "VALUES (?, ?, ?, CASE WHEN ? = 1 THEN datetime('now') ELSE NULL END, datetime('now')) "
         "ON CONFLICT(component, group_id) DO UPDATE SET "
         "publication_authorized=excluded.publication_authorized, "
         "authorized_at=CASE WHEN excluded.publication_authorized=1 THEN datetime('now') ELSE NULL END, "
@@ -356,9 +356,12 @@ def enqueue_action(
         if action != "refresh_group_permissions" and group_id is None:
             raise ValueError("group_id is required for group link actions")
         if action == "create_group_link":
-            if not has_group_admin_permission(conn, int(group_id)):
+            if group_id is None:
+                raise ValueError("group_id is required for group link actions")
+            gid = int(group_id)
+            if not has_group_admin_permission(conn, gid):
                 raise PermissionError("bot is not a joined admin/owner of this group")
-            if not get_group_publication_authorization(conn, component, int(group_id)):
+            if not get_group_publication_authorization(conn, component, gid):
                 raise PermissionError("group publication is not authorized")
     # Idempotency: do not queue duplicate pending actions. This is a read-then-
     # insert check (not a cross-process transaction); completed/error actions

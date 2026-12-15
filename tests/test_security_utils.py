@@ -14,8 +14,8 @@ class SecurityUtilsTests(unittest.TestCase):
 
     def test_simple_regex_allowed(self):
         """Checks a simple alternation pattern under the default regex flags."""
-        self.assertTrue(su.safe_regex_search(r"lin(x|n)ux", "GNU Linux"))
-        self.assertFalse(su.safe_regex_search(r"lin(x|n)ux", "BSD"))
+        self.assertTrue(su.safe_regex_search(r"lin(u|i)x", "GNU Linux"))
+        self.assertFalse(su.safe_regex_search(r"lin(u|i)x", "BSD"))
 
     def test_invalid_regex_is_false(self):
         """Malformed regexes fail closed as False instead of raising."""
@@ -64,7 +64,13 @@ class ConfigTests(unittest.TestCase):
         )
         self.assertTrue(cfg2.osint_enabled)
         self.assertTrue(cfg2.member_index_enabled)
-        cfg3 = load_security_config({"OSINT_ENABLED": "1", "MEMBER_INDEX_ENABLED": "0"})
+        cfg3 = load_security_config(
+            {
+                "CRAWLER_DB_BACKEND": "sqlite",
+                "OSINT_ENABLED": "1",
+                "MEMBER_INDEX_ENABLED": "0",
+            }
+        )
         self.assertFalse(cfg3.member_index_enabled)
 
     def test_postgres_default_requires_dsn(self):
