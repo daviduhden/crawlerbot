@@ -1,6 +1,6 @@
 {
   "bot.welcome": "👋 Привет, {name}!\n\nЯ crawlerbot — краулер для SimpleX Chat.\nСейчас я индексирую {group_count} групп.\nОтправьте ключевое слово для поиска или вставьте ссылку simplex: для индексации.",
-  "bot.help": "🕷️ crawlerbot\n\nЯ знаю {group_count} групп.\n\nОтправьте ключевое слово для поиска. Используйте AND / OR / NOT (заглавными), \"точную фразу\", -regex, -filterresults, -hidedead.\n\nКоманды:\n/add ссылка — добавить ссылку на группу\n/new, /all, /next, /fastview, /hot — просмотр групп\n/searchlink ссылка — найти группу по ссылке\n/osint имя — поиск участников (если включён)\n/notify — уведомления по сохранённым поискам\n/language [en-US|es-ES|ru-RU|zh-Hans] — сменить язык\n/rank, /acceptrank, /declinerank, /setnamerank — рейтинг\n/requestlink — постоянный адрес бота\n/exportdatabase — экспорт публичного каталога\n/help — эта справка",
+  "bot.help": "🕷️ crawlerbot\n\nЯ знаю {group_count} групп.\n\nОтправьте ключевое слово для поиска. Используйте AND / OR / NOT (заглавными), \"точную фразу\", -regex, -filterresults, -hidedead.\n\nКоманды:\n/add ссылка — добавить ссылку на группу\n/new, /all, /next, /fastview, /hot — просмотр групп\n/searchlink ссылка — найти группу по ссылке\n/osint имя — поиск участников (если включён)\n/notify — уведомления по сохранённым поискам\n/language [en-US|es-ES|ru-RU|zh-Hans] — сменить язык\n/rank, /acceptrank, /declinerank, /setnamerank — рейтинг\n/requestlink — постоянный адрес бота\n/source — скачать исходный код бота (.zip)\n/exportdatabase — экспорт публичного каталога\n/help — эта справка",
   "bot.unknown_command": "Неизвестная команда. Попробуйте /help",
   "bot.invalid_add": "❌ Неверная или отсутствующая ссылка. Использование: /add simplex:...",
   "bot.link_added": "✅ Ссылка получена! Скоро вступлю в группу...",
@@ -61,5 +61,8 @@
   "web.loading": "Загрузка...",
   "web.no_data": "Нет данных",
   "web.confirm": "Подтвердить",
-  "web.cancel": "Отмена"
+  "web.cancel": "Отмена",
+  "bot.source_sending": "📦 Загрузка исходного кода crawlerbot с GitHub…",
+  "bot.source_failed": "❌ Не удалось загрузить исходный код с GitHub. Попробуйте позже.",
+  "bot.source_rate_limited": "⏳ Исходный код уже недавно отправлялся. Повторите примерно через {wait}."
 }

@@ -99,6 +99,36 @@ def socks5_connect(
         raise
 
 
+def _decode_chunked_body(body: bytes, max_bytes: int) -> bytes:
+    """Decode an HTTP/1.1 chunked body with a strict decoded-size cap."""
+    out = bytearray()
+    pos = 0
+    n = len(body)
+    while True:
+        line_end = body.find(b"\r\n", pos)
+        if line_end < 0:
+            raise SocksError("malformed chunked response")
+        size_token = body[pos:line_end].split(b";", 1)[0].strip()
+        try:
+            size = int(size_token, 16)
+        except ValueError as exc:
+            raise SocksError("invalid chunk size") from exc
+        if size < 0:
+            raise SocksError("invalid chunk size")
+        pos = line_end + 2
+        if size == 0:
+            return bytes(out)
+        if pos + size + 2 > n:
+            raise SocksError("truncated chunked response")
+        if len(out) + size > max_bytes:
+            raise SocksError("response exceeds size limit")
+        out.extend(body[pos : pos + size])
+        pos += size
+        if body[pos : pos + 2] != b"\r\n":
+            raise SocksError("malformed chunk delimiter")
+        pos += 2
+
+
 def http_get_via_socks(
     url: str,
     proxy_host: str,
@@ -111,9 +141,9 @@ def http_get_via_socks(
     Only https URLs with a hostname are accepted; redirects are not followed
     automatically. The caller is responsible for restricting the URL to a fixed
     allowlist. Performs a fixed GET request with a 200-status check, reads until
-    EOF or ``max_bytes`` (raising SocksError on overflow), and returns the raw
-    body bytes after the first CRLFCRLF header separator. Response bodies are
-    not de-chunked or otherwise decoded.
+    EOF with a bounded raw-response cap, validates the status, and returns the
+    body after the first CRLFCRLF header separator. HTTP/1.1 chunked transfer
+    encoding is decoded; other content encodings are not.
     """
     parsed = urllib.parse.urlsplit(url)
     if parsed.scheme != "https" or not parsed.hostname:
@@ -134,7 +164,7 @@ def http_get_via_socks(
                 f"GET {path} HTTP/1.1\r\n"
                 f"Host: {host_header}\r\n"
                 "User-Agent: crawlerbot\r\n"
-                "Accept: application/json\r\n"
+                "Accept: */*\r\n"
                 "Connection: close\r\n\r\n"
             ).encode("ascii", errors="strict")
             sock.sendall(req)
@@ -145,7 +175,9 @@ def http_get_via_socks(
                 if not chunk:
                     break
                 total += len(chunk)
-                if total > max_bytes:
+                # Leave headroom for HTTP headers/chunk framing while still
+                # enforcing the decoded body limit below.
+                if total > max_bytes + 65536:
                     raise SocksError("response exceeds size limit")
                 chunks.append(chunk)
         finally:
@@ -161,9 +193,20 @@ def http_get_via_socks(
     header, sep, body = data.partition(b"\r\n\r\n")
     if not sep:
         raise SocksError("malformed HTTP response")
-    status_line = header.split(b"\r\n", 1)[0]
+    header_lines = header.split(b"\r\n")
+    status_line = header_lines[0]
     parts = status_line.split()
     if len(parts) < 2 or parts[1] != b"200":
         status = parts[1].decode("ascii", errors="replace") if len(parts) > 1 else "?"
         raise SocksError(f"unexpected HTTP status {status}")
+    headers: dict[bytes, bytes] = {}
+    for line in header_lines[1:]:
+        if b":" in line:
+            name, value = line.split(b":", 1)
+            headers[name.strip().lower()] = value.strip().lower()
+    transfer_encoding = headers.get(b"transfer-encoding", b"")
+    if b"chunked" in transfer_encoding:
+        return _decode_chunked_body(body, max_bytes)
+    if len(body) > max_bytes:
+        raise SocksError("response exceeds size limit")
     return body

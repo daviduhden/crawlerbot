@@ -31,9 +31,9 @@ files, or optional separate PostgreSQL databases and secret files).
    restart backoff.
 4. CLI identity is preserved in SQLite/SQLCipher files or optional PostgreSQL;
    transient DB/Tor failures never create a new user or regenerate an address.
-5. Non-SimpleX directory import fetches use `net_utils.http_get_via_socks`
-   through Tor and fail closed. Host-side `ntfy` alerts are optional and
-   documented separately.
+5. Non-SimpleX directory import and `/source` GitHub archive fetches use
+   `net_utils.http_get_via_socks` through Tor and fail closed. Host-side
+   `ntfy` alerts are optional and documented separately.
 
 **Guarantees/limits:** static topology plus runtime checks ensure no intended
 clearnet route from SimpleX CLIs; a compromised host/container runtime or

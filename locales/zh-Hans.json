@@ -1,6 +1,6 @@
 {
   "bot.welcome": "👋 你好，{name}！\n\n我是 crawlerbot，一个 SimpleX Chat 群组爬虫。\n当前已索引 {group_count} 个群组。\n发送关键词搜索群组，或粘贴 simplex: 链接进行索引。",
-  "bot.help": "🕷️ crawlerbot\n\n我目前知道 {group_count} 个群组。\n\n发送关键词搜索已索引的群组。支持 AND / OR / NOT（大写）、\"精确短语\"、-regex、-filterresults、-hidedead。\n\n命令：\n/add 链接 — 添加群组链接\n/new, /all, /next, /fastview, /hot — 浏览群组\n/searchlink 链接 — 按链接查找群组\n/osint 用户名 — 成员搜索（如已启用）\n/notify — 保存搜索通知\n/language [en-US|es-ES|ru-RU|zh-Hans] — 更改语言\n/rank, /acceptrank, /declinerank, /setnamerank — 排行榜\n/requestlink — 机器人永久联系地址\n/exportdatabase — 导出公开目录\n/help — 此帮助信息",
+  "bot.help": "🕷️ crawlerbot\n\n我目前知道 {group_count} 个群组。\n\n发送关键词搜索已索引的群组。支持 AND / OR / NOT（大写）、\"精确短语\"、-regex、-filterresults、-hidedead。\n\n命令：\n/add 链接 — 添加群组链接\n/new, /all, /next, /fastview, /hot — 浏览群组\n/searchlink 链接 — 按链接查找群组\n/osint 用户名 — 成员搜索（如已启用）\n/notify — 保存搜索通知\n/language [en-US|es-ES|ru-RU|zh-Hans] — 更改语言\n/rank, /acceptrank, /declinerank, /setnamerank — 排行榜\n/requestlink — 机器人永久联系地址\n/source — 下载机器人源代码（.zip）\n/exportdatabase — 导出公开目录\n/help — 此帮助信息",
   "bot.unknown_command": "未知命令。请尝试 /help",
   "bot.invalid_add": "❌ 链接无效或缺失。用法：/add simplex:...",
   "bot.link_added": "✅ 已收到链接！即将加入...",
@@ -61,5 +61,8 @@
   "web.loading": "加载中...",
   "web.no_data": "无数据",
   "web.confirm": "确认",
-  "web.cancel": "取消"
+  "web.cancel": "取消",
+  "bot.source_sending": "📦 正在从 GitHub 下载 crawlerbot 源代码…",
+  "bot.source_failed": "❌ 无法从 GitHub 下载源代码，请稍后再试。",
+  "bot.source_rate_limited": "⏳ 最近已发送过源代码，请在约 {wait} 后重试。"
 }

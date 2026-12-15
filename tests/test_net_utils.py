@@ -19,6 +19,13 @@ class NetUtilsTests(unittest.TestCase):
         with self.assertRaises(net_utils.SocksError):
             net_utils.http_get_via_socks("https:///path", "127.0.0.1", 9050)
 
+    def test_chunked_response_decoded_and_bounded(self):
+        """HTTP/1.1 chunked bodies are decoded with a decoded-size cap."""
+        body = b"4\r\nWiki\r\n5\r\npedia\r\n0\r\n\r\n"
+        self.assertEqual(net_utils._decode_chunked_body(body, 100), b"Wikipedia")
+        with self.assertRaises(net_utils.SocksError):
+            net_utils._decode_chunked_body(body, 3)
+
 
 if __name__ == "__main__":
     unittest.main()

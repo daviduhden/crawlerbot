@@ -48,6 +48,10 @@ but crawlerbot does not deploy SMP/XFTP servers.
 | `BOT_ROLE` | `scraper` | `scraper` or `frontend` |
 | `SIMPLEX_WS_URL` | `ws://127.0.0.1:5225` | Loopback WebSocket URL only |
 | `BOT_PROFILE_IMAGE` | unset | Optional override for the frontend bot profile image; by default uses the tracked `bot-data/bot_small.jpg` or the packaged `/app/bot_small.jpg` fallback |
+| `TOR_SOCKS_HOST` / `TOR_SOCKS_PORT` | `tor` / `9050` | Tor SOCKS5 endpoint used by non-SimpleX fetches such as directory import and `/source` (compose sets per-profile static Tor IP) |
+| `SOURCE_ARCHIVE_MAX_BYTES` | `8388608` | Optional cap for the `/source` GitHub archive download |
+| `SOURCE_ARCHIVE_CACHE_SECONDS` | `3600` | Cache lifetime for the fetched `/source` ZIP |
+| `SOURCE_COOLDOWN_SECONDS` | `3600` | Per-contact `/source` cooldown (0 disables) |
 | `OSINT_ENABLED` | `0` | Opt-in member roster indexing and `/osint` + web member APIs |
 | `MEMBER_INDEX_ENABLED` | `1` | Secondary gate when OSINT enabled |
 | `OSINT_RETENTION_DAYS` | `90` | Retention for member data when enabled |

@@ -22,6 +22,28 @@ class BotLogicTests(unittest.TestCase):
     def setUpClass(cls):
         bot.init_db()
 
+    def test_source_archive_download_and_cache(self):
+        """Source ZIP download is validated, bounded and cached before send."""
+        import io
+        import zipfile
+        from unittest import mock
+
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as zf:
+            zf.writestr("crawlerbot-main/README.md", "# synthetic source")
+        payload = buf.getvalue()
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            mock.patch.object(bot, "EXPORT_DIR", tmp),
+            mock.patch.object(bot, "http_get_via_socks", return_value=payload) as fetch,
+        ):
+            first = bot.build_source_archive_file()
+            second = bot.build_source_archive_file()
+            self.assertNotEqual(first, second)
+            self.assertTrue(zipfile.is_zipfile(first))
+            self.assertTrue(zipfile.is_zipfile(second))
+            self.assertEqual(fetch.call_count, 1)
+
     def test_default_profile_image_is_available(self):
         """The tracked default profile image is found by the resolver."""
         old = os.environ.pop("BOT_PROFILE_IMAGE", None)

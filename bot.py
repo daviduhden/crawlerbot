@@ -114,6 +114,7 @@ RATE_LIMITED_COMMANDS = {
     "/reportlisting",
     "/rank",
     "/fastview",
+    "/source",
 }
 
 # Rate limits are enabled by default: a public, free bot needs them. Set RATE_LIMITS_ENABLED=0 (env or code) to disable.
@@ -244,6 +245,23 @@ DM_MAX_PENDING_TASKS = max(16, min(2000, int(os.getenv("DM_MAX_PENDING_TASKS", "
 # Public export settings. /exportdatabase sends a privacy-minimal file and is rate-limited per contact.
 EXPORT_RATE_LIMIT_DAYS = int(os.getenv("EXPORT_RATE_LIMIT_DAYS", "7"))
 EXPORT_DIR = os.getenv("EXPORT_DIR", "/app/shared-exports")
+# /source downloads the public GitHub repository archive through Tor on demand.
+SOURCE_ARCHIVE_URL = (
+    "https://codeload.github.com/daviduhden/crawlerbot/zip/refs/heads/main"
+)
+SOURCE_ARCHIVE_MAX_BYTES = max(
+    1024 * 1024,
+    min(
+        16 * 1024 * 1024,
+        int(os.getenv("SOURCE_ARCHIVE_MAX_BYTES", str(8 * 1024 * 1024)) or "8388608"),
+    ),
+)
+SOURCE_ARCHIVE_CACHE_SECONDS = max(
+    0, int(os.getenv("SOURCE_ARCHIVE_CACHE_SECONDS", "3600") or "3600")
+)
+SOURCE_COOLDOWN_SECONDS = max(
+    0, int(os.getenv("SOURCE_COOLDOWN_SECONDS", "3600") or "3600")
+)
 SIMPLEX_CHAT_DB_PATH = os.getenv(
     "SIMPLEX_CHAT_DB_PATH", "/app/simplex-data/chat_chat.db"
 )
@@ -3925,6 +3943,67 @@ def build_public_export_file(contact_id: int | None = None) -> str:
         conn.close()
 
 
+def build_source_archive_file() -> str:
+    """Download the public crawlerbot GitHub source ZIP via Tor and save a copy.
+
+    The download is bounded and validated as a ZIP before a unique 0600 file is
+    placed in EXPORT_DIR for the frontend SimpleX CLI to send. A short-lived
+    cache avoids downloading the same archive on every /source request.
+    """
+    import io
+    import zipfile
+
+    os.makedirs(EXPORT_DIR, exist_ok=True)
+    cache_path = os.path.join(EXPORT_DIR, "crawlerbot-source-cache.zip")
+    data = b""
+    if SOURCE_ARCHIVE_CACHE_SECONDS > 0 and os.path.isfile(cache_path):
+        try:
+            age = time.time() - os.path.getmtime(cache_path)
+            if 0 <= age < SOURCE_ARCHIVE_CACHE_SECONDS:
+                cached = _read_file_bytes(cache_path, SOURCE_ARCHIVE_MAX_BYTES + 1)
+                if (
+                    cached
+                    and len(cached) <= SOURCE_ARCHIVE_MAX_BYTES
+                    and zipfile.is_zipfile(io.BytesIO(cached))
+                ):
+                    data = cached
+        except OSError:
+            data = b""
+    if not data:
+        tor_host = os.getenv("TOR_SOCKS_HOST", "tor")
+        tor_port = int(os.getenv("TOR_SOCKS_PORT", "9050"))
+        raw = http_get_via_socks(
+            SOURCE_ARCHIVE_URL,
+            tor_host,
+            tor_port,
+            timeout=45,
+            max_bytes=SOURCE_ARCHIVE_MAX_BYTES,
+        )
+        if not raw or len(raw) > SOURCE_ARCHIVE_MAX_BYTES:
+            raise RuntimeError("source archive is empty or exceeds size limit")
+        if not zipfile.is_zipfile(io.BytesIO(raw)):
+            raise RuntimeError("downloaded source archive is not a valid zip")
+        tmp_cache = f"{cache_path}.{os.urandom(4).hex()}.tmp"
+        fd = os.open(tmp_cache, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        try:
+            with os.fdopen(fd, "wb") as f:
+                f.write(raw)
+            os.replace(tmp_cache, cache_path)
+        except Exception:
+            try:
+                os.unlink(tmp_cache)
+            except OSError:
+                pass
+            raise
+        data = raw
+    fn = f"crawlerbot-source-{os.urandom(6).hex()}.zip"
+    path = os.path.join(EXPORT_DIR, fn)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "wb") as f:
+        f.write(data)
+    return path
+
+
 def export_rate_limit_status(contact_id: int):
     conn = _connect()
     try:
@@ -5214,12 +5293,17 @@ def _prune_export_files() -> None:
         if not export_dir.is_dir():
             return
         cutoff = time.time() - max(1, EXPORT_MAX_AGE_HOURS) * 3600
-        for path in export_dir.glob("groups-export-*.json"):
-            try:
-                if path.is_file() and path.stat().st_mtime < cutoff:
-                    path.unlink()
-            except OSError:
-                pass
+        for pattern in (
+            "groups-export-*.json",
+            "crawlerbot-source-*.zip",
+            "crawlerbot-source-cache.zip",
+        ):
+            for path in export_dir.glob(pattern):
+                try:
+                    if path.is_file() and path.stat().st_mtime < cutoff:
+                        path.unlink()
+                except OSError:
+                    pass
     except Exception as e:
         log.warning("export cleanup failed: %s", e)
 
@@ -5435,6 +5519,7 @@ _user_rate_limit_notified: set[int] = set()
 # message to each contact. We don't want to spam users with the maintenance
 # message on every single message they send; one reply per ~10 min per user.
 _dm_maintenance_last_sent: dict[int, float] = {}
+_source_last_sent: dict[int, float] = {}
 
 
 def _init_rate_limit_table(conn):
@@ -5930,6 +6015,7 @@ class CrawlerBot:
                     # sending. The bot strips zero-width chars from the argument.
                     "'Notify new groups':/notify \u200b,"
                     "'Get bot contact link':/requestlink,"
+                    "'Download bot source code':/source,"
                     "'Others':{"
                     "'Next page':/next,"
                     "'Show top 10 leaderboard':/rank,"
@@ -6062,6 +6148,11 @@ class CrawlerBot:
                             "type": "command",
                             "keyword": "requestlink",
                             "label": "Get bot contact link",
+                        },
+                        {
+                            "type": "command",
+                            "keyword": "source",
+                            "label": "Download bot source code",
                         },
                         {
                             "type": "command",
@@ -9510,6 +9601,70 @@ class CrawlerBot:
                             self.ws,
                             chat_ref,
                             i18n.t(user_lang, "bot.requestlink_missing"),
+                        )
+                elif cmd_name == "/source":
+                    # Direct-message only: this block already enforces direct chat
+                    # and non-zero contact_id, so group chats never receive files.
+                    now_src = time.time()
+                    if SOURCE_COOLDOWN_SECONDS > 0:
+                        last_src = _source_last_sent.get(int(contact_id), 0.0)
+                        elapsed = now_src - last_src
+                        if last_src and elapsed < SOURCE_COOLDOWN_SECONDS:
+                            wait_min = max(
+                                1, int((SOURCE_COOLDOWN_SECONDS - elapsed + 59) // 60)
+                            )
+                            await send_message(
+                                self.ws,
+                                chat_ref,
+                                i18n.t(
+                                    user_lang,
+                                    "bot.source_rate_limited",
+                                    wait=f"{wait_min}m",
+                                ),
+                            )
+                            return
+                    await send_message(
+                        self.ws,
+                        chat_ref,
+                        i18n.t(user_lang, "bot.source_sending"),
+                    )
+                    try:
+                        archive_path = await asyncio.to_thread(
+                            build_source_archive_file
+                        )
+                        ok, method, file_resp = await self._send_file_to_chat(
+                            chat_ref,
+                            archive_path,
+                            "",
+                            contact_id=contact_id,
+                            fallback=False,
+                        )
+                        if ok:
+                            _source_last_sent[int(contact_id)] = time.time()
+                        else:
+                            log.warning(
+                                "/source file send failed contact=%s method=%s resp=%s",
+                                contact_id,
+                                method,
+                                json.dumps(file_resp, default=str)[:500]
+                                if file_resp
+                                else "none",
+                            )
+                            await send_message(
+                                self.ws,
+                                chat_ref,
+                                i18n.t(user_lang, "bot.source_failed"),
+                            )
+                    except Exception as exc:
+                        log.warning(
+                            "/source failed contact=%s: %s",
+                            contact_id,
+                            redact_sensitive_text(str(exc), 300),
+                        )
+                        await send_message(
+                            self.ws,
+                            chat_ref,
+                            i18n.t(user_lang, "bot.source_failed"),
                         )
                 elif cmd_name == "/exportdatabase":
                     # Free for everyone. Only the

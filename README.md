@@ -76,6 +76,7 @@ Never expose the dashboard without setting `WEBUI_PASSWORD_FILE` (or
 | `/rank`, `/acceptrank`, `/declinerank`, `/setnamerank` | Opt-in leaderboard |
 | `/requestlink` | Get the permanent frontend address |
 | `/exportdatabase` | Versioned public catalog export |
+| `/source` | Send the crawlerbot GitHub source ZIP in a 1-to-1 chat (fetched through Tor) |
 | `/language [en-US\|es-ES\|ru-RU\|zh-Hans]` | Change your bot language |
 | `/help` | Help message |
 

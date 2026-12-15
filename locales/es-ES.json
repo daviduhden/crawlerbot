@@ -1,6 +1,6 @@
 {
   "bot.welcome": "👋 ¡Hola {name}!\n\nSoy crawlerbot, un rastreador para SimpleX Chat.\nActualmente indexo {group_count} grupos.\nEnvíame una palabra clave para buscar grupos o pega un enlace simplex: para indexarlo.",
-  "bot.help": "🕷️ crawlerbot\n\nConozco {group_count} grupos.\n\nEnvía una palabra clave para buscar grupos indexados.\nUsa AND / OR / NOT (mayúsculas), \"frase exacta\", -regex, -filterresults, -hidedead.\n\nComandos:\n/add enlace — Añadir un enlace de grupo\n/new, /all, /next, /fastview, /hot — Explorar grupos\n/searchlink enlace — Buscar un grupo por enlace\n/osint usuario — Búsqueda de miembros (si está activada)\n/notify — Notificaciones de búsquedas guardadas\n/language [en-US|es-ES|ru-RU|zh-Hans] — Cambiar idioma\n/rank, /acceptrank, /declinerank, /setnamerank — Clasificación\n/requestlink — Dirección permanente del bot\n/exportdatabase — Exportar catálogo público\n/help — Este mensaje",
+  "bot.help": "🕷️ crawlerbot\n\nConozco {group_count} grupos.\n\nEnvía una palabra clave para buscar grupos indexados.\nUsa AND / OR / NOT (mayúsculas), \"frase exacta\", -regex, -filterresults, -hidedead.\n\nComandos:\n/add enlace — Añadir un enlace de grupo\n/new, /all, /next, /fastview, /hot — Explorar grupos\n/searchlink enlace — Buscar un grupo por enlace\n/osint usuario — Búsqueda de miembros (si está activada)\n/notify — Notificaciones de búsquedas guardadas\n/language [en-US|es-ES|ru-RU|zh-Hans] — Cambiar idioma\n/rank, /acceptrank, /declinerank, /setnamerank — Clasificación\n/requestlink — Dirección permanente del bot\n/source — Descargar código fuente del bot (.zip)\n/exportdatabase — Exportar catálogo público\n/help — Este mensaje",
   "bot.unknown_command": "Comando desconocido. Prueba /help",
   "bot.invalid_add": "❌ Enlace inválido o ausente. Uso: /add simplex:...",
   "bot.link_added": "✅ ¡Enlace recibido! Lo uniré pronto...",
@@ -61,5 +61,8 @@
   "web.loading": "Cargando...",
   "web.no_data": "Sin datos",
   "web.confirm": "Confirmar",
-  "web.cancel": "Cancelar"
+  "web.cancel": "Cancelar",
+  "bot.source_sending": "📦 Descargando el código fuente de crawlerbot desde GitHub…",
+  "bot.source_failed": "❌ No se pudo descargar el código fuente de GitHub. Inténtalo más tarde.",
+  "bot.source_rate_limited": "⏳ El código fuente se envió recientemente. Inténtalo de nuevo en aproximadamente {wait}."
 }

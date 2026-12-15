@@ -1,6 +1,6 @@
 {
   "bot.welcome": "👋 Hi {name}!\n\nI am crawlerbot, a crawler for SimpleX Chat.\nI currently index {group_count} groups.\nSend me a keyword to search groups, or paste a simplex: link to index it.",
-  "bot.help": "🕷️ crawlerbot\n\nI currently know {group_count} groups.\n\nSend a keyword to search indexed groups.\nUse AND / OR / NOT (uppercase) and \"exact phrase\", -regex, -filterresults, -hidedead.\n\nCommands:\n/add link — Add a group link\n/new, /all, /next, /fastview, /hot — Browse groups\n/searchlink link — Find a group by link\n/osint username — Member search (if enabled)\n/notify — Saved search notifications\n/language [en-US|es-ES|ru-RU|zh-Hans] — Change language\n/rank, /acceptrank, /declinerank, /setnamerank — Leaderboard\n/requestlink — Bot permanent contact address\n/exportdatabase — Public catalog export\n/help — This message",
+  "bot.help": "🕷️ crawlerbot\n\nI currently know {group_count} groups.\n\nSend a keyword to search indexed groups.\nUse AND / OR / NOT (uppercase) and \"exact phrase\", -regex, -filterresults, -hidedead.\n\nCommands:\n/add link — Add a group link\n/new, /all, /next, /fastview, /hot — Browse groups\n/searchlink link — Find a group by link\n/osint username — Member search (if enabled)\n/notify — Saved search notifications\n/language [en-US|es-ES|ru-RU|zh-Hans] — Change language\n/rank, /acceptrank, /declinerank, /setnamerank — Leaderboard\n/requestlink — Bot permanent contact address\n/source — Download bot source code (.zip)\n/exportdatabase — Public catalog export\n/help — This message",
   "bot.unknown_command": "Unknown command. Try /help",
   "bot.invalid_add": "❌ Invalid or missing link. Usage: /add simplex:...",
   "bot.link_added": "✅ Link received! Joining soon...",
@@ -61,5 +61,8 @@
   "web.confirm": "Confirm",
   "web.cancel": "Cancel",
   "web.placeholder.search_groups": "Search groups...",
-  "web.placeholder.search_members": "Search members..."
+  "web.placeholder.search_members": "Search members...",
+  "bot.source_sending": "📦 Downloading the crawlerbot source code from GitHub…",
+  "bot.source_failed": "❌ Could not download the source code from GitHub. Please try again later.",
+  "bot.source_rate_limited": "⏳ Source code was sent recently. Try again in about {wait}."
 }
