@@ -107,9 +107,10 @@ def load_security_config(env: Mapping[str, str] | None = None) -> SecurityConfig
 
     Rejects unknown roles/backends, non-loopback or non-ws WebSocket URLs,
     empty DB paths, a missing PostgreSQL DSN when postgres is selected, and
-    out-of-range or non-numeric limits. Raises ConfigError so startup fails
-    closed. OSINT is opt-in (default disabled); MEMBER_INDEX_ENABLED cannot
-    enable indexing when OSINT_ENABLED is off.
+    out-of-range or non-numeric limits. SQLite is the default embedded backend;
+    PostgreSQL is optional. Raises ConfigError so startup fails closed. OSINT
+    is opt-in (default disabled); MEMBER_INDEX_ENABLED cannot enable indexing
+    when OSINT_ENABLED is off.
     """
     e = os.environ if env is None else env
     role = (e.get("BOT_ROLE", "scraper") or "scraper").strip().lower()
@@ -119,9 +120,9 @@ def load_security_config(env: Mapping[str, str] | None = None) -> SecurityConfig
     db_path = (e.get("BOT_DB_PATH", "/app/data/crawler.db") or "").strip()
     if not db_path:
         raise ConfigError("BOT_DB_PATH must not be empty")
-    db_backend = (e.get("CRAWLER_DB_BACKEND", "postgres") or "postgres").strip().lower()
+    db_backend = (e.get("CRAWLER_DB_BACKEND", "sqlite") or "sqlite").strip().lower()
     if db_backend not in ("postgres", "sqlite"):
-        raise ConfigError("CRAWLER_DB_BACKEND must be 'postgres' or 'sqlite'")
+        raise ConfigError("CRAWLER_DB_BACKEND must be 'sqlite' or 'postgres'")
     if db_backend == "postgres" and not (
         (e.get("CRAWLER_DATABASE_URL") or e.get("DATABASE_URL") or "").strip()
     ):

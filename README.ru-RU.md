@@ -3,9 +3,10 @@
 Краткое руководство. Полная техническая документация — на английском:
 [README.md](README.md) и `docs/`.
 
-- PostgreSQL по умолчанию с отдельными базами/ролями для crawlerbot,
-  SimpleX scraper и SimpleX frontend; SimpleX Chat собирается из закреплённых
-  исходников с `+client_postgres`.
+- SQLite/SQLCipher по умолчанию для crawlerbot и профилей SimpleX;
+  PostgreSQL опционален (отдельные базы/роли и профиль Compose `postgres`);
+  SimpleX Chat собирается из закреплённых исходников с SQLCipher и
+  опциональной поддержкой PostgreSQL (`+client_postgres`).
 - Весь трафик SimpleX идёт только через Tor (fail-closed, внутренние сети).
 - Постоянные приглашения: стабильный адрес frontend, экспорт текста/QR,
   явный отзыв/ротация и переиспользуемые ссылки групп только при явной

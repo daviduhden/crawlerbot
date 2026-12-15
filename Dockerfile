@@ -30,8 +30,9 @@ COPY --chown=1000:1000 locales ./locales
 COPY --chown=1000:1000 bot-data/bot_small.jpg ./bot_small.jpg
 
 # Defaults for standalone use; compose overrides network/DB backend settings.
-# BOT_DB_PATH is the legacy SQLite compatibility path (default backend is
-# PostgreSQL via CRAWLER_DB_BACKEND); logs go to the mounted /app/logs.
+# BOT_DB_PATH is the default SQLite/SQLCipher-compatible store; optional
+# PostgreSQL is enabled with CRAWLER_DB_BACKEND=postgres plus a DSN. Logs go
+# to the mounted /app/logs.
 ENV SIMPLEX_WS_URL=ws://127.0.0.1:5225
 ENV BOT_DB_PATH=/app/data/crawler.db
 ENV BOT_LOG_DIR=/app/logs

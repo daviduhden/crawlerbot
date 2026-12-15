@@ -73,17 +73,19 @@ class ConfigTests(unittest.TestCase):
         )
         self.assertFalse(cfg3.member_index_enabled)
 
-    def test_postgres_default_requires_dsn(self):
-        """PostgreSQL is the default backend and requires an explicit DSN."""
+    def test_sqlite_default_and_postgres_requires_dsn(self):
+        """SQLite is the default; optional PostgreSQL requires an explicit DSN."""
+        cfg = load_security_config({})
+        self.assertEqual(cfg.db_backend, "sqlite")
         with self.assertRaises(ConfigError):
-            load_security_config({})
-        cfg = load_security_config(
+            load_security_config({"CRAWLER_DB_BACKEND": "postgres"})
+        pg_cfg = load_security_config(
             {
                 "CRAWLER_DB_BACKEND": "postgres",
                 "CRAWLER_DATABASE_URL": "postgresql://crawlerbot@db/crawlerbot",
             }
         )
-        self.assertEqual(cfg.db_backend, "postgres")
+        self.assertEqual(pg_cfg.db_backend, "postgres")
 
     def test_invalid_config_rejected(self):
         """Unknown roles, out-of-range limits and bad booleans raise ConfigError."""

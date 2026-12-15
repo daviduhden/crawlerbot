@@ -713,7 +713,7 @@ def save_group_avatar(group_id: int, image_data_uri: str) -> str:
 
 # ── Database (all queries use parameterised placeholders) ─────────
 def _connect():
-    """Return a crawlerbot DB connection (PostgreSQL by default, SQLite compat)."""
+    """Return a crawlerbot DB connection (SQLite default, optional PostgreSQL)."""
     return db_layer.connect()
 
 
@@ -743,9 +743,9 @@ def _base_member_name(name: str) -> str:
 def init_osint_db():
     """Initialize the OSINT roster tables.
 
-    In PostgreSQL mode the tables live in the crawlerbot database and are
-    created/updated by versioned migrations. In legacy SQLite mode the
-    dedicated osint_roster.db file is kept for compatibility.
+    In optional PostgreSQL mode the tables live in the crawlerbot database and
+    are created/updated by versioned migrations. In default SQLite mode the
+    dedicated osint_roster.db file is used.
     """
     if db_layer.is_postgres():
         db_layer.ensure_migrations()
@@ -794,8 +794,8 @@ def init_osint_db():
 def init_db():
     """Create or upgrade the crawlerbot schema.
 
-    PostgreSQL applies versioned migrations; legacy SQLite falls back to the
-    idempotent compatibility schema and best-effort ALTER TABLE steps below.
+    SQLite is the default and uses the idempotent schema and best-effort
+    ALTER TABLE steps below; optional PostgreSQL applies versioned migrations.
     """
     if db_layer.is_postgres():
         db_layer.ensure_migrations()
@@ -1289,7 +1289,7 @@ def init_db():
         conn.execute("ALTER TABLE export_rate_limits ADD COLUMN last_export_at TEXT")
     except sqlite3.OperationalError:
         pass
-    # Compatibility schema for the optional SQLite backend (PostgreSQL uses
+    # Schema for the default SQLite backend (optional PostgreSQL uses
     # versioned migrations in migrations/postgres/).
     for stmt in [
         "ALTER TABLE contacts ADD COLUMN language TEXT DEFAULT ''",
@@ -11798,8 +11798,9 @@ class CrawlerBot:
         Important: this intentionally does NOT write to the live message/group
         tables. The first implementation wrote every roster member into
         member_presence and could lock crawler.db long enough to stop DM replies.
-        The dedicated roster tables (a separate SQLite DB in compatibility mode,
-        separate tables in PostgreSQL) isolate heavy backfills from live traffic.
+        The dedicated roster tables (a separate SQLite DB in default SQLite
+        mode, separate tables in optional PostgreSQL) isolate heavy backfills
+        from live traffic.
         """
         meta = self._get_group_meta_for_osint(gid)
         group_name = meta.get("group_name", "") or f"Group #{gid}"

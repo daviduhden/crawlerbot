@@ -6,10 +6,10 @@ services and internal-only networks must exist, every container must be
 hardened (no host networking, no privileged mode, read-only rootfs, all
 capabilities dropped, no-new-privileges, no container socket mounts,
 memory/PID limits), SimpleX CLI containers must stay on Tor-internal networks
-only, Tor owns egress, PostgreSQL must not publish ports and must load secrets
-as files, web-ui must bind only to loopback, and both bot components must use
-PostgreSQL with a secret-file password by default. Exit 0 if all checks pass,
-1 with errors on stderr otherwise.
+only, Tor owns egress, optional PostgreSQL must not publish ports and must load
+secrets as files, web-ui must bind only to loopback, and the default stack
+must use SQLite/SQLCipher with PostgreSQL only behind the optional profile.
+Exit 0 if all checks pass, 1 with errors on stderr otherwise.
 """
 
 from __future__ import annotations
@@ -86,6 +86,29 @@ def main() -> int:
             "simplex_scraper" in nets or "simplex_frontend" in nets,
             f"{name}: missing internal Tor network",
         )
+    pg_service = services.get("postgres", {})
+    require(
+        "postgres" in (pg_service.get("profiles") or []),
+        "postgres must be an optional compose profile",
+    )
+    for name, svc in services.items():
+        deps = svc.get("depends_on") or {}
+        require(
+            "postgres" not in deps,
+            f"{name}: PostgreSQL is optional and must not be a hard dependency",
+        )
+    for name in ("simplex-cli", "simplex-cli-frontend"):
+        svc = services.get(name, {})
+        build_args = (svc.get("build") or {}).get("args") or {}
+        require(
+            "sqlite" in str(build_args.get("SIMPLEX_CLIENT_BACKEND", "")),
+            f"{name}: default SimpleX client backend must be SQLite/SQLCipher",
+        )
+        env = svc.get("environment") or []
+        require(
+            any("SIMPLEX_DB_BACKEND=" in str(e) and "sqlite" in str(e) for e in env),
+            f"{name}: default SimpleX DB backend must be SQLite/SQLCipher",
+        )
     tor_nets = services.get("tor", {}).get("networks") or {}
     require("egress" in tor_nets, "tor must own the egress network attachment")
     require(
@@ -106,16 +129,17 @@ def main() -> int:
         ),
         "postgres secrets must be mounted as files",
     )
-    # PostgreSQL is the default backend and its password comes from a file.
-    for name in ("crawler-bot", "crawler-bot-frontend"):
+    # Default crawlerbot backend is SQLite/SQLCipher; optional PostgreSQL uses
+    # a secret-file password when the postgres profile is enabled.
+    for name in ("crawler-bot", "crawler-bot-frontend", "web-ui"):
         env = services.get(name, {}).get("environment") or []
         require(
-            any("CRAWLER_DB_BACKEND=postgres" in str(e) for e in env),
-            f"{name}: PostgreSQL must be the default backend",
+            any("CRAWLER_DB_BACKEND=" in str(e) and "sqlite" in str(e) for e in env),
+            f"{name}: default crawlerbot DB backend must be SQLite/SQLCipher",
         )
         require(
             any("CRAWLER_DB_PASSWORD_FILE=" in str(e) for e in env),
-            f"{name}: DB password must come from a secret file",
+            f"{name}: optional PostgreSQL password must come from a secret file",
         )
     if errors:
         print("\n".join(f"ERROR: {e}" for e in errors), file=sys.stderr)

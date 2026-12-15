@@ -111,8 +111,8 @@ jobs:
           dockerfile: Dockerfile.tor
           config: .hadolint.yaml
 
-  # Fast unit tests use the explicit SQLite compatibility backend with
-  # synthetic fixtures only (no PostgreSQL service, network or real data).
+  # Fast unit tests use the default SQLite backend with synthetic fixtures
+  # only (no PostgreSQL service, network or real data).
   unit-tests:
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -171,11 +171,14 @@ jobs:
           python -m pip install -r requirements.txt -r requirements-web.txt
       - name: PostgreSQL migrations and integration tests
         run: python -m unittest tests.test_postgres_integration -v
+      - name: PostgreSQL bot integration tests
+        run: python -m unittest tests.test_bot_postgres -v
 
-  # Builds SimpleX Chat and smp-server from the exact lock-file commits with
-  # GHC/Cabal and PostgreSQL flags. No prebuilt SimpleX binaries are used;
-  # the resulting binaries are uploaded as a short-lived internal artifact
-  # for simplex-integration (never pushed/published outside this run).
+  # Builds SimpleX Chat (default SQLite/SQLCipher client store) and smp-server
+  # (+server_postgres) from the exact lock-file commits with GHC/Cabal. No
+  # prebuilt SimpleX binaries are used; the resulting binaries are uploaded as
+  # a short-lived internal artifact for simplex-integration (never published
+  # outside this run).
   build-simplex:
     runs-on: ubuntu-latest
     timeout-minutes: 90
@@ -218,20 +221,22 @@ jobs:
             ~/.cabal
             ~/.ghcup
           key: cabal-${{ runner.os }}-${{ hashFiles('sources/simplex-chat.lock', 'sources/simplexmq.lock', 'scripts/ci/build-simplex-source.sh') }}
-      - name: Build pinned SimpleX sources with PostgreSQL
+      - name: Build pinned SimpleX sources
+        env:
+          SIMPLEX_CLIENT_BACKEND: sqlite
         run: |
           export PATH="$HOME/.cabal/bin:$HOME/.ghcup/bin:$PATH"
           bash scripts/ci/build-simplex-source.sh "$RUNNER_TEMP/simplex-out"
-      # Assert built commit markers match the lock files; the version-string
-      # PostgreSQL grep is advisory because || true makes it non-failing.
+      # Assert built commit markers and default backend match the lock files.
       - name: Verify versions and commits
         run: |
           cat "$RUNNER_TEMP/simplex-out/simplex-chat.version"
           cat "$RUNNER_TEMP/simplex-out/simplex-chat.commit"
           cat "$RUNNER_TEMP/simplex-out/simplexmq.commit"
+          cat "$RUNNER_TEMP/simplex-out/simplex-chat.backend"
           grep -qx "$(python3 -c 'import json; print(json.load(open("sources/simplex-chat.lock"))["commit"])')" "$RUNNER_TEMP/simplex-out/simplex-chat.commit"
           grep -qx "$(python3 -c 'import json; print(json.load(open("sources/simplexmq.lock"))["commit"])')" "$RUNNER_TEMP/simplex-out/simplexmq.commit"
-          grep -q "PostgreSQL\|postgres\|v7.2" "$RUNNER_TEMP/simplex-out/simplex-chat.version" || true
+          grep -qx "sqlite" "$RUNNER_TEMP/simplex-out/simplex-chat.backend"
       # Internal artifact handoff only; short retention, no external publish.
       - name: Upload built binaries
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -240,28 +245,13 @@ jobs:
           path: ${{ runner.temp }}/simplex-out
           retention-days: 3
 
-  # Smoke-tests the artifact from build-simplex against an ephemeral
-  # PostgreSQL service (test-only credentials) using the isolated local script
-  # (dummy SMP address, no public SimpleX servers). Downloads the artifact by
-  # name within this same workflow run only.
+  # Smoke-tests the default SQLite/SQLCipher artifact from build-simplex using
+  # the isolated local script (dummy SMP address, no public SimpleX servers).
+  # Downloads the artifact by name within this same workflow run only.
   simplex-integration:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     needs: build-simplex
-    services:
-      postgres:
-        image: postgres:17-alpine
-        env:
-          POSTGRES_USER: postgres
-          POSTGRES_PASSWORD: postgres_test_password
-          POSTGRES_DB: simplex_test
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U postgres -d simplex_test"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 12
     steps:
       - name: Checkout repository
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
@@ -281,10 +271,10 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libpq5 libgmp10 zlib1g libssl3 libnuma1 libffi8 libsqlite3-0
           python -m pip install websockets==12.0
-      - name: Run isolated SimpleX PostgreSQL smoke test
+      - name: Run isolated SimpleX SQLite/SQLCipher smoke test
         env:
           SIMPLEX_BIN: ${{ runner.temp }}/simplex-out/simplex-chat
-          PGPASSWORD: postgres_test_password
+          SIMPLEX_TEST_BACKEND: sqlite
         run: bash scripts/ci/test-simplex-local.sh
 
   # Validates compose configuration/isolation, builds all four images locally
@@ -314,7 +304,13 @@ jobs:
       - name: Validate compose configuration and isolation
         run: |
           python scripts/ci/check-compose.py podman-compose.yml
-          if command -v podman-compose >/dev/null 2>&1; then podman-compose -f podman-compose.yml config >/dev/null; else podman compose -f podman-compose.yml config >/dev/null; fi
+          if command -v podman-compose >/dev/null 2>&1; then
+            podman-compose -f podman-compose.yml config >/dev/null
+            COMPOSE_PROFILES=postgres podman-compose -f podman-compose.yml config >/dev/null
+          else
+            podman compose -f podman-compose.yml config >/dev/null
+            COMPOSE_PROFILES=postgres podman compose -f podman-compose.yml config >/dev/null
+          fi
       - name: Build container images (no push)
         run: |
           podman build --pull=missing -f Dockerfile -t crawlerbot-bot-ci .
@@ -329,3 +325,4 @@ jobs:
             exit 1
           fi
           podman run --rm crawlerbot-cli-ci /usr/local/bin/simplex-chat --version | head -n 1
+          test "$(podman run --rm crawlerbot-cli-ci cat /usr/local/share/simplex-chat.backend)" = "sqlite"

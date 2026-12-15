@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# crawlerbot — first-run setup (PostgreSQL backend, Tor-only SimpleX).
+# crawlerbot — first-run setup (SQLite/SQLCipher default, optional PostgreSQL,
+# Tor-only SimpleX).
 # Creates local data directories and file-based secrets, validates pinned
 # source manifests, then builds images and starts the compose stack.
 set -euo pipefail
@@ -31,8 +32,8 @@ fi
 
 echo "[1/4] Creating data directories and local secrets..."
 # Bind-mount targets for SimpleX identities, bot data/logs and secrets.
-# PostgreSQL itself uses the named postgres-data volume created by compose;
-# postgres/init is mounted read-only and only runs on first DB initialization.
+# Optional PostgreSQL uses the named postgres-data volume/init scripts only
+# when the postgres Compose profile is enabled; SQLite is the default store.
 mkdir -p simplex-data simplex-data-frontend bot-data bot-data/exports bot-data/avatars logs logs-frontend secrets postgres/init
 chmod 700 simplex-data simplex-data-frontend bot-data secrets 2>/dev/null || true
 # 24 random bytes rendered as 48 hex characters; safe for SQL/URL literals.
@@ -59,7 +60,7 @@ if [ -n "${WEBUI_PASSWORD:-}" ] && [ ! -s secrets/webui_password ]; then
 	printf '%s' "$WEBUI_PASSWORD" >secrets/webui_password
 	chmod 600 secrets/webui_password
 fi
-[ -f bot-data/crawler.db ] && echo "  (note: legacy SQLite crawler.db found — migration to PostgreSQL is explicit; see docs/MIGRATION.md)"
+[ -f bot-data/crawler.db ] && echo "  (note: existing SQLite crawler.db preserved — optional migration is explicit; see docs/MIGRATION.md)"
 
 echo "[2/4] Checking pinned SimpleX source manifests..."
 # Minimal preflight check: commits must be full 40-hex SHAs. Compatibility
@@ -85,9 +86,9 @@ echo "     Use Managed permanent links for the frontend address, text export or 
 echo "     (API: http://127.0.0.1:8000/api/address, loopback only)."
 echo "  2. Optional: enable OSINT member search with OSINT_ENABLED=1."
 echo ""
-# PostgreSQL init scripts run only when the data volume is first created;
-# this script and the manager never delete identity/PostgreSQL data.
-echo "  Identity note: PostgreSQL databases and ./simplex-data* must be backed up as secrets."
-echo "  Never delete PostgreSQL data or the secrets directory to force recovery."
+# Optional PostgreSQL init scripts run only when its data volume is first
+# created; this script and the manager never delete identity/database data.
+echo "  Identity note: ./bot-data/crawler.db, optional PostgreSQL data and ./simplex-data*"
+echo "  must be backed up as secrets. Never delete them or ./secrets to force recovery."
 echo "  Useful: ./manager.sh status ; ./update-simplex.sh --show"
 echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"

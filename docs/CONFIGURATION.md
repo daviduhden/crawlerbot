@@ -3,35 +3,43 @@
 Configuration is environment-driven in `podman-compose.yml` and validated at
 startup by `config.py`/`db.py`. Invalid security-critical values fail closed.
 
-## Core database (PostgreSQL default)
+## Core database (SQLite/SQLCipher default, PostgreSQL optional)
 
 | Variable | Default | Description |
 |---|---|---|
-| `CRAWLER_DB_BACKEND` | `postgres` | `postgres` (default) or explicit `sqlite` compatibility |
+| `CRAWLER_DB_BACKEND` | `sqlite` | `sqlite` (default embedded store) or optional `postgres` |
 | `CRAWLER_DATABASE_URL` / `DATABASE_URL` | required for postgres | DSN without embedding secrets in logs/args; use host/user/db and secret file |
 | `CRAWLER_DB_PASSWORD_FILE` | unset | Read-only secret file containing role password for crawlerbot |
 | `CRAWLER_DB_POOL_MAX` | `4` | Bounded psycopg connection pool size |
 | `CRAWLER_DB_STATEMENT_TIMEOUT_MS` | `15000` | PostgreSQL statement timeout |
 | `CRAWLER_DB_LOCK_TIMEOUT_MS` | `5000` | PostgreSQL lock timeout |
-| `BOT_DB_PATH` | `/app/data/crawler.db` | SQLite compatibility path only |
-| `OSINT_DB_PATH` | sibling of `BOT_DB_PATH` | Legacy SQLite OSINT file; PostgreSQL stores tables in crawlerbot DB |
+| `BOT_DB_PATH` | `/app/data/crawler.db` | Primary SQLite database path |
+| `OSINT_DB_PATH` | sibling of `BOT_DB_PATH` | SQLite OSINT roster file; optional PostgreSQL stores tables in crawlerbot DB |
 
-## SimpleX Chat CLI (PostgreSQL)
+To enable optional PostgreSQL in Compose, set the profile and backend envs
+(for example `COMPOSE_PROFILES=postgres CRAWLER_DB_BACKEND=postgres
+SIMPLEX_DB_BACKEND=postgres SIMPLEX_CLIENT_BACKEND=postgres`) before building
+and starting; the default stack does not require PostgreSQL.
+
+## SimpleX Chat CLI (SQLite/SQLCipher default, PostgreSQL optional)
 
 | Variable | Default | Description |
 |---|---|---|
-| `SIMPLEX_DB_BACKEND` | `postgres` | `postgres` or explicit `sqlite` |
-| `SIMPLEX_DATABASE_URL` | required | Per-profile database DSN, e.g. `postgresql://simplex_scraper@10.89.40.2:5432/simplex_scraper` |
-| `SIMPLEX_DB_PASSWORD_FILE` | unset | Secret file read by entrypoint into `PGPASSWORD` (never logged) |
-| `SIMPLEX_DB_HOST` / `SIMPLEX_DB_PORT` | from URL | Readiness check target before starting CLI |
-| `SIMPLEX_SCHEMA_PREFIX` | `simplex_v1` | Upstream CLI schema prefix (`simplex_v1_chat_schema`, `simplex_v1_agent_schema`) |
-| `SIMPLEX_DB_POOL_SIZE` | `2` | Upstream CLI PostgreSQL pool size |
+| `SIMPLEX_CLIENT_BACKEND` | `sqlite` | Build arg: `sqlite` (SQLCipher-capable) or optional `postgres` (`+client_postgres`) |
+| `SIMPLEX_DB_BACKEND` | `sqlite` | Runtime store: `sqlite` (default) or optional `postgres` |
+| `SIMPLEX_DATABASE_URL` | required only for postgres | Per-profile database DSN, e.g. `postgresql://simplex_scraper@10.89.40.2:5432/simplex_scraper` |
+| `SIMPLEX_DB_PASSWORD_FILE` | unset | Optional PostgreSQL password file read by entrypoint into `PGPASSWORD` (never logged) |
+| `SIMPLEX_DB_HOST` / `SIMPLEX_DB_PORT` | from URL | Optional PostgreSQL readiness check target before starting CLI |
+| `SIMPLEX_SCHEMA_PREFIX` | `simplex_v1` | Upstream CLI PostgreSQL schema prefix (optional PostgreSQL mode) |
+| `SIMPLEX_DB_POOL_SIZE` | `2` | Upstream CLI PostgreSQL pool size (optional PostgreSQL mode) |
 | `SIMPLEX_PORT` | `5225`/`5226` | Local WebSocket port |
 | `TOR_HOST` / `TOR_PORT` | compose Tor IP / `9050` | Tor SOCKS5 endpoint |
 
-SimpleX Chat is built with `+client_postgres`; SimpleXMQ is pinned by its
-`cabal.project` commit. SimpleXMQ server components support `+server_postgres`
-(verified by CI build) but crawlerbot does not deploy SMP/XFTP servers.
+SimpleX Chat is compiled from pinned sources with its default SQLite/SQLCipher
+store; building with `SIMPLEX_CLIENT_BACKEND=postgres` selects upstream
+`+client_postgres`. SimpleXMQ is pinned by its `cabal.project` commit.
+SimpleXMQ server components support `+server_postgres` (verified by CI build)
+but crawlerbot does not deploy SMP/XFTP servers.
 
 ## Bot, privacy and resources
 
@@ -68,12 +76,13 @@ SimpleX Chat is built with `+client_postgres`; SimpleXMQ is pinned by its
 - CSRF: mutating requests require `X-Requested-With: XMLHttpRequest` and
   cross-origin `Origin` is rejected. CSP/security headers are enforced.
 
-## PostgreSQL and secrets
+## Optional PostgreSQL and secrets
 
-- `secrets/*` files are mode 0600 and gitignored: admin, crawlerbot, scraper
-  and frontend passwords; setup generates them if absent. Never commit or log
-  secrets. See `docs/POSTGRESQL.md` for roles/databases and optional
-  `WEBUI_PASSWORD_FILE`.
+- `secrets/*` files are mode 0600 and gitignored: optional PostgreSQL admin,
+  crawlerbot, scraper and frontend passwords plus dashboard password; setup
+  generates them if absent. Never commit or log secrets. See
+  `docs/POSTGRESQL.md` for enabling the optional PostgreSQL profile, roles and
+  databases, and `WEBUI_PASSWORD_FILE`.
 - Watchdog notifications: `NTFY_TOPIC`, optional `NTFY_URL` (https) and
   `NTFY_PROXY`; empty topic = log-only. Host-side ntfy traffic is clearnet
   unless proxied; aggregate counts only, no private content/links.

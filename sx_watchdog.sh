@@ -8,8 +8,9 @@
 # bot.py / entrypoint-cli.sh (zombie flag) and ws_check.sh (CLI restart).
 #
 # WHAT IT CHECKS (every run, typically from cron every 5 minutes):
-#   crawler : 7 containers running (tor, postgres, CLIs, bots, web-ui) +
+#   crawler : 6 core containers running (tor, CLIs, bots, web-ui) +
 #             both CLIs healthy + fresh scraper/frontend bot logs
+#             (optional PostgreSQL container is not required by default)
 #   webui   : dashboard API answering on port 8000 (loopback /api/stats)
 #   disk    : project filesystem below 95%
 #
@@ -21,8 +22,8 @@
 #     - DOWN      🚨 urgent
 #     - RECOVERY  ✅ default, includes the outage duration
 #     - HEARTBEAT 📊 low, once a day after 09:00 local only when all checks
-#                    pass; stats are read best-effort from legacy SQLite
-#                    bot-data/crawler.db (PostgreSQL-backed deployments show
+#                    pass; stats are read best-effort from default SQLite
+#                    bot-data/crawler.db (optional PostgreSQL deployments show
 #                    "stats unavailable" unless a compatible file exists)
 #     - MONITOR   📡 default, one-shot confirmation on first run
 #
@@ -65,7 +66,10 @@ if ! [[ $NTFY_URL =~ ^https://[^[:space:]]+$ ]]; then
 fi
 NTFY_URL="${NTFY_URL%/}"
 
-CONTAINERS=(crawlerbot-tor crawlerbot-postgres crawlerbot-cli crawlerbot-scraper crawlerbot-cli-frontend crawlerbot-frontend crawlerbot-web-ui)
+# Core containers required by the default SQLite/SQLCipher stack; the optional
+# PostgreSQL container (crawlerbot-postgres) is only present when its profile
+# is enabled and is intentionally not part of the liveness check below.
+CONTAINERS=(crawlerbot-tor crawlerbot-cli crawlerbot-scraper crawlerbot-cli-frontend crawlerbot-frontend crawlerbot-web-ui)
 CLIS=(crawlerbot-cli crawlerbot-cli-frontend)
 
 now=$(date +%s)
@@ -203,7 +207,7 @@ if [ "$FIRST_RUN" = "1" ]; then
 fi
 
 # ── Daily heartbeat (after 09:00, once per day, only when everything OK) ──
-# Includes stats read directly from the legacy SQLite crawler.db using a
+# Includes stats read directly from the default SQLite crawler.db using a
 # read-only SQLite URI when that file exists. PostgreSQL is not queried here;
 # if the file is absent or the query fails, a placeholder is sent instead.
 # The heartbeat timestamp file is touched after the notification attempt so

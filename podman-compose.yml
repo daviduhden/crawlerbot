@@ -16,13 +16,14 @@ version: "3.8"
 # network namespace of their CLI (network_mode: service:...) and reach it
 # over loopback only.
 #
-# Storage: crawlerbot, SimpleX Chat scraper, and SimpleX Chat frontend each
-# have a separate PostgreSQL database and least-privilege role. PostgreSQL is
-# reachable only on the internal db network (no published port).
-# Named volumes persist Tor state and PostgreSQL data; host bind mounts under
-# ./simplex-data*, ./bot-data, ./logs* and ./secrets hold identity stores and
-# runtime state. Back up identity/DB data as secrets and never delete it to
-# force recovery.
+# Storage: SQLite/SQLCipher is the default embedded store for crawlerbot and
+# both SimpleX Chat profiles. PostgreSQL is optional (Compose profile
+# "postgres"; set CRAWLER_DB_BACKEND=postgres, SIMPLEX_DB_BACKEND=postgres,
+# SIMPLEX_CLIENT_BACKEND=postgres and COMPOSE_PROFILES=postgres). When enabled,
+# PostgreSQL uses separate databases/roles per component on the internal db
+# network with no published port. Host bind mounts under ./simplex-data*,
+# ./bot-data, ./logs* and ./secrets hold identity stores and runtime state;
+# back up identity/DB data as secrets and never delete it to force recovery.
 #
 # Secrets: ./secrets/* files (mode 0600, gitignored) are mounted read-only
 # into only the containers that need them; mounted this way they are not baked
@@ -47,6 +48,8 @@ services:
     image: postgres:17-alpine
     container_name: crawlerbot-postgres
     restart: unless-stopped
+    profiles:
+      - postgres
     user: "70:70"
     userns_mode: "keep-id:uid=70,gid=70"
     read_only: true
@@ -166,12 +169,12 @@ services:
     build:
       context: .
       dockerfile: Dockerfile.simplex-cli
+      args:
+        SIMPLEX_CLIENT_BACKEND: ${SIMPLEX_CLIENT_BACKEND:-sqlite}
     container_name: crawlerbot-cli
     restart: unless-stopped
     depends_on:
       tor:
-        condition: service_healthy
-      postgres:
         condition: service_healthy
     networks:
       simplex_scraper:
@@ -201,8 +204,8 @@ services:
       - BOT_DISPLAY_NAME=crawlerbot
       - TOR_HOST=10.89.10.2
       - TOR_PORT=9050
-      - SIMPLEX_DB_BACKEND=postgres
-      - SIMPLEX_DATABASE_URL=postgresql://simplex_scraper@10.89.40.2:5432/simplex_scraper
+      - SIMPLEX_DB_BACKEND=${SIMPLEX_DB_BACKEND:-sqlite}
+      - SIMPLEX_DATABASE_URL=${SIMPLEX_SCRAPER_DATABASE_URL:-postgresql://simplex_scraper@10.89.40.2:5432/simplex_scraper}
       - SIMPLEX_DB_HOST=10.89.40.2
       - SIMPLEX_DB_PORT=5432
       - SIMPLEX_DB_PASSWORD_FILE=/run/secrets/simplex_scraper_db_password
@@ -239,8 +242,6 @@ services:
     depends_on:
       simplex-cli:
         condition: service_healthy
-      postgres:
-        condition: service_healthy
     network_mode: "service:simplex-cli"
     userns_mode: "keep-id:uid=1000,gid=1000"
     read_only: true
@@ -269,8 +270,8 @@ services:
       - SIMPLEX_WS_URL=ws://127.0.0.1:5225
       - BOT_ROLE=scraper
       - BOT_DB_PATH=/app/data/crawler.db
-      - CRAWLER_DB_BACKEND=postgres
-      - CRAWLER_DATABASE_URL=postgresql://crawlerbot@10.89.40.2:5432/crawlerbot
+      - CRAWLER_DB_BACKEND=${CRAWLER_DB_BACKEND:-sqlite}
+      - CRAWLER_DATABASE_URL=${CRAWLER_DATABASE_URL:-postgresql://crawlerbot@10.89.40.2:5432/crawlerbot}
       - CRAWLER_DB_PASSWORD_FILE=/run/secrets/crawlerbot_db_password
       - CRAWLER_DB_POOL_MAX=4
       - OSINT_ENABLED=${OSINT_ENABLED:-0}
@@ -290,19 +291,19 @@ services:
 
   # ─── SimpleX Chat CLI — public frontend profile ─────────────
   # Mirrors the scraper CLI on its own internal network and WS port 5226, with
-  # a separate PostgreSQL database/role and frontend identity volume.
+  # a separate optional PostgreSQL database/role and frontend identity volume.
   # bot-data/exports is shared read-write with the frontend bot for exports
   # and zombie flags; identity data is bind-mounted from simplex-data-frontend.
   simplex-cli-frontend:
     build:
       context: .
       dockerfile: Dockerfile.simplex-cli
+      args:
+        SIMPLEX_CLIENT_BACKEND: ${SIMPLEX_CLIENT_BACKEND:-sqlite}
     container_name: crawlerbot-cli-frontend
     restart: unless-stopped
     depends_on:
       tor:
-        condition: service_healthy
-      postgres:
         condition: service_healthy
     networks:
       simplex_frontend:
@@ -333,8 +334,8 @@ services:
       - BOT_DISPLAY_NAME=crawlerbot
       - TOR_HOST=10.89.20.2
       - TOR_PORT=9050
-      - SIMPLEX_DB_BACKEND=postgres
-      - SIMPLEX_DATABASE_URL=postgresql://simplex_frontend@10.89.40.2:5432/simplex_frontend
+      - SIMPLEX_DB_BACKEND=${SIMPLEX_DB_BACKEND:-sqlite}
+      - SIMPLEX_DATABASE_URL=${SIMPLEX_FRONTEND_DATABASE_URL:-postgresql://simplex_frontend@10.89.40.2:5432/simplex_frontend}
       - SIMPLEX_DB_HOST=10.89.40.2
       - SIMPLEX_DB_PORT=5432
       - SIMPLEX_DB_PASSWORD_FILE=/run/secrets/simplex_frontend_db_password
@@ -367,8 +368,6 @@ services:
     depends_on:
       simplex-cli-frontend:
         condition: service_healthy
-      postgres:
-        condition: service_healthy
     network_mode: "service:simplex-cli-frontend"
     userns_mode: "keep-id:uid=1000,gid=1000"
     read_only: true
@@ -398,8 +397,8 @@ services:
       - SIMPLEX_WS_URL=ws://127.0.0.1:5226
       - BOT_ROLE=frontend
       - BOT_DB_PATH=/app/data/crawler.db
-      - CRAWLER_DB_BACKEND=postgres
-      - CRAWLER_DATABASE_URL=postgresql://crawlerbot@10.89.40.2:5432/crawlerbot
+      - CRAWLER_DB_BACKEND=${CRAWLER_DB_BACKEND:-sqlite}
+      - CRAWLER_DATABASE_URL=${CRAWLER_DATABASE_URL:-postgresql://crawlerbot@10.89.40.2:5432/crawlerbot}
       - CRAWLER_DB_PASSWORD_FILE=/run/secrets/crawlerbot_db_password
       - CRAWLER_DB_POOL_MAX=4
       - OSINT_ENABLED=${OSINT_ENABLED:-0}
@@ -426,9 +425,6 @@ services:
       dockerfile: Dockerfile.web
     container_name: crawlerbot-web-ui
     restart: unless-stopped
-    depends_on:
-      postgres:
-        condition: service_healthy
     networks:
       web:
         ipv4_address: 10.89.30.2
@@ -467,8 +463,8 @@ services:
       - ./secrets/crawlerbot_db_password:/run/secrets/crawlerbot_db_password:ro,Z
     environment:
       - BOT_DB_PATH=/app/data/crawler.db
-      - CRAWLER_DB_BACKEND=postgres
-      - CRAWLER_DATABASE_URL=postgresql://crawlerbot@10.89.40.2:5432/crawlerbot
+      - CRAWLER_DB_BACKEND=${CRAWLER_DB_BACKEND:-sqlite}
+      - CRAWLER_DATABASE_URL=${CRAWLER_DATABASE_URL:-postgresql://crawlerbot@10.89.40.2:5432/crawlerbot}
       - CRAWLER_DB_PASSWORD_FILE=/run/secrets/crawlerbot_db_password
       - CRAWLER_DB_POOL_MAX=4
       - WEBUI_HOST=0.0.0.0
@@ -488,8 +484,9 @@ services:
         soft: 2048
         hard: 2048
 
-# Persistent named volumes: tor-data holds Tor client state/cache;
-# postgres-data holds all three PostgreSQL databases and must be backed up.
+# Persistent named volumes: tor-data holds Tor client state/cache (optional
+# postgres-data holds the three PostgreSQL databases when the postgres profile
+# is enabled, and must be backed up).
 volumes:
   tor-data: {}
   postgres-data: {}

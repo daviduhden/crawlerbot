@@ -1,11 +1,13 @@
-# PostgreSQL
+# PostgreSQL (optional backend)
 
 ## Architecture
 
-PostgreSQL 17 is the default crawlerbot backend. `podman-compose.yml` runs a
-single internal-only PostgreSQL container on `10.89.40.2` (network `db`,
-`internal: true`, no published port) with three least-privilege roles and
-databases:
+SQLite/SQLCipher is the default crawlerbot and SimpleX CLI store. PostgreSQL
+17 is optional and remains fully supported for deployments that need it.
+`podman-compose.yml` defines it behind Compose profile `postgres`; enabling
+the profile starts a single internal-only PostgreSQL container on `10.89.40.2`
+(network `db`, `internal: true`, no published port) with three least-privilege
+roles and databases:
 
 - `crawlerbot` / role `crawlerbot` — crawlerbot bot/web tables, managed links,
   optional OSINT tables.
@@ -13,6 +15,16 @@ databases:
   (`simplex_v1_chat_schema`, `simplex_v1_agent_schema` created by upstream CLI
   with `--create-schema`).
 - `simplex_frontend` / role `simplex_frontend` — SimpleX Chat frontend profile.
+
+Enable it with explicit backend selection and a CLI rebuild, for example:
+
+```bash
+COMPOSE_PROFILES=postgres \
+CRAWLER_DB_BACKEND=postgres \
+SIMPLEX_DB_BACKEND=postgres \
+SIMPLEX_CLIENT_BACKEND=postgres \
+./setup.sh
+```
 
 The web dashboard has access only to the crawlerbot role/database; SimpleX
 identities/keys are never mounted or queried directly by web-ui. Passwords are
@@ -25,7 +37,8 @@ larger hosts.
 
 ## Python access layer
 
-`db.py` uses psycopg 3 + psycopg-pool with bounded pools (`CRAWLER_DB_POOL_MAX`,
+When optional PostgreSQL is selected, `db.py` uses psycopg 3 + psycopg-pool
+with bounded pools (`CRAWLER_DB_POOL_MAX`,
 default 4), connection/statement/lock/idle-in-transaction timeouts,
 autocommit connections (the SQLite-compatible `commit()`/`rollback()` methods
 are no-ops), parameterized queries, hybrid rows (name and integer indexing),
@@ -47,20 +60,25 @@ semantics and remain bounded/parameterized.
 
 At pinned snapshots:
 - SimpleX Chat commit `93d90fa1555a1a34fab40f4bd12aacbfe7a3a714` (v7.2.0.0) has
-  flag `client_postgres`, compiled with `--constraint 'simplexmq +client_postgres'
-  --constraint 'simplex-chat +client_postgres'`, CLI `-d postgresql://...`,
-  `--schema-prefix`, `--pool-size`, `--create-schema`.
+  compile-time flag `client_postgres`. Default builds select SQLite/SQLCipher
+  (no flag); optional PostgreSQL builds use
+  `SIMPLEX_CLIENT_BACKEND=postgres` with
+  `--constraint 'simplexmq +client_postgres' --constraint 'simplex-chat +client_postgres'`,
+  CLI `-d postgresql://...`, `--schema-prefix`, `--pool-size`,
+  `--create-schema`.
 - SimpleXMQ commit `81da81c90c2c6889937968bcce7d90b324b7d2f8` has
   `client_postgres` (used by Chat) and `server_postgres` (smp-server/xftp).
   crawlerbot does not deploy SMP/XFTP; CI builds smp-server with
-  `+server_postgres` to verify upstream support.
+  `+server_postgres` to verify upstream support. Default SimpleX builds use
+  the upstream SQLite/SQLCipher client store instead of `client_postgres`.
 - SimpleX Chat's `cabal.project` pins that exact simplexmq commit; do not
   replace independently.
 
 ## Migration and limits
 
-Use `migrate_sqlite_to_pg.py` for crawlerbot's own SQLite DB (dry-run first;
-read-only source; idempotent ON CONFLICT DO NOTHING; verification; sequences).
+Use `migrate_sqlite_to_pg.py` for optional migration of crawlerbot's own
+SQLite DB (dry-run first; read-only source; idempotent ON CONFLICT DO NOTHING;
+verification; sequences).
 No official SQLite->PostgreSQL migration exists upstream for SimpleX Chat
 identity SQLite stores (upstream only provides pg2sqlite); do not convert them
 manually. PostgreSQL does not provide SQLCipher-equivalent application-level

@@ -27,10 +27,11 @@ jobs must validate them.
 
 ## Database development
 
-PostgreSQL default; SQLite explicit compat for tests/migration source. Add
-versioned migrations in `migrations/postgres/`, keep SQL parameterized and
+SQLite/SQLCipher is the default backend; optional PostgreSQL must remain
+supported and tested by CI alongside SQLite. Add versioned migrations in
+`migrations/postgres/` when changing PostgreSQL, keep SQL parameterized and
 bounded, avoid ORM additions. Use `migrate_sqlite_to_pg.py --dry-run` for
-migration work. See `.agents/skills/postgresql/SKILL.md`.
+optional migration work. See `.agents/skills/postgresql/SKILL.md`.
 
 ## Localization and upstream
 

@@ -4,7 +4,7 @@
 #
 # Services managed (podman-compose stack in this directory):
 #   tor                SOCKS5 proxy for all SimpleX traffic
-#   postgres           PostgreSQL 17 (separate databases/roles per component)
+#   postgres           Optional PostgreSQL 17 (compose profile "postgres")
 #   cli                SimpleX CLI, scraper profile   (WS port 5225)
 #   scraper            bot.py BOT_ROLE=scraper        (group scraping, joins)
 #   cli-frontend       SimpleX CLI, public profile    (WS port 5226)
@@ -31,7 +31,7 @@
 #   ./manager.sh              interactive menu
 #   ./manager.sh 1 3 5        run menu selections non-interactively
 #   ./manager.sh status       print service status and exit
-#   ./manager.sh versions     print CLI version vs latest GitHub release
+#   ./manager.sh versions     print pinned CLI versions and upstream comparison
 # ============================================================================
 
 APP_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -80,10 +80,19 @@ ensure_container() {
 	# Start the container if it exists but is not running; create it via
 	# compose if it does not exist yet. Existing containers are never removed
 	# or recreated here, preserving their network namespace and mounted data.
-	local c="$1"
+	local c="$1" svc="$1"
+	case "$c" in
+	crawlerbot-tor) svc=tor ;;
+	crawlerbot-postgres) svc=postgres ;;
+	crawlerbot-cli) svc=simplex-cli ;;
+	crawlerbot-scraper) svc=crawler-bot ;;
+	crawlerbot-cli-frontend) svc=simplex-cli-frontend ;;
+	crawlerbot-frontend) svc=crawler-bot-frontend ;;
+	crawlerbot-web-ui) svc=web-ui ;;
+	esac
 	if ! exists "$c"; then
 		echo "  $c does not exist — creating with podman-compose..."
-		run_compose up -d "$c" >/dev/null 2>&1
+		run_compose up -d "$svc" >/dev/null 2>&1
 	elif ! is_running "$c"; then
 		podman start "$c" >/dev/null 2>&1
 	fi
@@ -129,9 +138,10 @@ cli_version() {
 
 # ── Actions ──────────────────────────────────────────────────────────────
 
-# Bring the stack up in dependency order: Tor and PostgreSQL first, then
-# each CLI before the bot that shares its network namespace. Readiness waits
-# below are best-effort; the CLIs' own entrypoint enforces fail-closed gates.
+# Bring the stack up in dependency order: Tor first (and optional PostgreSQL
+# when its profile/container is enabled), then each CLI before the bot that
+# shares its network namespace. Readiness waits are best-effort; the CLIs'
+# own entrypoint enforces fail-closed gates.
 start_stack() {
 	echo -e "${B}== Starting crawlerbot stack ==${N}"
 
@@ -142,12 +152,16 @@ start_stack() {
 		sleep 1
 	done
 
-	echo -e "\n${B}[2/7] PostgreSQL${N}"
-	ensure_container "$C_POSTGRES"
-	for i in $(seq 1 60); do
-		podman exec "$C_POSTGRES" pg_isready -U postgres -d postgres >/dev/null 2>&1 && break
-		sleep 1
-	done
+	if exists "$C_POSTGRES" || [[ ",${COMPOSE_PROFILES:-}," == *",postgres,"* ]]; then
+		echo -e "\n${B}[2/7] PostgreSQL (optional profile enabled)${N}"
+		ensure_container "$C_POSTGRES"
+		for i in $(seq 1 60); do
+			podman exec "$C_POSTGRES" pg_isready -U postgres -d postgres >/dev/null 2>&1 && break
+			sleep 1
+		done
+	else
+		echo -e "\n${B}[2/7] PostgreSQL (optional, disabled; using SQLite/SQLCipher)${N}"
+	fi
 
 	echo -e "\n${B}[3/7] SimpleX CLI (scraper profile)${N}"
 	ensure_container "$C_CLI"
@@ -188,7 +202,9 @@ stop_stack() {
 	gstop "$C_CLI_FE" "$T_CLI"
 	gstop "$C_CLI" "$T_CLI"
 	gstop "$C_WEBUI" "$T_WEBUI"
-	gstop "$C_POSTGRES" 30
+	if exists "$C_POSTGRES"; then
+		gstop "$C_POSTGRES" 30
+	fi
 	gstop "$C_TOR" "$T_TOR"
 	echo -e "${G}Stack stopped (containers preserved — restart with start).${N}"
 }

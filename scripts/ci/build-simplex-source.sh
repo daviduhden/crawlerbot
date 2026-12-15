@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Build pinned SimpleX Chat (PostgreSQL client store) and simplexmq smp-server
-# (PostgreSQL server store) from immutable source commits.
+# Build pinned SimpleX Chat (SQLite/SQLCipher client store by default, optional
+# PostgreSQL client store) and simplexmq smp-server (PostgreSQL server store)
+# from immutable source commits.
 # Used by CI; never downloads prebuilt release binaries. Sources are fetched
 # shallowly by exact commit from GitHub and Haskell dependencies are compiled
 # by Cabal; the temporary checkout is removed on exit, leaving only binaries
@@ -11,6 +12,14 @@ ROOT_DIR="$(cd "$(dirname "$0")/../.." && pwd)"
 cd "$ROOT_DIR"
 OUT_DIR="${1:-$ROOT_DIR/out-simplex}"
 mkdir -p "$OUT_DIR"
+CLIENT_BACKEND="${SIMPLEX_CLIENT_BACKEND:-sqlite}"
+case "$CLIENT_BACKEND" in
+sqlite | postgres) ;;
+*)
+	echo "ERROR: SIMPLEX_CLIENT_BACKEND must be sqlite or postgres (got: $CLIENT_BACKEND)" >&2
+	exit 2
+	;;
+esac
 
 # Read immutable commits from the JSON lock manifests and reject malformed
 # values before any network access; commits must be full 40-hex SHAs.
@@ -46,22 +55,23 @@ git -C "$WORK_DIR/mq" remote add origin https://github.com/simplex-chat/simplexm
 git -C "$WORK_DIR/mq" fetch --depth 1 origin "$MQ_COMMIT"
 git -C "$WORK_DIR/mq" checkout --detach FETCH_HEAD
 
-# Enable PostgreSQL client-store support for both simplex-chat and its pinned
-# simplexmq library; install only the executable and its first version line.
-echo "Building simplex-chat $CHAT_COMMIT with +client_postgres (simplexmq $MQ_COMMIT)"
+# Build simplex-chat for the selected client store; upstream chooses SQLite/
+# SQLCipher or PostgreSQL at compile time. Install the executable, version and
+# backend marker.
+if [ "$CLIENT_BACKEND" = "postgres" ]; then
+	CABAL_ARGS=(--constraint 'simplexmq +client_postgres' --constraint 'simplex-chat +client_postgres')
+else
+	CABAL_ARGS=(--constraint 'direct-sqlcipher +openssl')
+fi
+echo "Building simplex-chat $CHAT_COMMIT for client store $CLIENT_BACKEND (simplexmq $MQ_COMMIT)"
 (
 	cd "$WORK_DIR/chat"
 	cabal update
-	cabal build -j \
-		--constraint 'simplexmq +client_postgres' \
-		--constraint 'simplex-chat +client_postgres' \
-		exe:simplex-chat
-	BIN=$(cabal list-bin \
-		--constraint 'simplexmq +client_postgres' \
-		--constraint 'simplex-chat +client_postgres' \
-		exe:simplex-chat | tail -n 1)
+	cabal build -j "${CABAL_ARGS[@]}" exe:simplex-chat
+	BIN=$(cabal list-bin "${CABAL_ARGS[@]}" exe:simplex-chat | tail -n 1)
 	install -D -m 0755 "$BIN" "$OUT_DIR/simplex-chat"
 	"$OUT_DIR/simplex-chat" --version | head -n 1 >"$OUT_DIR/simplex-chat.version"
+	printf '%s\n' "$CLIENT_BACKEND" >"$OUT_DIR/simplex-chat.backend"
 )
 
 # smp-server is built only to verify upstream's +server_postgres flag compiles;
@@ -69,8 +79,8 @@ echo "Building simplex-chat $CHAT_COMMIT with +client_postgres (simplexmq $MQ_CO
 echo "Building simplexmq smp-server ($MQ_COMMIT) with +server_postgres"
 (
 	cd "$WORK_DIR/mq"
-	cabal build -j -fserver_postgres exe:smp-server
-	BIN=$(cabal list-bin -fserver_postgres exe:smp-server | tail -n 1)
+	cabal build -j -fserver_postgres --constraint 'direct-sqlcipher +openssl' exe:smp-server
+	BIN=$(cabal list-bin -fserver_postgres --constraint 'direct-sqlcipher +openssl' exe:smp-server | tail -n 1)
 	install -D -m 0755 "$BIN" "$OUT_DIR/smp-server"
 	"$OUT_DIR/smp-server" -v 2>&1 | head -n 1 >"$OUT_DIR/smp-server.version" || true
 )

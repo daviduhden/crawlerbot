@@ -19,22 +19,29 @@ matches the manifest before building; incompatible pairs are rejected.
 `Dockerfile.simplex-cli` is multi-stage Ubuntu 24.04:
 1. Install pinned GHCUP (SHA-256 verified), GHC 9.6.3 and Cabal 3.10.2.0.
 2. Fetch both commits with `git fetch --depth 1 <sha>` (no floating refs),
-   verify simplexmq pin, `cabal build --constraint 'simplexmq +client_postgres'
-   --constraint 'simplex-chat +client_postgres' exe:simplex-chat`.
-3. Runtime image contains only the binary, licenses, version/commit metadata
-   and runtime libs (libpq5/libgmp/libssl/etc.); no compiler/cabal/GHC.
-4. Entrypoint uses PostgreSQL DSN/password file and `--create-schema`; Tor-only
-   network and fail-closed checks remain enforced.
+   verify simplexmq pin. Default build compiles upstream SQLite/SQLCipher
+   (`--constraint 'direct-sqlcipher +openssl' exe:simplex-chat`); optional
+   PostgreSQL builds use build arg `SIMPLEX_CLIENT_BACKEND=postgres`
+   (`+client_postgres` constraints).
+3. Runtime image contains only the selected binary, licenses,
+   version/commit/backend metadata and runtime libs
+   (libpq5/libgmp/libssl/etc.); no compiler/cabal/GHC.
+4. Entrypoint defaults to SQLite/SQLCipher files; optional PostgreSQL uses the
+   DSN/password file and `--create-schema`. Tor-only network and fail-closed
+   checks remain enforced.
 
 ## CI build
 
 `.github/workflows/ci.yml` is manual-only (`workflow_dispatch` is its sole
 trigger). Job `build-simplex` installs GHC/Cabal on `ubuntu-latest`, runs
 `scripts/ci/build-simplex-source.sh`, builds
-`simplex-chat` with `+client_postgres` and `simplexmq smp-server` with
-`+server_postgres`, verifies versions/commit files and uploads short-lived
-artifacts without publishing releases/images. `simplex-integration` runs an
-isolated local PostgreSQL smoke test using a dummy localhost SMP address only.
+`simplex-chat` with the default SQLite/SQLCipher store and `simplexmq
+smp-server` with `+server_postgres`, verifies versions/commit/backend metadata
+and uploads short-lived artifacts without publishing releases/images.
+`simplex-integration` runs an isolated SQLite/SQLCipher smoke test (including
+SQLCipher key handling and identity persistence) using a dummy localhost SMP
+address only. The `unit-tests` and `postgres-integration` jobs exercise the
+bot with both SQLite and optional PostgreSQL.
 
 ## Updating snapshots
 
@@ -44,7 +51,9 @@ explicit update after compatibility check; backups stored under
 latest without querying upstream; never substitute prebuilt binaries.
 
 Limitations: builds/downloads require network access to official GitHub and
-Hackage/Cabal sources; manual CI validates compilation, while full runtime
-SimpleX protocol behavior still requires future isolated integration tests in
-manual CI. Do not run tests locally. See
+Hackage/Cabal sources; optional PostgreSQL CLI builds use the same Dockerfile
+build arg. Manual CI validates default SQLite/SQLCipher compilation and bot
+tests with SQLite and PostgreSQL, while full runtime SimpleX protocol behavior
+still requires future isolated integration tests in manual CI. Do not run tests
+locally. See
 `AGENTS.md` and `.agents/skills/simplex-upstream/SKILL.md`.

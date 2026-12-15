@@ -38,8 +38,9 @@ Keep caches keyed by lockfiles/toolchain, and ensure every workflow has
 
 ## Checks and acceptance
 YAML parses, actions pinned (static scan), workflow jobs cover static checks,
-local PostgreSQL integration, source build, isolated SimpleX smoke and image
-build/isolation; artifacts contain no sensitive data.
+SQLite and optional PostgreSQL bot integration, source build with default
+SQLite/SQLCipher, isolated SimpleX smoke and image build/isolation; artifacts
+contain no sensitive data.
 
 ## Limitations
 Do not execute workflows during static-audit tasks. See `docs/DEVELOPMENT.md`.

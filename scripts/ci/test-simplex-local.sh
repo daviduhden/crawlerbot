@@ -1,22 +1,30 @@
 #!/usr/bin/env bash
-# Isolated local smoke test for source-built SimpleX Chat with PostgreSQL.
-# Never contacts public SimpleX servers: only a dummy 127.0.0.1 SMP address
-# is configured, and no groups/contacts are joined.
+# Isolated local smoke test for source-built SimpleX Chat. Default backend is
+# SQLite/SQLCipher; set SIMPLEX_TEST_BACKEND=postgres to exercise an optional
+# PostgreSQL build. Never contacts public SimpleX servers: only a dummy
+# 127.0.0.1 SMP address is configured, and no groups/contacts are joined.
 #
-# Assumes a disposable PostgreSQL at 127.0.0.1:5432 with database simplex_test
-# (user postgres, password PGPASSWORD or the CI test default) and the Python
-# websockets module. It creates a unique timestamp+PID schema and a local test
-# profile, and does not drop the schema; never point it at an operator or
-# production database.
+# SQLite mode uses temporary database files and a synthetic SQLCipher test key
+# to verify encryption capability, then checks identity persistence across a
+# restart. PostgreSQL mode assumes a disposable PostgreSQL at 127.0.0.1:5432
+# with database simplex_test (user postgres, password PGPASSWORD or the CI
+# test default), creates a unique schema, and leaves it for CI to discard.
 set -euo pipefail
 SIMPLEX_BIN="${SIMPLEX_BIN:-./simplex-chat}"
 if [[ -z $SIMPLEX_BIN ]] || [ ! -x "$SIMPLEX_BIN" ]; then
 	echo "ERROR: built simplex-chat binary not found at $SIMPLEX_BIN" >&2
 	exit 1
 fi
+BACKEND="${SIMPLEX_TEST_BACKEND:-sqlite}"
+case "$BACKEND" in
+sqlite | postgres) ;;
+*)
+	echo "ERROR: SIMPLEX_TEST_BACKEND must be sqlite or postgres" >&2
+	exit 2
+	;;
+esac
 # Temporary work/files directory; cleanup always stops the CLI and removes the
-# temp dir, but intentionally leaves the test schema in PostgreSQL for CI to
-# discard.
+# temp dir, but PostgreSQL mode leaves its test schema for CI to discard.
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/simplex-local-ci-XXXXXX")
 cleanup() {
 	if [ -n "${CHAT_PID:-}" ] && kill -0 "$CHAT_PID" 2>/dev/null; then
@@ -28,20 +36,29 @@ cleanup() {
 trap cleanup EXIT INT TERM
 mkdir -p "$WORK/files"
 # Hardcoded local test endpoint and non-production WebSocket port 55225; the
-# unique schema prefix separates repeated runs in the same test database (the
-# fixed port means concurrent local runs would collide).
+# fixed port means concurrent local runs collide on the same host.
 DSN="postgresql://postgres:${PGPASSWORD:-postgres_test_password}@127.0.0.1:5432/simplex_test"
 PORT=55225
 SCHEMA="ci_$(date +%s)_$$"
+DB_PREFIX="$WORK/simplex"
+SQLCIPHER_KEY="ci-sqlcipher-test-key"
 
-# Start simplex-chat with --create-schema and wait up to ~90s for its local
+# Start simplex-chat with the selected store and wait up to ~90s for its local
 # WebSocket port; log capture is printed only on startup failure.
 start_cli() {
-	"$SIMPLEX_BIN" \
-		-p "$PORT" --host-mode public \
-		-d "$DSN" --schema-prefix "$SCHEMA" --pool-size 2 --create-schema \
-		-s "127.0.0.1:1" -q 2048 -y \
-		--files-folder "$WORK/files" --mute >"$WORK/cli.log" 2>&1 &
+	if [ "$BACKEND" = "postgres" ]; then
+		"$SIMPLEX_BIN" \
+			-p "$PORT" --host-mode public \
+			-d "$DSN" --schema-prefix "$SCHEMA" --pool-size 2 --create-schema \
+			-s "127.0.0.1:1" -q 2048 -y \
+			--files-folder "$WORK/files" --mute >"$WORK/cli.log" 2>&1 &
+	else
+		"$SIMPLEX_BIN" \
+			-p "$PORT" --host-mode public \
+			-d "$DB_PREFIX" -k "$SQLCIPHER_KEY" \
+			-s "127.0.0.1:1" -q 2048 -y \
+			--files-folder "$WORK/files" --mute >"$WORK/cli.log" 2>&1 &
+	fi
 	CHAT_PID=$!
 	for _ in $(seq 1 90); do
 		if ! kill -0 "$CHAT_PID" 2>/dev/null; then
@@ -94,7 +111,7 @@ start_cli
 USER1=$(ws_cmd "/user")
 UID1=$(printf '%s' "$USER1" | python3 -c 'import json,sys; d=json.load(sys.stdin); print((d.get("user") or {}).get("userId", ""))')
 if [ -z "$UID1" ]; then
-	echo "No local user yet; creating profile on PostgreSQL test schema"
+	echo "No local user yet; creating profile on $BACKEND test store"
 	ws_cmd '/_create user {"displayName":"ci-bot"}' >/dev/null
 	USER1=$(ws_cmd "/user")
 	UID1=$(printf '%s' "$USER1" | python3 -c 'import json,sys; d=json.load(sys.stdin); print((d.get("user") or {}).get("userId", ""))')
@@ -103,8 +120,19 @@ fi
 	echo "ERROR: failed to obtain local userId" >&2; exit 1
 }
 ws_cmd "/_show_address $UID1" >"$WORK/address.json" || true
-# Restart against the same PostgreSQL schema; the userId must survive.
 stop_cli
+if [ "$BACKEND" = "sqlite" ]; then
+	if [ ! -f "${DB_PREFIX}_chat.db" ]; then
+		echo "ERROR: expected SQLite/SQLCipher chat database was not created" >&2
+		exit 1
+	fi
+	if [ "$(head -c 15 "${DB_PREFIX}_chat.db" 2>/dev/null)" = "SQLite format 3" ]; then
+		echo "ERROR: SQLCipher key was not applied to the SQLite store" >&2
+		exit 1
+	fi
+fi
+# Restart against the same SQLite/SQLCipher files or PostgreSQL schema; the
+# userId must survive.
 start_cli
 USER2=$(ws_cmd "/user")
 UID2=$(printf '%s' "$USER2" | python3 -c 'import json,sys; d=json.load(sys.stdin); print((d.get("user") or {}).get("userId", ""))')
@@ -113,4 +141,8 @@ if [ "$UID1" != "$UID2" ]; then
 	exit 1
 fi
 stop_cli
-echo "SimpleX PostgreSQL smoke test passed: user $UID1 persisted across restart (schema $SCHEMA)"
+if [ "$BACKEND" = "postgres" ]; then
+	echo "SimpleX PostgreSQL smoke test passed: user $UID1 persisted across restart (schema $SCHEMA)"
+else
+	echo "SimpleX SQLite/SQLCipher smoke test passed: user $UID1 persisted across restart"
+fi

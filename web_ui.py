@@ -283,7 +283,7 @@ async def security_middleware(request: Request, call_next):
     return _apply_security_headers(response)
 
 
-# Shared bot database location (also used by SQLite compatibility mode to
+# Shared bot database location (also used in SQLite mode to
 # locate sidecar files such as the OSINT roster and captcha answer queue).
 DB_PATH = os.getenv("BOT_DB_PATH", "/app/data/crawler.db")
 
@@ -404,8 +404,8 @@ _WEB_SCHEMA_READY = False
 def _ensure_web_schema() -> None:
     """Create web-side tables/indexes once instead of on every request.
 
-    PostgreSQL uses the shared versioned migrations. SQLite compatibility mode
-    creates the web-only indexes and ``read_state`` table idempotently and
+    Optional PostgreSQL uses the shared versioned migrations. Default SQLite
+    mode creates the web-only indexes and ``read_state`` table idempotently and
     ignores errors for pre-existing/incompatible objects. A process-global
     readiness flag suppresses repeat work after the first successful pass.
     """
@@ -452,7 +452,7 @@ def _ensure_web_schema() -> None:
 
 
 def _connect():
-    """Return a crawlerbot DB connection (PostgreSQL default, SQLite compat).
+    """Return a crawlerbot DB connection (SQLite default, optional PostgreSQL).
 
     Callers own the connection and must close it (normally in ``finally``).
     """

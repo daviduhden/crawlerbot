@@ -10,11 +10,12 @@ fetches/notifications or healthchecks.
 
 ## Procedure
 1. Verify only `tor` attaches to `egress`; SimpleX CLIs attach only internal
-   networks; bots share CLI netns; PostgreSQL/web networks are internal.
+   networks; bots share CLI netns; optional PostgreSQL/web networks are internal.
 2. Ensure CLI DNS points to Tor DNSPort and Postgres uses internal IP/static
    mapping; verify no leak via local resolver.
-3. Entrypoint waits for Tor and PostgreSQL and stops CLI when either is lost;
-   no direct fallback path or SQLite identity fallback on DB failure.
+3. Entrypoint waits for Tor (and optional PostgreSQL when enabled) and stops
+   the CLI when either is lost; no direct fallback path and no identity
+   regeneration on DB failure. Default store is SQLite/SQLCipher files.
 4. Route non-SimpleX crawler fetches through `net_utils.http_get_via_socks`;
    document host-side ntfy/proxy and update provenance.
 

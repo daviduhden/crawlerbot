@@ -1,6 +1,6 @@
 ---
 name: simplex-upstream
-description: Manage pinned SimpleX Chat/SimpleXMQ source snapshots, compatibility checks and source builds with PostgreSQL support.
+description: Manage pinned SimpleX Chat/SimpleXMQ source snapshots, compatibility checks and source builds with SQLite/SQLCipher default and optional PostgreSQL support.
 ---
 # SimpleX upstream snapshots and source builds
 
@@ -16,8 +16,10 @@ When updating `sources/simplex-chat.lock` / `sources/simplexmq.lock`, changing
    simplexmq commit. Reject incompatible pairs.
 4. Record full commit SHAs, version, snapshot date and dependencies; update with
    `./update-simplex.sh --update` (it refuses incompatible combinations).
-5. Verify `+client_postgres` builds and `+server_postgres` smp-server compile in
-   CI (`scripts/ci/build-simplex-source.sh`).
+5. Verify the default SQLite/SQLCipher client build (`SIMPLEX_CLIENT_BACKEND=sqlite`,
+   `direct-sqlcipher +openssl`), optional `+client_postgres` builds, and
+   `+server_postgres` smp-server compilation in CI
+   (`scripts/ci/build-simplex-source.sh`).
 
 ## Relevant files
 `sources/*.lock`, `Dockerfile.simplex-cli`, `entrypoint-cli.sh`,
@@ -37,6 +39,7 @@ reports versions and commit checks. Acceptance: compatible manifests, source
 build success, identity preserved across CLI restart.
 
 ## Limitations
-PostgreSQL support is upstream-flag dependent; runtime protocol/CLI behavior
-requires CI/integration validation, not static inspection. See
+SQLite/SQLCipher and PostgreSQL support are upstream compile-time-flag dependent;
+runtime protocol/CLI behavior requires CI/integration validation, not static
+inspection. See
 `docs/BUILDING.md` and `docs/ARCHITECTURE.md`.

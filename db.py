@@ -1,8 +1,7 @@
 """Database access layer for crawlerbot.
 
-PostgreSQL is the default and primary backend. SQLite remains available as an
-explicit compatibility backend (mainly for local tests and migration source)
-via ``CRAWLER_DB_BACKEND=sqlite``.
+SQLite is the default embedded backend. PostgreSQL remains available as an
+optional backend via ``CRAWLER_DB_BACKEND=postgres`` and a PostgreSQL DSN.
 
 The application historically uses SQLite-style SQL (``?`` placeholders,
 ``INSERT OR IGNORE``/``INSERT OR REPLACE``, ``COLLATE NOCASE``,
@@ -24,11 +23,11 @@ from pathlib import Path
 from typing import Any
 
 # Backend selection and connection settings are resolved once at import time.
-# An unknown backend or a missing PostgreSQL DSN fails closed rather than
-# silently falling back to SQLite.
-BACKEND = (os.getenv("CRAWLER_DB_BACKEND", "postgres") or "postgres").strip().lower()
+# SQLite is the default; an unknown backend or a missing PostgreSQL DSN for
+# the optional PostgreSQL backend fails closed.
+BACKEND = (os.getenv("CRAWLER_DB_BACKEND", "sqlite") or "sqlite").strip().lower()
 if BACKEND not in ("postgres", "sqlite"):
-    raise ValueError("CRAWLER_DB_BACKEND must be 'postgres' or 'sqlite'")
+    raise ValueError("CRAWLER_DB_BACKEND must be 'sqlite' or 'postgres'")
 
 DB_PATH = os.getenv("BOT_DB_PATH", "/app/data/crawler.db")
 DATABASE_URL = (
@@ -50,8 +49,8 @@ MIGRATIONS_DIR = Path(__file__).with_name("migrations") / "postgres"
 if BACKEND == "postgres" and not DATABASE_URL:
     raise RuntimeError(
         "CRAWLER_DATABASE_URL (or DATABASE_URL) is required when "
-        "CRAWLER_DB_BACKEND=postgres; set CRAWLER_DB_BACKEND=sqlite only for "
-        "legacy compatibility/tests."
+        "CRAWLER_DB_BACKEND=postgres; omit CRAWLER_DB_BACKEND or set it to "
+        "sqlite to use the default SQLite backend."
     )
 
 
@@ -64,7 +63,7 @@ def backend_name() -> str:
 
 
 def db_path() -> str:
-    """Return the SQLite compatibility path (not used for PostgreSQL)."""
+    """Return the SQLite database path (not used for PostgreSQL)."""
     return DB_PATH
 
 
@@ -611,11 +610,10 @@ def _get_pool():
 def connect(*, osint: bool = False) -> Any:
     """Return a DB connection for the configured backend.
 
-    PostgreSQL is the default. In SQLite mode the legacy per-path connection
-    behavior is preserved for compatibility and tests; ``osint=True`` opens a
-    separate roster database (OSINT_DB_PATH or a sibling file). In PostgreSQL
-    mode ``osint`` has no separate database and the shared pool is used.
-    SQLite uses autocommit mode and sets busy/synchronous/temp pragmas.
+    SQLite is the default and uses a per-path connection with
+    busy/synchronous/temp pragmas; ``osint=True`` opens a separate roster
+    database (OSINT_DB_PATH or a sibling file). In optional PostgreSQL mode
+    ``osint`` has no separate database and the shared pool is used.
     """
     if BACKEND == "sqlite":
         path = DB_PATH

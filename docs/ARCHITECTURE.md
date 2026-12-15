@@ -4,31 +4,33 @@
 
 | Component | Role |
 |---|---|
-| `postgres` | PostgreSQL 17; separate databases `crawlerbot`, `simplex_scraper`, `simplex_frontend` and least-privilege roles; internal `db` network only |
+| `postgres` | Optional PostgreSQL 17 behind Compose profile `postgres`; separate databases `crawlerbot`, `simplex_scraper`, `simplex_frontend` and least-privilege roles; internal `db` network only |
 | `tor` | Tor SOCKS5 + DNSPort; only container on external `egress`; internal networks `simplex_scraper`/`simplex_frontend` |
-| `simplex-cli` | SimpleX Chat CLI scraper profile built from pinned source with `+client_postgres`, schema prefix `simplex_v1`, WS 5225 |
+| `simplex-cli` | SimpleX Chat CLI scraper profile built from pinned source; default SQLite/SQLCipher store, optional `+client_postgres`, WS 5225 |
 | `crawler-bot` | `bot.py BOT_ROLE=scraper`; group metadata, link queue, managed group links, OSINT opt-in |
-| `simplex-cli-frontend` | SimpleX Chat CLI frontend profile with PostgreSQL, WS 5226 |
+| `simplex-cli-frontend` | SimpleX Chat CLI frontend profile; default SQLite/SQLCipher store, optional PostgreSQL, WS 5226 |
 | `crawler-bot-frontend` | `bot.py BOT_ROLE=frontend`; DMs, commands, i18n, permanent address worker, managed link address actions |
 | `web-ui` | FastAPI dashboard on `web` + `db` internal networks, published only `127.0.0.1:8000` |
 
 The two bot containers share the network namespace of their CLI
 (`network_mode: service:...`) to reach localhost WS ports. They share only
-`crawler.db` access through PostgreSQL; SimpleX identities and credentials are
-isolated in separate PostgreSQL databases and secret files.
+`crawler.db` access (default SQLite or optional PostgreSQL); SimpleX identities
+and credentials are isolated in the CLI profiles (default SQLite/SQLCipher
+files, or optional separate PostgreSQL databases and secret files).
 
 ## Tor fail-closed networking
 
 1. SimpleX CLIs attach only to internal networks (`simplex_*`, `db`) with no
    default route to clearnet.
-2. CLI DNS is the Tor container's `DNSPort`; Postgres uses the fixed internal
-   `db` IP `10.89.40.2` so Tor DNS does not break database connectivity and no
-   external DNS resolver is used.
-3. `entrypoint-cli.sh` waits for Tor and PostgreSQL before launching
-   `simplex-chat`; it stops the CLI if Tor or PostgreSQL becomes unreachable
-   and applies exponential restart backoff.
-4. CLI identity is preserved in PostgreSQL; transient DB/Tor failures never
-   create a new user or regenerate an address.
+2. CLI DNS is the Tor container's `DNSPort`; optional PostgreSQL uses the
+   fixed internal `db` IP `10.89.40.2` so Tor DNS does not break database
+   connectivity and no external DNS resolver is used.
+3. `entrypoint-cli.sh` waits for Tor before launching `simplex-chat`; in
+   optional PostgreSQL mode it also waits for PostgreSQL. It stops the CLI if
+   Tor (or enabled PostgreSQL) becomes unreachable and applies exponential
+   restart backoff.
+4. CLI identity is preserved in SQLite/SQLCipher files or optional PostgreSQL;
+   transient DB/Tor failures never create a new user or regenerate an address.
 5. Non-SimpleX directory import fetches use `net_utils.http_get_via_socks`
    through Tor and fail closed. Host-side `ntfy` alerts are optional and
    documented separately.
@@ -40,25 +42,27 @@ required.
 
 ## Storage and data flow
 
-- `db.py` provides a PostgreSQL connection pool (psycopg 3, bounded size,
-  statement/lock timeouts, autocommit, hybrid dict/index rows) and a SQL
-  compatibility translator for legacy SQLite SQL. Migrations are versioned in
-  `migrations/postgres/` and applied under an advisory lock.
+- `db.py` defaults to SQLite/SQLCipher-compatible embedded storage via Python
+  `sqlite3`. Optional PostgreSQL uses psycopg 3 pools (bounded size,
+  statement/lock timeouts, autocommit, hybrid dict/index rows) plus a SQL
+  compatibility translator for legacy SQLite SQL. PostgreSQL migrations are
+  versioned in `migrations/postgres/` and applied under an advisory lock.
 - `migrations/postgres/001` defines crawlerbot tables; `002` managed links and
   language preference; `003` SQLite-compatible UTC `datetime()/strftime()`
   functions; `004` managed-link actions and group publication authorization.
-- SQLite is an explicit compatibility backend (`CRAWLER_DB_BACKEND=sqlite`) for
-  migration source/tests; new installations default to PostgreSQL.
-- SimpleX Chat/SimpleXMQ manage their own PostgreSQL schemas; crawlerbot never
-  modifies those internal tables. Direct SQLite reads of CLI databases are
-  disabled in PostgreSQL mode; recovery relies on official CLI APIs/events.
+- SQLite/SQLCipher is the default (`CRAWLER_DB_BACKEND=sqlite`); PostgreSQL is
+  optional (`CRAWLER_DB_BACKEND=postgres`, Compose profile `postgres`).
+- SimpleX Chat/SimpleXMQ manage their own SQLite/SQLCipher files or optional
+  PostgreSQL schemas; crawlerbot never modifies those internal stores. Direct
+  SQLite reads of CLI databases are disabled when crawlerbot uses PostgreSQL;
+  recovery then relies on official CLI APIs/events.
 
 ## Search
 
 Group search keeps existing boolean semantics (`AND`, `OR`, `NOT`, exact
 phrases, bounded regex and filters) in Python over bounded candidate rows
-(`MAX_GROUP_SCAN_ROWS`), with static ReDoS screening. PostgreSQL stores UTF-8
-text; Unicode NFKD normalization is used for matching Latin/accented and
+(`MAX_GROUP_SCAN_ROWS`), with static ReDoS screening. SQLite and PostgreSQL
+store UTF-8 text; Unicode NFKD normalization is used for matching Latin/accented and
 case variants. CJK tokenization is intentionally substring-based unless a
 future FTS dictionary is justified and verified; original group names are never
 translated. All queries are parameterized and bounded.

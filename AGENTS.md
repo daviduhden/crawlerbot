@@ -14,15 +14,16 @@ telemetry, centralized mandatory services, ads or monetization.
   search, i18n dispatch, managed-link worker).
 - `web_ui.py`: FastAPI dashboard; never accesses SimpleX credentials or CLI
   databases.
-- `db.py`: PostgreSQL (default) and explicit SQLite compatibility layer; SQL
-  translation and versioned migrations in `migrations/postgres/`.
+- `db.py`: SQLite/SQLCipher default backend and optional PostgreSQL backend;
+  SQL translation and optional versioned migrations in `migrations/postgres/`.
 - `managed_links.py`: permanent address and reusable group link persistence
   and action orchestration using only official SimpleX CLI commands.
 - `i18n.py`, `locales/`: centralized localization (`en-US`, `es-ES`,
   `ru-RU`, `zh-Hans`).
 - `simplex_link_parser.py`: untrusted link extraction/validation.
 - `podman-compose.yml`, `Dockerfile*`, `postgres/init/`, `secrets/`:
-  rootless Podman topology, PostgreSQL/SimpleX isolation and Tor-only network.
+  rootless Podman topology, SQLite/SQLCipher default with optional PostgreSQL
+  profile, SimpleX isolation and Tor-only network.
 - `sources/simplex-chat.lock`, `sources/simplexmq.lock`: immutable source pins.
 - `scripts/`, `entrypoint-cli.sh`, `update-simplex.sh`, `setup.sh`:
   administration and recovery. `tests/`, `.github/workflows/ci.yml`: validation.
@@ -50,10 +51,12 @@ telemetry, centralized mandatory services, ads or monetization.
   journal files, and never convert SimpleX identity SQLite stores to
   PostgreSQL without an official upstream migration mechanism. Do not
   regenerate a valid address or create a new user on a transient failure.
-- PostgreSQL is the default crawlerbot backend; SQLite is only an explicit
-  compatibility/migration source. Use migrations, least-privilege roles,
-  SCRAM-SHA-256, separate databases and bounded pools. Never log DSNs or
-  passwords. Prefer secret files over environment credentials.
+- SQLite/SQLCipher is the default crawlerbot and SimpleX CLI store;
+  PostgreSQL is optional (Compose profile `postgres`, explicit backend envs
+  and rebuild of the CLI with `SIMPLEX_CLIENT_BACKEND=postgres`). When
+  PostgreSQL is used, keep migrations, least-privilege roles, SCRAM-SHA-256,
+  separate databases and bounded pools. Never log DSNs or passwords. Prefer
+  secret files over environment credentials.
 - Treat messages, names, descriptions and links as untrusted. Validate before
   queueing; never derive CLI commands from raw message text. Respect admin
   decisions, bans and explicit rejections.
@@ -81,8 +84,9 @@ telemetry, centralized mandatory services, ads or monetization.
   compatibility-checked, immutable commits). Never use floating `master`
   references in builds.
 - Preserve the simplexmq commit pinned by simplex-chat's `cabal.project`.
-  Build from source with `+client_postgres`; upstream supports
-  `+server_postgres` for SMP/XFTP, but those services are not deployed here.
+  Build the default SQLite/SQLCipher client from source; optional PostgreSQL
+  client builds use `+client_postgres`. Upstream supports `+server_postgres`
+  for SMP/XFTP, but those services are not deployed here.
 - Do not replace source builds with prebuilt binaries in CI.
 
 ## Testing, Git and secrets

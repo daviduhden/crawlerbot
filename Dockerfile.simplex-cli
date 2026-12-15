@@ -1,4 +1,6 @@
-# Multi-stage source build of SimpleX Chat with PostgreSQL support.
+# Multi-stage source build of SimpleX Chat. Default: SQLite/SQLCipher
+# (upstream SQLCipher-capable SQLite store); optional build arg
+# SIMPLEX_CLIENT_BACKEND=postgres compiles the PostgreSQL client store.
 # Sources are fetched at immutable commits from sources/*.lock; no prebuilt
 # release binary is downloaded.
 #
@@ -24,8 +26,8 @@ ENV DEBIAN_FRONTEND=${DEBIAN_FRONTEND} \
     LANG=C.UTF-8 \
     LC_ALL=C.UTF-8
 
-# Build-only toolchain and native libraries (including libpq for the
-# PostgreSQL client store); apt lists are removed in the same layer.
+# Build-only toolchain and native libraries (libssl/libpq for SQLCipher and
+# optional PostgreSQL support); apt lists are removed in the same layer.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
         bash ca-certificates curl git python3 \
@@ -87,18 +89,24 @@ RUN set -eu; \
     git -C chat rev-parse HEAD > /src/simplex-chat.commit; \
     git -C mq rev-parse HEAD > /src/simplexmq.commit
 
-# Build only simplex-chat with the PostgreSQL client store enabled for both
-# simplex-chat and its pinned simplexmq dependency; install into /out so the
-# runtime stage can copy a single binary and its version stamp.
+# Build simplex-chat for the selected runtime store. SQLite/SQLCipher is the
+# default; PostgreSQL is an optional build arg because upstream selects the
+# store at compile time. Install into /out for the runtime stage.
+ARG SIMPLEX_CLIENT_BACKEND=sqlite
 RUN cd /src/chat \
     && cabal update \
-    && cabal build -j \
-        --constraint 'simplexmq +client_postgres' \
-        --constraint 'simplex-chat +client_postgres' \
-        exe:simplex-chat \
-    && BIN=$(cabal list-bin --constraint 'simplexmq +client_postgres' --constraint 'simplex-chat +client_postgres' exe:simplex-chat | tail -n 1) \
+    && case "$SIMPLEX_CLIENT_BACKEND" in \
+         sqlite) \
+           cabal build -j --constraint 'direct-sqlcipher +openssl' exe:simplex-chat \
+           && BIN=$(cabal list-bin --constraint 'direct-sqlcipher +openssl' exe:simplex-chat | tail -n 1) ;; \
+         postgres) \
+           cabal build -j --constraint 'simplexmq +client_postgres' --constraint 'simplex-chat +client_postgres' exe:simplex-chat \
+           && BIN=$(cabal list-bin --constraint 'simplexmq +client_postgres' --constraint 'simplex-chat +client_postgres' exe:simplex-chat | tail -n 1) ;; \
+         *) echo "Unsupported SIMPLEX_CLIENT_BACKEND=$SIMPLEX_CLIENT_BACKEND (use sqlite or postgres)" >&2; exit 1 ;; \
+       esac \
     && install -D -m 0755 "$BIN" /out/simplex-chat \
-    && /out/simplex-chat --version | head -n 1 > /out/simplex-chat.version
+    && /out/simplex-chat --version | head -n 1 > /out/simplex-chat.version \
+    && printf '%s\n' "$SIMPLEX_CLIENT_BACKEND" > /out/simplex-chat.backend
 
 # Runtime stage: minimal shared libraries for the Haskell binary only (no
 # GHC/Cabal/gcc/git/upstream source). HOME=/tmp keeps runtime writes off the
@@ -127,6 +135,7 @@ RUN apt-get update \
 # and the entrypoint; runtime never contains a compiler or build sources.
 COPY --from=build --chown=1000:1000 /out/simplex-chat /usr/local/bin/simplex-chat
 COPY --from=build /out/simplex-chat.version /usr/local/share/simplex-chat.version
+COPY --from=build /out/simplex-chat.backend /usr/local/share/simplex-chat.backend
 COPY --from=build /src/simplex-chat.commit /usr/local/share/simplex-chat.commit
 COPY --from=build /src/simplexmq.commit /usr/local/share/simplexmq.commit
 COPY --from=build /src/chat/LICENSE /usr/local/share/simplex-chat.LICENSE
@@ -141,6 +150,6 @@ EXPOSE 5225
 
 USER 1000:1000
 
-# Entrypoint waits fail-closed for Tor/PostgreSQL, supervises simplex-chat and
-# never modifies database files directly; simplex-chat owns its store.
+# Entrypoint supervises simplex-chat, waits fail-closed for Tor (and optional
+# PostgreSQL when enabled), and never modifies database files directly.
 ENTRYPOINT ["/entrypoint-cli.sh"]

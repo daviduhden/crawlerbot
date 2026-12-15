@@ -8,13 +8,14 @@
 # - The CLI is started ONLY after Tor's SOCKS5 port answers. If Tor is not
 #   available, simplex-chat is never started (fail-closed); container network
 #   topology also prevents direct clearnet access.
-# - In PostgreSQL mode the entrypoint also waits for a TCP answer from
-#   PostgreSQL before starting or respawning simplex-chat. It never creates
-#   an identity, schema or database itself; simplex-chat owns its schema.
+# - SQLite/SQLCipher is the default SimpleX CLI store. In optional PostgreSQL
+#   mode the entrypoint also waits for a TCP answer from PostgreSQL before
+#   starting or respawning simplex-chat. It never creates an identity, schema
+#   or database itself; simplex-chat owns its schema.
 # - This script NEVER modifies, deletes or checkpoints SimpleX Chat's SQLite
 #   databases or their WAL/journal/SHM files. SQLite itself performs crash
 #   recovery; deleting auxiliary files can corrupt the cryptographic identity.
-#   The PostgreSQL backend is likewise left entirely to simplex-chat.
+#   The optional PostgreSQL backend is likewise left entirely to simplex-chat.
 # - Legacy CLEAN_CLI_SENT_ON_START is ignored (kept only to warn operators).
 #
 # GRACEFUL SHUTDOWN: as PID 1 the shell does not get default SIGTERM handling,
@@ -27,7 +28,7 @@ FILES_DIR="$DB_DIR/files"
 SIMPLEX_PORT_INNER="${SIMPLEX_PORT:-5225}"
 TOR_HOST="${TOR_HOST:-tor}"
 TOR_PORT="${TOR_PORT:-9050}"
-SIMPLEX_DB_BACKEND="${SIMPLEX_DB_BACKEND:-postgres}"
+SIMPLEX_DB_BACKEND="${SIMPLEX_DB_BACKEND:-sqlite}"
 SIMPLEX_DATABASE_URL="${SIMPLEX_DATABASE_URL:-}"
 SIMPLEX_DB_HOST="${SIMPLEX_DB_HOST:-}"
 SIMPLEX_DB_PORT="${SIMPLEX_DB_PORT:-5432}"
@@ -118,8 +119,8 @@ postgres_tcp_ok() {
 	timeout 4 bash -c "echo >/dev/tcp/${SIMPLEX_DB_HOST}/${SIMPLEX_DB_PORT}" 2>/dev/null
 }
 
-# Keep the CLI stopped until PostgreSQL answers so a transient database
-# outage cannot make simplex-chat start without its persistent store.
+# Optional PostgreSQL mode: keep the CLI stopped until PostgreSQL answers so a
+# transient database outage cannot make simplex-chat start without its store.
 wait_for_postgres() {
 	[ "$SIMPLEX_DB_BACKEND" = "postgres" ] || return 0
 	while [ "$SHUTTING_DOWN" = "0" ]; do
@@ -290,8 +291,8 @@ while [ "$SHUTTING_DOWN" = "0" ]; do
 		fi
 
 		# Fail-closed: two consecutive Tor failures stop the CLI process instead
-		# of letting it operate without a working proxy. A single PostgreSQL
-		# probe failure also stops it so it cannot run without its persistent store.
+		# of letting it operate without a working proxy. In PostgreSQL mode a
+		# single probe failure also stops it so it cannot run without its store.
 		if ! tor_tcp_ok "$TOR_IP"; then
 			tor_failures=$((tor_failures + 1))
 			log "WARNING: Tor proxy ${TOR_IP}:${TOR_PORT} unreachable (${tor_failures}/2)"

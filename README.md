@@ -1,8 +1,8 @@
 # crawlerbot
 
 An open-source, self-hosted **SimpleX Chat group crawler** with a bot
-interface, a multilingual web dashboard, PostgreSQL storage, managed
-permanent invitations and Tor-only SimpleX networking.
+interface, a multilingual web dashboard, SQLite/SQLCipher storage with optional
+PostgreSQL, managed permanent invitations and Tor-only SimpleX networking.
 
 crawlerbot joins SimpleX groups it discovers through invite links, indexes
 their public metadata (name, descriptions, activity) and lets people search
@@ -11,11 +11,13 @@ visibility and control over the crawl.
 
 ## Highlights
 
-- **PostgreSQL default backend** for crawlerbot, with separate PostgreSQL
-  databases/roles for the scraper and frontend SimpleX Chat profiles.
-- **SimpleX Chat built from pinned source snapshots** with upstream
-  `+client_postgres`; SimpleXMQ is pinned at the exact commit required by
-  SimpleX Chat's `cabal.project`.
+- **SQLite/SQLCipher default backend** for crawlerbot and both SimpleX Chat
+  profiles, with **optional PostgreSQL** (separate databases/roles, Compose
+  profile `postgres`, and CI tests for both bot backends).
+- **SimpleX Chat built from pinned source snapshots** with SQLCipher-capable
+  SQLite by default; optional PostgreSQL uses upstream `+client_postgres`.
+  SimpleXMQ is pinned at the exact commit required by SimpleX Chat's
+  `cabal.project`.
 - **Tor-only SimpleX traffic** with fail-closed container networking, Tor DNS,
   and no clearnet fallback.
 - **Permanent invitations**: stable frontend contact address, QR/text export,
@@ -27,8 +29,8 @@ visibility and control over the crawl.
   bounded retention, explicit public export allowlist, no telemetry/CDN.
 - **Hardened containers**: rootless Podman, non-root UIDs, read-only rootfs,
   capability drop, no-new-privileges, resource limits, internal networks.
-- **Explicit SQLite-to-PostgreSQL migration tool** for crawlerbot's own data
-  with `--dry-run`, idempotency and verification.
+- **Explicit optional SQLite-to-PostgreSQL migration tool** for crawlerbot's
+  own data with `--dry-run`, idempotency and verification.
 
 ## Requirements
 
@@ -46,8 +48,9 @@ visibility and control over the crawl.
 ```
 
 `setup.sh` creates data directories and local secret files in `secrets/`
-(mode 0600, gitignored), prepares the PostgreSQL/secret directories, builds
-images from pinned source snapshots and starts the stack.
+(mode 0600, gitignored), prepares the optional PostgreSQL/secret directories,
+builds images from pinned source snapshots (SQLite/SQLCipher by default) and
+starts the stack.
 
 Then:
 
