@@ -29,10 +29,13 @@ ENV DEBIAN_FRONTEND=${DEBIAN_FRONTEND} \
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
         bash ca-certificates curl git python3 \
-        build-essential libgmp-dev zlib1g-dev libssl-dev libffi-dev \
+        build-essential binutils libgmp-dev zlib1g-dev libssl-dev libffi-dev \
         libpq-dev libnuma-dev llvm llvm-dev pkg-config \
         libbz2-dev libncurses-dev autoconf automake libtool \
         libsqlite3-dev sqlite3 \
+    && if ! command -v ld.gold >/dev/null 2>&1; then \
+        ln -sf "$(command -v ld)" /usr/local/bin/ld.gold; \
+    fi \
     && rm -rf /var/lib/apt/lists/*
 
 ENV HOME=/root
