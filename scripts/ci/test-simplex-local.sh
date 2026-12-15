@@ -50,13 +50,13 @@ start_cli() {
 		"$SIMPLEX_BIN" \
 			-p "$PORT" --host-mode public \
 			-d "$DSN" --schema-prefix "$SCHEMA" --pool-size 2 --create-schema \
-			-s "127.0.0.1:1" -q 2048 -y \
+			-s "smp://LcJU@127.0.0.1:1" -q 2048 -y \
 			--files-folder "$WORK/files" --mute >"$WORK/cli.log" 2>&1 &
 	else
 		"$SIMPLEX_BIN" \
 			-p "$PORT" --host-mode public \
 			-d "$DB_PREFIX" -k "$SQLCIPHER_KEY" \
-			-s "127.0.0.1:1" -q 2048 -y \
+			-s "smp://LcJU@127.0.0.1:1" -q 2048 -y \
 			--files-folder "$WORK/files" --mute >"$WORK/cli.log" 2>&1 &
 	fi
 	CHAT_PID=$!

@@ -322,9 +322,9 @@ jobs:
       # Confirm the compiled CLI runtime runs but ships no GHC/Cabal compiler.
       - name: Verify images contain no credentials or compilers in runtime CLI
         run: |
-          if podman run --rm crawlerbot-cli-ci sh -c 'command -v ghc || command -v cabal'; then
+          if podman run --rm --entrypoint sh crawlerbot-cli-ci -c 'command -v ghc || command -v cabal'; then
             echo "ERROR: compiler present in runtime CLI image" >&2
             exit 1
           fi
-          podman run --rm crawlerbot-cli-ci /usr/local/bin/simplex-chat --version | head -n 1
-          test "$(podman run --rm crawlerbot-cli-ci cat /usr/local/share/simplex-chat.backend)" = "sqlite"
+          podman run --rm --entrypoint /usr/local/bin/simplex-chat crawlerbot-cli-ci --version | head -n 1
+          test "$(podman run --rm --entrypoint cat crawlerbot-cli-ci /usr/local/share/simplex-chat.backend)" = "sqlite"
