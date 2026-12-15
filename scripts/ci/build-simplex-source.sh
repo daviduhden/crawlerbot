@@ -15,20 +15,92 @@ cd "$ROOT_DIR"
 # 3.16.1.0 so the solver uses GHC 9.14 boot packages without rebuilding them.
 REQUIRED_GHC_VERSION="9.14.2"
 REQUIRED_CABAL_VERSION="3.16.1.0"
-if ! command -v ghc >/dev/null 2>&1 || ! command -v cabal >/dev/null 2>&1; then
-	echo "ERROR: ghc $REQUIRED_GHC_VERSION and cabal $REQUIRED_CABAL_VERSION are required" >&2
-	exit 1
-fi
-ACTUAL_GHC_VERSION="$(ghc --numeric-version)"
-ACTUAL_CABAL_VERSION="$(cabal --numeric-version)"
-if [ "$ACTUAL_GHC_VERSION" != "$REQUIRED_GHC_VERSION" ]; then
-	echo "ERROR: GHC $REQUIRED_GHC_VERSION is required (found $ACTUAL_GHC_VERSION)" >&2
-	exit 1
-fi
-if [ "$ACTUAL_CABAL_VERSION" != "$REQUIRED_CABAL_VERSION" ]; then
-	echo "ERROR: Cabal $REQUIRED_CABAL_VERSION is required (found $ACTUAL_CABAL_VERSION)" >&2
-	exit 1
-fi
+GHCUP_VERSION="0.2.6.2"
+GHCUP_SHA256_AMD64="9ed5da5449b48043a0d17e767c05d2ef585e25a639bb934329496c6d2fad9cf8"
+GHCUP_SHA256_ARM64="65a5f05120288ee4f1a81d28825374b6af317456a351a586adfce90c6dc29e3b"
+GHCUP_METADATA_URL="https://raw.githubusercontent.com/haskell/ghcup-metadata/a87e777ade5764a1edffa5626b1a60b9ea63edef/ghcup-0.1.0.yaml"
+
+toolchain_matches() {
+	command -v ghc >/dev/null 2>&1 &&
+		[ "$(ghc --numeric-version 2>/dev/null || true)" = "$REQUIRED_GHC_VERSION" ] &&
+		command -v cabal >/dev/null 2>&1 &&
+		[ "$(cabal --numeric-version 2>/dev/null || true)" = "$REQUIRED_CABAL_VERSION" ]
+}
+
+ensure_toolchain() {
+	if toolchain_matches; then
+		return 0
+	fi
+
+	# Prefer an already active exact version. If it is missing or different,
+	# use/provision the exact GHC and Cabal builds managed by GHCup instead of
+	# silently accepting system or Homebrew versions.
+	local prefix bin_dir ghcup_bin ghcup_dir arch digest download temp_dir
+	if [ -n "${GHCUP_INSTALL_BASE_PREFIX:-}" ]; then
+		prefix="$GHCUP_INSTALL_BASE_PREFIX"
+	elif [ -n "${HOME:-}" ]; then
+		prefix="$HOME"
+	else
+		echo "ERROR: HOME or GHCUP_INSTALL_BASE_PREFIX is required for GHCup" >&2
+		return 1
+	fi
+	bin_dir="$prefix/.ghcup/bin"
+	ghcup_bin="$bin_dir/ghcup"
+	if [ ! -x "$ghcup_bin" ]; then
+		if command -v ghcup >/dev/null 2>&1; then
+			ghcup_bin="$(command -v ghcup)"
+		else
+			command -v curl >/dev/null 2>&1 ||
+				{ echo "ERROR: curl is required to provision GHCup" >&2; return 1; }
+			case "$(uname -m)" in
+			x86_64) arch="x86_64"; digest="$GHCUP_SHA256_AMD64" ;;
+			aarch64) arch="aarch64"; digest="$GHCUP_SHA256_ARM64" ;;
+			*) echo "ERROR: unsupported architecture for GHCup: $(uname -m)" >&2; return 1 ;;
+			esac
+			mkdir -p "$bin_dir"
+			temp_dir="$(mktemp -d "${TMPDIR:-/tmp}/ghcup-toolchain.XXXXXX")"
+			download="$temp_dir/ghcup"
+			if ! curl --proto '=https' --tlsv1.2 -fsSL --retry 3 \
+				"https://downloads.haskell.org/~ghcup/${GHCUP_VERSION}/${arch}-linux-ghcup-${GHCUP_VERSION}" \
+				-o "$download"; then
+				rm -rf "$temp_dir"
+				echo "ERROR: failed to download GHCup ${GHCUP_VERSION}" >&2
+				return 1
+			fi
+			if ! printf '%s  %s\n' "$digest" "$download" | sha256sum -c - >/dev/null 2>&1; then
+				rm -rf "$temp_dir"
+				echo "ERROR: GHCup download checksum mismatch" >&2
+				return 1
+			fi
+			chmod 0755 "$download"
+			mv -f "$download" "$ghcup_bin"
+			rmdir "$temp_dir" 2>/dev/null || rm -rf "$temp_dir"
+		fi
+	fi
+
+	local ghc_where cabal_where
+	ghcup_dir="$(dirname "$ghcup_bin")"
+	ghc_where="$("$ghcup_bin" whereis ghc "$REQUIRED_GHC_VERSION" 2>/dev/null || true)"
+	cabal_where="$("$ghcup_bin" whereis cabal "$REQUIRED_CABAL_VERSION" 2>/dev/null || true)"
+	if [ ! -x "$ghc_where" ] || [ ! -x "$cabal_where" ]; then
+		"$ghcup_bin" config set url-source "$GHCUP_METADATA_URL" >/dev/null
+		if [ ! -x "$ghc_where" ]; then
+			"$ghcup_bin" install ghc "$REQUIRED_GHC_VERSION"
+		fi
+		if [ ! -x "$cabal_where" ]; then
+			"$ghcup_bin" install cabal "$REQUIRED_CABAL_VERSION"
+		fi
+	fi
+	export PATH="$prefix/.cabal/bin:$ghcup_dir:$bin_dir:$PATH"
+	"$ghcup_bin" set ghc "$REQUIRED_GHC_VERSION" >/dev/null
+	"$ghcup_bin" set cabal "$REQUIRED_CABAL_VERSION" >/dev/null
+	if ! toolchain_matches; then
+		echo "ERROR: GHC $REQUIRED_GHC_VERSION and Cabal $REQUIRED_CABAL_VERSION from GHCup are required (found GHC $(ghc --numeric-version 2>/dev/null || echo missing), Cabal $(cabal --numeric-version 2>/dev/null || echo missing))" >&2
+		return 1
+	fi
+}
+
+ensure_toolchain
 
 OUT_DIR="${1:-$ROOT_DIR/out-simplex}"
 mkdir -p "$OUT_DIR"

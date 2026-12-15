@@ -19,7 +19,9 @@ When updating `sources/simplex-chat.lock` / `sources/simplexmq.lock`, changing
    combinations and follows branches recorded in the lock manifests). Keep
    GHC/Cabal aligned with the pinned simplexmq requirements (current pinned
    commit ab2e289 requires GHC 9.14.2 and Cabal 3.16.1.0, including the pinned
-   GHCUP metadata commit in `Dockerfile.simplex-cli` and CI).
+   GHCUP metadata commit in `Dockerfile.simplex-cli` and CI). Prefer an active
+   exact version; if missing, use the GHCup-managed exact versions via
+   `scripts/ci/build-simplex-source.sh` rather than system/Homebrew versions.
 5. Verify the default SQLite/SQLCipher client build (`SIMPLEX_CLIENT_BACKEND=sqlite`,
    `direct-sqlcipher +openssl`), optional `+client_postgres` builds, and
    `+server_postgres` smp-server compilation in CI

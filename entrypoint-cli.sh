@@ -185,15 +185,20 @@ trap on_shutdown TERM INT
 
 # TCP reachability probes use bash's /dev/tcp (bash is part of the runtime
 # image); they do not query or modify any SimpleX or PostgreSQL state.
+tcp_probe_ok() {
+	# $1 and $2 intentionally expand inside the child bash process.
+	# shellcheck disable=SC2016
+	timeout 4 bash -c 'echo >/dev/tcp/"$1"/"$2"' _ "$1" "$2" 2>/dev/null
+}
+
 tor_tcp_ok() {
-	local ip="$1"
-	timeout 4 bash -c 'echo >/dev/tcp/"$1"/"$2"' _ "$ip" "$TOR_PORT" 2>/dev/null
+	tcp_probe_ok "$1" "$TOR_PORT"
 }
 
 postgres_tcp_ok() {
 	[ "$SIMPLEX_DB_BACKEND" = "postgres" ] || return 0
 	[ -n "$SIMPLEX_DB_HOST" ] || return 1
-	timeout 4 bash -c 'echo >/dev/tcp/"$1"/"$2"' _ "$SIMPLEX_DB_HOST" "$SIMPLEX_DB_PORT" 2>/dev/null
+	tcp_probe_ok "$SIMPLEX_DB_HOST" "$SIMPLEX_DB_PORT"
 }
 
 # Optional PostgreSQL mode: keep the CLI stopped until PostgreSQL answers so a

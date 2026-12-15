@@ -22,7 +22,9 @@ pending CLI actions are deduplicated per component/action/group.
 
 from __future__ import annotations
 
+import hashlib
 import json
+import uuid
 from typing import Any
 
 import db as db_layer
@@ -137,6 +139,7 @@ def record_address(
     """
     full_link = (full_link or "").strip()
     short_link = (short_link or "").strip()
+    link_id = str(link_id or "").strip()
     if not full_link and not short_link:
         return None
     with db_layer.transaction(conn):
@@ -164,12 +167,26 @@ def record_address(
             "WHERE link_type='address' AND component=? AND state='active'",
             (component,),
         )
+        # The unique key includes link_id and revoked rows are retained for
+        # audit, so every replacement needs a distinct identity even when the
+        # CLI omits its link id or reuses it for a rotated address.
+        if not link_id:
+            link_id = (
+                "h:"
+                + hashlib.sha256((full_link or short_link).encode()).hexdigest()[:24]
+            )
+        while conn.execute(
+            "SELECT 1 FROM managed_links WHERE link_type='address' "
+            "AND component=? AND owner_id=? AND link_id=?",
+            (component, component, link_id),
+        ).fetchone():
+            link_id = f"{link_id}:{uuid.uuid4().hex[:8]}"
         cur = conn.execute(
             "INSERT INTO managed_links "
             "(link_type, component, owner_id, link_id, full_link, short_link, state, "
             "publication_authorized, last_checked_at) "
             "VALUES ('address', ?, ?, ?, ?, ?, 'active', 1, datetime('now'))",
-            (component, component, link_id or "address", full_link, short_link),
+            (component, component, link_id, full_link, short_link),
         )
         row = conn.execute(
             "SELECT * FROM managed_links WHERE id=?",
@@ -266,8 +283,6 @@ def record_group_link(
     short_link = str(parsed.get("short_link") or "")
     link_id = str(parsed.get("link_id") or "")
     if not link_id:
-        import hashlib
-
         link_id = (
             "h:" + hashlib.sha256((full_link or short_link).encode()).hexdigest()[:24]
         )

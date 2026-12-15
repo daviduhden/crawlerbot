@@ -22,8 +22,11 @@ pinned snapshots:
 
 `scripts/ci/verify-sources.py` verifies the `source-repository-package` tag
 matches the manifest before building; incompatible pairs are rejected.
-`scripts/ci/build-simplex-source.sh` also fails fast unless GHC 9.14.2 and
-Cabal 3.16.1.0 are the active toolchain.
+`scripts/ci/build-simplex-source.sh` prefers already active GHC 9.14.2 and
+Cabal 3.16.1.0; if either exact version is missing, it uses/provisions the exact
+GHCup-managed versions (verifying the pinned GHCup binary when downloaded and
+using the pinned metadata commit) instead of accepting another system or
+Homebrew version.
 
 ## Docker build
 

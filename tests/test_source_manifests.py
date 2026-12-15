@@ -45,6 +45,8 @@ class SourceManifestTests(unittest.TestCase):
         )
         self.assertIn('REQUIRED_GHC_VERSION="9.14.2"', build)
         self.assertIn('REQUIRED_CABAL_VERSION="3.16.1.0"', build)
+        self.assertIn(f"ghcup-metadata/{GHCUP_METADATA_COMMIT}/ghcup-0.1.0.yaml", build)
+        self.assertIn("ensure_toolchain", build)
 
 
 if __name__ == "__main__":

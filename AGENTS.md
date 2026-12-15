@@ -106,7 +106,10 @@ telemetry, centralized mandatory services, ads or monetization.
 - The pinned SimpleXMQ 7.2 commit is GHC 9.14.2-only and requires Cabal
   3.16.1.0. Keep `Dockerfile.simplex-cli`, manual CI, and docs on GHC 9.14.2 /
   Cabal 3.16.1.0 with the pinned GHCUP metadata snapshot; do not downgrade the
-  toolchain while the locks follow the upstream GHC 9.14 line.
+  toolchain while the locks follow the upstream GHC 9.14 line. Always use those
+  exact versions (prefer already active matching binaries, otherwise
+  GHCup-managed versions); do not substitute system/Homebrew versions such as
+  GHC 9.14.1 or Cabal 3.18.
 - Do not replace source builds with prebuilt binaries in CI. The manual CI
   matrix builds both SQLite/SQLCipher and optional PostgreSQL client stores
   and smoke-tests identity persistence for each; never trigger workflows
