@@ -2625,7 +2625,7 @@ def upsert_group(
                 public_group_id=CASE WHEN excluded.public_group_id != '' THEN excluded.public_group_id ELSE groups.public_group_id END,
                 group_link_id=CASE WHEN excluded.group_link_id != '' THEN excluded.group_link_id ELSE groups.group_link_id END,
                 duplicate_of_group_id=CASE WHEN groups.duplicate_of_group_id IS NOT NULL THEN groups.duplicate_of_group_id ELSE excluded.duplicate_of_group_id END,
-                status=CASE WHEN groups.status IN ('deleted', 'deleted_by_creator') AND excluded.status IN ('left','leaving','deleted','deleted_by_creator') THEN groups.status WHEN groups.status IN ('deleted', 'deleted_by_creator') THEN excluded.status WHEN groups.status='leaving' AND excluded.status NOT IN ('left','deleted','deleted_by_creator') THEN groups.status WHEN groups.status='left' AND duplicate_of_group_id IS NOT NULL AND excluded.status IN ('pending_review','pending_approval') THEN groups.status ELSE excluded.status END,
+                status=CASE WHEN groups.status IN ('deleted', 'deleted_by_creator') AND excluded.status IN ('left','leaving','deleted','deleted_by_creator') THEN groups.status WHEN groups.status IN ('deleted', 'deleted_by_creator') THEN excluded.status WHEN groups.status='leaving' AND excluded.status NOT IN ('left','deleted','deleted_by_creator') THEN groups.status WHEN groups.status='left' AND groups.duplicate_of_group_id IS NOT NULL AND excluded.status IN ('pending_review','pending_approval') THEN groups.status ELSE excluded.status END,
                 image_file=CASE WHEN excluded.image_file != '' THEN excluded.image_file ELSE groups.image_file END,
                 last_updated=datetime('now')
         """,
@@ -2659,7 +2659,7 @@ def upsert_group(
                 public_group_id=CASE WHEN excluded.public_group_id != '' THEN excluded.public_group_id ELSE groups.public_group_id END,
                 group_link_id=CASE WHEN excluded.group_link_id != '' THEN excluded.group_link_id ELSE groups.group_link_id END,
                 duplicate_of_group_id=CASE WHEN groups.duplicate_of_group_id IS NOT NULL THEN groups.duplicate_of_group_id ELSE excluded.duplicate_of_group_id END,
-                status=CASE WHEN groups.status IN ('deleted', 'deleted_by_creator') AND excluded.status IN ('left','leaving','deleted','deleted_by_creator') THEN groups.status WHEN groups.status IN ('deleted', 'deleted_by_creator') THEN excluded.status WHEN groups.status='leaving' AND excluded.status NOT IN ('left','deleted','deleted_by_creator') THEN groups.status WHEN groups.status='left' AND duplicate_of_group_id IS NOT NULL AND excluded.status IN ('pending_review','pending_approval') THEN groups.status ELSE excluded.status END,
+                status=CASE WHEN groups.status IN ('deleted', 'deleted_by_creator') AND excluded.status IN ('left','leaving','deleted','deleted_by_creator') THEN groups.status WHEN groups.status IN ('deleted', 'deleted_by_creator') THEN excluded.status WHEN groups.status='leaving' AND excluded.status NOT IN ('left','deleted','deleted_by_creator') THEN groups.status WHEN groups.status='left' AND groups.duplicate_of_group_id IS NOT NULL AND excluded.status IN ('pending_review','pending_approval') THEN groups.status ELSE excluded.status END,
                 last_updated=datetime('now')
         """,
             (
