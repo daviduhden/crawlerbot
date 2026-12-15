@@ -1,0 +1,16 @@
+# Project Ruff configuration.
+#
+# bot.py and web_ui.py contain long-standing defensive boundaries around
+# third-party SimpleX CLI events, SQLite operations and HTTP handlers. They
+# intentionally catch broad exceptions and occasionally ignore cleanup errors;
+# converting those boundaries is tracked separately to avoid risky changes.
+# New modules and tests are checked against the full rule set.
+#
+# The table below is intentionally scoped to these legacy modules only:
+# BLE001 permits broad except clauses and S110 permits ignored cleanup
+# exceptions at their mature defensive boundaries. Do not add global ignores;
+# new code should satisfy the full default rule set.
+
+[lint.per-file-ignores]
+"bot.py" = ["BLE001", "S110"]
+"web_ui.py" = ["BLE001", "S110"]

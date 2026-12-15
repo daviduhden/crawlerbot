@@ -1,0 +1,99 @@
+# crawlerbot
+
+An open-source, self-hosted **SimpleX Chat group crawler** with a bot
+interface, a multilingual web dashboard, PostgreSQL storage, managed
+permanent invitations and Tor-only SimpleX networking.
+
+crawlerbot joins SimpleX groups it discovers through invite links, indexes
+their public metadata (name, descriptions, activity) and lets people search
+the catalog by chatting with the bot. A built-in dashboard gives the operator
+visibility and control over the crawl.
+
+## Highlights
+
+- **PostgreSQL default backend** for crawlerbot, with separate PostgreSQL
+  databases/roles for the scraper and frontend SimpleX Chat profiles.
+- **SimpleX Chat built from pinned source snapshots** with upstream
+  `+client_postgres`; SimpleXMQ is pinned at the exact commit required by
+  SimpleX Chat's `cabal.project`.
+- **Tor-only SimpleX traffic** with fail-closed container networking, Tor DNS,
+  and no clearnet fallback.
+- **Permanent invitations**: stable frontend contact address, QR/text export,
+  explicit operator revocation/rotation, and authorized reusable group links
+  managed only through official SimpleX CLI operations.
+- **Internationalization**: English (en-US), Spanish (es-ES), Russian
+  (ru-RU), Simplified Chinese (zh-Hans) for bot and web UI.
+- **Privacy-first defaults**: OSINT member indexing disabled by default,
+  bounded retention, explicit public export allowlist, no telemetry/CDN.
+- **Hardened containers**: rootless Podman, non-root UIDs, read-only rootfs,
+  capability drop, no-new-privileges, resource limits, internal networks.
+- **Explicit SQLite-to-PostgreSQL migration tool** for crawlerbot's own data
+  with `--dry-run`, idempotency and verification.
+
+## Requirements
+
+- Linux host with rootless [Podman](https://podman.io/) and `podman-compose`
+  (or `podman compose`)
+- ~2 GB RAM and a few GB of disk for a small instance
+- Outbound internet access via Tor (the Tor container is the only service on
+  the external `egress` network)
+- Python 3.12+ for helper tools/tests
+
+## Quick start
+
+```bash
+./setup.sh
+```
+
+`setup.sh` creates data directories and local secret files in `secrets/`
+(mode 0600, gitignored), prepares the PostgreSQL/secret directories, builds
+images from pinned source snapshots and starts the stack.
+
+Then:
+
+1. Open the dashboard locally at <http://127.0.0.1:8000> (loopback bind only).
+   Use **Managed permanent links** to retrieve the bot address, export text
+   or download a QR code.
+2. Review the source snapshots with `./update-simplex.sh --show`.
+3. Feed group links by DM to the bot or via `/add <link>`.
+
+Never expose the dashboard without setting `WEBUI_PASSWORD_FILE` (or
+`WEBUI_PASSWORD`) and a TLS reverse proxy/SSH tunnel.
+
+## Commands
+
+| Command | Description |
+|---|---|
+| `<keyword>` | Search groups (`AND`/`OR`/`NOT`, `"exact phrase"`, `-regex`, `-filterresults`, `-hidedead`) |
+| `/add link` | Submit a group link |
+| `/new`, `/all`, `/next`, `/fastview`, `/hot` | Browse the catalog |
+| `/searchlink link` | Find a group by link (or add it) |
+| `/osint username` | Member search (only with `OSINT_ENABLED=1`) |
+| `/notify query` | Saved search notifications (bounded) |
+| `/rank`, `/acceptrank`, `/declinerank`, `/setnamerank` | Opt-in leaderboard |
+| `/requestlink` | Get the permanent frontend address |
+| `/exportdatabase` | Versioned public catalog export |
+| `/language [en-US\|es-ES\|ru-RU\|zh-Hans]` | Change your bot language |
+| `/help` | Help message |
+
+## Documentation
+
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
+- [docs/CONFIGURATION.md](docs/CONFIGURATION.md)
+- [docs/OPERATIONS.md](docs/OPERATIONS.md)
+- [docs/POSTGRESQL.md](docs/POSTGRESQL.md)
+- [docs/MIGRATION.md](docs/MIGRATION.md)
+- [docs/INVITATIONS.md](docs/INVITATIONS.md)
+- [docs/LOCALIZATION.md](docs/LOCALIZATION.md)
+- [docs/BUILDING.md](docs/BUILDING.md)
+- [docs/SECURITY.md](docs/SECURITY.md)
+- [docs/PRIVACY.md](docs/PRIVACY.md)
+- [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md)
+- [AGENTS.md](AGENTS.md) and `.agents/skills/` for development agents.
+
+Localized quick starts: [Español](README.es-ES.md) · [Русский](README.ru-RU.md) · [简体中文](README.zh-Hans.md).
+
+## License
+
+MIT — see [LICENSE](LICENSE). SimpleX Chat/SimpleXMQ are projects by SimpleX
+Chat Ltd; this project is not affiliated with them.

@@ -1,0 +1,3690 @@
+<!DOCTYPE html>
+<!-- Main crawlerbot dashboard shell (desktop-only layout; mobile CSS/JS paths
+     are intentionally disabled). Dynamic data is rendered by the scripts below. -->
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=1280">
+<meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
+<meta http-equiv="Pragma" content="no-cache">
+<meta http-equiv="Expires" content="0">
+<script>
+// Global fetch wrapper: add X-Requested-With to state-changing requests so
+// web_ui.py's CSRF middleware accepts them. GET/HEAD pass through unchanged.
+(function(){
+  var _fetch = window.fetch.bind(window);
+  window.fetch = function(input, init){
+    init = init || {};
+    var method = (init.method || (input && input.method) || 'GET').toUpperCase();
+    if (method !== 'GET' && method !== 'HEAD') {
+      init.headers = new Headers(init.headers || (input && input.headers) || {});
+      init.headers.set('X-Requested-With', 'XMLHttpRequest');
+    }
+    return _fetch(input, init);
+  };
+})();
+</script>
+  <title>crawlerbot — Crawler Web UI</title>
+<link rel="stylesheet" href="/shared_styles.css">
+<script src="/chart-lite.js"></script>
+<script src="/i18n.js"></script>
+<style>
+:root {
+  /* Glass Palette */
+  --bg: #051829;
+  --surface: rgba(10, 36, 62, 0.65);
+  --surface2: rgba(16, 50, 85, 0.5);
+  --border: rgba(120, 210, 255, 0.18);
+  --primary: #38bdf8;
+  --primary-hover: #0284c7;
+  --primary-glow: rgba(56, 189, 248, 0.38);
+  --accent: #2dd4bf;
+  --success: #34d399;
+  --danger: #f87171;
+  --warning: #fbbf24;
+  --text: #e0f2fe;
+  --text-bright: #ffffff;
+  --text-muted: #7dd3fc;
+  --text-muted2: #52a5d9;
+  --radius: 16px;
+  --glass: rgba(8, 30, 54, 0.62);
+  --glass-border: rgba(180, 230, 255, 0.22);
+  --glass-shine: linear-gradient(180deg, rgba(255,255,255,0.3) 0%, rgba(255,255,255,0.06) 50%, rgba(0,0,0,0.04) 51%, rgba(255,255,255,0.15) 100%);
+  --shadow: 0 8px 32px rgba(0, 12, 30, 0.45);
+  --shadow-hover: 0 12px 40px rgba(56, 189, 248, 0.25);
+}
+* { margin: 0; padding: 0; box-sizing: border-box; font-family: 'Inter', system-ui, -apple-system, sans-serif; }
+body {
+  background:
+    linear-gradient(180deg, rgba(4, 16, 30, 0.96) 0%, rgba(8, 34, 62, 0.97) 100%);
+  color: var(--text);
+  min-height: 100vh;
+  display: block;
+  overflow-x: hidden;
+  position: relative;
+}
+
+/* ── Top Navigation Dock ── */
+.topnav {
+  display: flex !important;
+  align-items: center !important;
+  gap: 6px !important;
+  background: rgba(6, 24, 46, 0.92) !important;
+  backdrop-filter: blur(20px) saturate(180%) !important;
+  -webkit-backdrop-filter: blur(20px) saturate(180%) !important;
+  border-bottom: 1px solid rgba(180, 235, 255, 0.3) !important;
+  padding: 6px 16px !important;
+  position: sticky !important;
+  top: 0 !important;
+  z-index: 100000 !important;
+  overflow-x: auto !important;
+  white-space: nowrap !important;
+  width: 100% !important;
+  box-shadow: 0 4px 20px rgba(0, 8, 24, 0.5), inset 0 1px 0 rgba(255, 255, 255, 0.3) !important;
+}
+.topnav::-webkit-scrollbar { display: none; }
+
+.nav-item {
+  display: inline-flex !important;
+  align-items: center !important;
+  gap: 8px !important;
+  padding: 8px 16px !important;
+  color: #7dd3fc !important;
+  text-decoration: none !important;
+  font-size: 0.88rem !important;
+  font-weight: 700 !important;
+  border-radius: 99px !important;
+  border: 1px solid transparent !important;
+  transition: all 0.22s cubic-bezier(0.16, 1, 0.3, 1) !important;
+  white-space: nowrap !important;
+  flex-shrink: 0 !important;
+  user-select: none !important;
+  line-height: 1 !important;
+}
+.nav-item:hover {
+  color: #ffffff !important;
+  background: rgba(56, 189, 248, 0.2) !important;
+  border-color: rgba(180, 235, 255, 0.35) !important;
+  box-shadow: 0 0 16px rgba(56, 189, 248, 0.35) !important;
+}
+.nav-item.active {
+  color: #ffffff !important;
+  background:
+    linear-gradient(180deg,
+      rgba(255,255,255,0.45) 0%,
+      rgba(255,255,255,0.08) 48%,
+      rgba(0,0,0,0.12) 49%,
+      rgba(255,255,255,0.22) 100%),
+    linear-gradient(180deg, #0284c7 0%, #0369a1 100%) !important;
+  border: 1px solid rgba(255, 255, 255, 0.5) !important;
+  box-shadow: 0 4px 18px rgba(2, 132, 199, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.8) !important;
+  text-shadow: 0 1px 3px rgba(0,0,0,0.5) !important;
+}
+.nav-item svg {
+  width: 18px !important;
+  height: 18px !important;
+  min-width: 18px !important;
+  max-width: 18px !important;
+  display: inline-block !important;
+  vertical-align: middle !important;
+  fill: currentColor !important;
+  flex-shrink: 0 !important;
+}
+
+/* Header — Collapsible Stats Bar */
+header#mainHeader {
+  background: rgba(8, 28, 50, 0.72);
+  backdrop-filter: blur(20px) saturate(180%);
+  -webkit-backdrop-filter: blur(20px) saturate(180%);
+  border-bottom: 1px solid var(--glass-border);
+  padding: 0.4rem 1.25rem;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  z-index: 100;
+  box-shadow: 0 4px 30px rgba(0, 0, 0, 0.25), inset 0 1px 0 rgba(255,255,255,0.25);
+  flex-shrink: 0;
+  gap: 1rem;
+  transition: max-height 0.3s cubic-bezier(0.16, 1, 0.3, 1), padding 0.3s ease, opacity 0.25s ease;
+  max-height: 240px;
+  overflow: hidden;
+  opacity: 1;
+}
+
+header#mainHeader.collapsed {
+  max-height: 0 !important;
+  padding-top: 0 !important;
+  padding-bottom: 0 !important;
+  opacity: 0 !important;
+  border-bottom: none !important;
+  margin: 0 !important;
+  pointer-events: none !important;
+}
+
+/* Compact Stats Toggle Pill in Topnav */
+.stats-toggle-pill {
+  margin-left: auto !important;
+  background: rgba(56, 189, 248, 0.15) !important;
+  border: 1px solid rgba(180, 235, 255, 0.3) !important;
+  color: #7dd3fc !important;
+  font-size: 0.78rem !important;
+  padding: 4px 10px !important;
+  border-radius: 99px !important;
+  cursor: pointer !important;
+  transition: all 0.2s ease !important;
+}
+.stats-toggle-pill:hover {
+  background: rgba(56, 189, 248, 0.3) !important;
+  color: #ffffff !important;
+  box-shadow: 0 0 12px rgba(56, 189, 248, 0.4) !important;
+}
+
+.logo-wrap { display:flex; flex-direction:column; gap:0.15rem; align-items:flex-start; flex-shrink:0; }
+.logo {
+  font-size: 1.25rem;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  background: linear-gradient(180deg, #ffffff 0%, #38bdf8 60%, #2dd4bf 100%);
+  -webkit-background-clip: text;
+  -webkit-text-fill-color: transparent;
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  text-shadow: 0 2px 10px rgba(56, 189, 248, 0.3);
+}
+.status-under { font-size:0.72rem; font-weight:700; letter-spacing:0.02em; text-transform:uppercase; color:var(--text-muted); padding-left:1.55rem; }
+.pulse {
+  width: 12px; height: 12px;
+  background: radial-gradient(circle at 35% 35%, #86efac, #22c55e);
+  border-radius: 50%;
+  box-shadow: 0 0 12px #22c55e, inset 0 1px 2px rgba(255,255,255,0.8);
+}
+
+/* Stats Row */
+.stats-row { display: flex; gap: 0.5rem; flex-wrap: wrap; align-items: center; }
+.stat {
+  background: linear-gradient(180deg, rgba(255,255,255,0.18) 0%, rgba(255,255,255,0.03) 50%, rgba(0,0,0,0.1) 100%),
+              rgba(10, 36, 62, 0.6);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border: 1px solid var(--glass-border);
+  box-shadow: inset 0 1px 0 rgba(255,255,255,0.3), 0 4px 12px rgba(0,0,0,0.2);
+  padding: 0.35rem 0.85rem;
+  border-radius: 99px;
+  font-size: 0.78rem;
+  display: flex; gap: 0.4rem; align-items: center;
+  transition: all 0.25s cubic-bezier(0.16, 1, 0.3, 1);
+  white-space: nowrap;
+}
+.stat:hover { transform: translateY(-2px); box-shadow: inset 0 1px 0 rgba(255,255,255,0.5), 0 6px 20px var(--primary-glow); border-color: var(--primary); }
+.stat b { color: #ffffff; font-weight: 700; font-size: 0.85rem; text-shadow: 0 1px 3px rgba(0,0,0,0.4); }
+
+/* Navigation — Liquid Glass Segmented Dock */
+#mainNav {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  background: rgba(5, 20, 38, 0.85);
+  backdrop-filter: blur(20px) saturate(180%);
+  -webkit-backdrop-filter: blur(20px) saturate(180%);
+  border: 1px solid rgba(180, 235, 255, 0.28);
+  border-radius: 16px;
+  padding: 5px;
+  margin: 3px 18px 6px;
+  flex-shrink: 0;
+  box-shadow: 0 8px 32px rgba(0, 8, 24, 0.5), inset 0 1px 0 rgba(255, 255, 255, 0.35);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+#mainNav::-webkit-scrollbar { display: none; }
+
+#mainNav button {
+  flex: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  background: transparent;
+  border: 1px solid transparent;
+  color: #7dd3fc;
+  padding: 9px 16px;
+  font-size: 0.86rem;
+  font-weight: 700;
+  border-radius: 12px;
+  cursor: pointer;
+  transition: all 0.22s cubic-bezier(0.16, 1, 0.3, 1);
+  white-space: nowrap;
+  line-height: 1;
+}
+
+#mainNav button:hover {
+  color: #ffffff;
+  background: rgba(56, 189, 248, 0.18);
+  border-color: rgba(180, 235, 255, 0.25);
+  box-shadow: 0 0 14px rgba(56, 189, 248, 0.3);
+}
+
+#mainNav button.active {
+  color: #ffffff;
+  background: 
+    linear-gradient(180deg, 
+      rgba(255,255,255,0.45) 0%, 
+      rgba(255,255,255,0.08) 48%, 
+      rgba(0,0,0,0.12) 49%, 
+      rgba(255,255,255,0.22) 100%),
+    linear-gradient(180deg, #0284c7 0%, #0369a1 100%);
+  border: 1px solid rgba(255, 255, 255, 0.5);
+  border-radius: 12px;
+  box-shadow: 0 4px 18px rgba(2, 132, 199, 0.6), inset 0 1px 0 rgba(255, 255, 255, 0.85);
+  text-shadow: 0 1px 3px rgba(0,0,0,0.5);
+}
+
+/* Layout */
+main { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; position: relative; }
+.tab { display: none; flex: 1; min-height: 0; overflow: hidden; }
+#tab-osint, #tab-dashboard, #tab-feed { overflow: visible !important; overflow-y: visible !important; height: auto !important; max-height: none !important; flex: none !important; }
+#tab-groups, #tab-contacts { height: 100% !important; min-height: 0 !important; overflow: hidden !important; flex: 1 !important; }
+.tab.active { display: flex; flex-direction: column; }
+.scroll { flex: 1; min-height: 0; overflow-y: auto; padding: 1.5rem; scrollbar-width: thin; scrollbar-color: var(--border) transparent; }
+
+/* Cards */
+.card {
+  background: linear-gradient(180deg, rgba(255,255,255,0.12) 0%, rgba(255,255,255,0.02) 50%, rgba(0,0,0,0.08) 100%),
+              rgba(10, 36, 62, 0.62);
+  backdrop-filter: blur(16px) saturate(160%);
+  -webkit-backdrop-filter: blur(16px) saturate(160%);
+  border: 1px solid var(--glass-border);
+  border-radius: var(--radius);
+  padding: 1.25rem; margin-bottom: 1rem;
+  box-shadow: var(--shadow), inset 0 1px 0 rgba(255,255,255,0.3);
+  transition: all 0.25s cubic-bezier(0.16, 1, 0.3, 1);
+}
+.card:hover { border-color: rgba(56, 189, 248, 0.4); box-shadow: var(--shadow-hover), var(--shadow), inset 0 1px 0 rgba(255,255,255,0.45); }
+.card h3 { font-size: 1.05rem; font-weight: 700; margin-bottom: 0.5rem; color: #fff; text-shadow: 0 1px 3px rgba(0,0,0,0.3); }
+.card .meta { font-size: 0.8rem; color: var(--text-muted); display: flex; gap: 1rem; flex-wrap: wrap; margin-bottom: 0.5rem; }
+.card .desc { font-size: 0.85rem; color: var(--text-muted); line-height: 1.5; }
+
+/* Inputs and Buttons */
+.input-row { display: flex; gap: 0.75rem; }
+input, select {
+  flex: 1; background: rgba(5, 20, 38, 0.65); border: 1px solid var(--glass-border);
+  padding: 0.75rem 1rem; border-radius: 12px; color: var(--text);
+  outline: none; font-size: 0.9rem; transition: all 0.25s ease;
+  box-shadow: inset 0 2px 4px rgba(0,0,0,0.3);
+}
+select option, select optgroup {
+  background-color: #081d36 !important;
+  color: #f0f9ff !important;
+  padding: 10px 14px !important;
+}
+select option:hover, select option:focus, select option:checked {
+  background-color: #0284c7 !important;
+  color: #ffffff !important;
+}
+input:focus, select:focus { border-color: var(--primary); box-shadow: 0 0 0 3px var(--primary-glow), inset 0 2px 4px rgba(0,0,0,0.2); }
+
+.btn {
+  background: linear-gradient(180deg, rgba(255,255,255,0.35) 0%, rgba(255,255,255,0.05) 50%, rgba(0,0,0,0.1) 51%, rgba(255,255,255,0.18) 100%),
+              linear-gradient(180deg, #38bdf8 0%, #0284c7 100%);
+  color: #ffffff; border: 1px solid rgba(255, 255, 255, 0.4);
+  padding: 0.75rem 1.35rem; border-radius: 99px;
+  font-weight: 700; font-size: 0.85rem;
+  cursor: pointer; transition: all 0.25s cubic-bezier(0.16, 1, 0.3, 1);
+  white-space: nowrap;
+  box-shadow: 0 4px 15px rgba(2, 132, 199, 0.4), inset 0 1px 0 rgba(255, 255, 255, 0.6);
+  text-shadow: 0 1px 2px rgba(0,0,0,0.3);
+}
+.btn:hover { transform: translateY(-2px); box-shadow: 0 8px 24px rgba(56, 189, 248, 0.5), inset 0 1px 0 rgba(255, 255, 255, 0.8); }
+.btn:active { transform: translateY(0) scale(0.98); }
+.btn.sm { padding: 0.5rem 0.9rem; font-size: 0.78rem; border-radius: 99px; }
+.btn.danger {
+  background: linear-gradient(180deg, rgba(255,255,255,0.35) 0%, rgba(255,255,255,0.05) 50%, rgba(0,0,0,0.1) 51%, rgba(255,255,255,0.18) 100%),
+              linear-gradient(180deg, #f87171 0%, #dc2626 100%);
+  color: #fff; box-shadow: 0 4px 15px rgba(220, 38, 38, 0.4), inset 0 1px 0 rgba(255,255,255,0.6);
+}
+.btn.danger:hover { box-shadow: 0 8px 24px rgba(248, 113, 113, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.8); }
+
+/* Messages */
+.msg {
+  background: var(--surface2); border: 1px solid var(--border);
+  border-radius: var(--radius); padding: 1rem; margin-bottom: 0.75rem;
+  
+}
+.msg.bot { border-left: 3px solid var(--primary); }
+.msg.unread {
+  background: rgba(56, 189, 248, 0.22) !important;
+  border-left: 4px solid #38bdf8 !important;
+  box-shadow: inset 0 0 20px rgba(56, 189, 248, 0.15), 0 0 12px rgba(56, 189, 248, 0.25) !important;
+  position: relative;
+}
+/* Animations removed for a more professional design — only fast hover transitions */
+.msg .hdr { display: flex; justify-content: space-between; font-size: 0.8rem; margin-bottom: 0.4rem; }
+.msg .hdr .src { color: var(--accent); font-weight: 600; }
+.msg .hdr .ts { color: var(--text-muted); font-size: 0.75rem; }
+.msg .body { font-size: 0.9rem; color: #fff; line-height: 1.5; word-break: break-word; }
+
+/* Utilities */
+.section { padding: 1.5rem; max-width: 800px; margin: 0 auto; width: 100%; }
+.section h2 { font-size: 1.1rem; font-weight: 600; margin-bottom: 1rem; display: flex; align-items: center; gap: 0.5rem; color: #fff; }
+.empty { text-align: center; color: var(--text-muted); padding: 4rem; font-size: 0.9rem; display: flex; flex-direction: column; align-items: center; gap: 1rem; }
+.empty::before { content: '👻'; font-size: 2.5rem; opacity: 0.5; }
+.badge { background: var(--danger); color: #fff; font-size: 0.65rem; padding: 2px 8px; border-radius: 99px; font-weight: 700; margin-left: 0.5rem; }
+
+/* Contacts — WhatsApp Desktop Style */
+.chat-view { display: flex; flex: 1; min-height: 0; height: 100%; width: 100%; overflow: hidden; }
+.chat-sidebar {
+  width: 320px; border-right: 1px solid var(--glass-border);
+  display: flex; flex-direction: column; flex-shrink: 0; height: 100%; min-height: 0; overflow: hidden; background: var(--glass);
+  backdrop-filter: blur(12px);
+}
+.chat-main { flex: 1; min-height: 0; display: flex; flex-direction: column; height: 100%; overflow: hidden; background: var(--bg); position: relative; }
+.chat-header {
+  padding: 0.75rem 1.25rem; border-bottom: 1px solid var(--border);
+  font-weight: 600; font-size: 0.95rem;
+  background: var(--glass); backdrop-filter: blur(16px) saturate(180%);
+  display: flex; justify-content: space-between; align-items: center;
+  flex-shrink: 0;
+}
+.chat-messages-area {
+  flex: 1; min-height: 0; overflow-y: auto; -webkit-overflow-scrolling: touch; padding: 1rem 1.25rem;
+  display: block;
+  scrollbar-width: thin; scrollbar-color: var(--border) transparent;
+  overflow-anchor: none;
+}
+.chat-input-area {
+  padding: 0.75rem 1.25rem; border-top: 1px solid var(--border);
+  background: var(--surface); display: flex; gap: 0.75rem; align-items: center;
+  flex-shrink: 0;
+}
+
+.contact-item {
+  display: flex; align-items: center; gap: 1rem;
+  background: transparent; border: 1px solid transparent; border-bottom: 1px solid var(--border);
+  padding: 0.75rem 1rem; cursor: pointer; transition: all 0.2s;
+  /* Virtual rendering: browser skip rendering off-screen items automatically.
+     No JS needed, scroll stays fluid even with 1000+ items. */
+  content-visibility: auto;
+  contain-intrinsic-size: 64px;
+}
+.contact-item:hover { background: var(--surface2); }
+.contact-item.active { background: rgba(139, 92, 246, 0.1); border-left: 3px solid var(--primary); }
+.contact-item.closed { background: rgba(220, 38, 38, 0.12); border-left: 3px solid #dc2626; opacity: 0.7; }
+.contact-item.closed .name { text-decoration: line-through; color: var(--error) !important; }
+.contact-item.closed .last { color: var(--error); font-style: italic; }
+.closed-badge { display: inline-block; background: #dc2626; color: #fff; font-size: 0.55rem; padding: 0.1rem 0.3rem; border-radius: 8px; font-weight: bold; margin-left: 0.3rem; vertical-align: middle; text-transform: uppercase; letter-spacing: 0.5px; }
+.contact-avatar {
+  width: 40px; height: 40px; border-radius: 50%;
+  background: linear-gradient(135deg, var(--primary), var(--accent));
+  display: flex; align-items: center; justify-content: center;
+  font-weight: 700; font-size: 1rem; flex-shrink: 0; color: #fff;
+}
+.contact-info { flex: 1; min-width: 0; }
+.contact-info .name { font-size: 0.85rem; font-weight: 600; color: #fff; margin-bottom: 2px; }
+.contact-info .last { font-size: 0.72rem; color: var(--text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* Status coloring */
+.status-left { color: var(--danger); font-weight: 600; }
+.status-active { color: var(--success); }
+
+/* Toasts */
+.toast {
+  position: fixed; bottom: 2rem; right: 2rem;
+  background: var(--surface2); border: 1px solid var(--border);
+  color: #fff; padding: 1rem 1.5rem; border-radius: var(--radius);
+  font-size: 0.9rem; z-index: 999;
+  box-shadow: 0 10px 25px rgba(0,0,0,0.3); display: none;
+}
+
+/* Charts — Full Width */
+.charts-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 1.5rem;
+  margin-top: 1rem;
+}
+
+/* ==========================================================
+   MOBILE APP LAYOUT — Groups & Contacts (desktop unchanged)
+   List-only OR chat-only — never both cramped on one screen
+   ========================================================== */
+@media (max-width: 1px) { /* desktop-only: mobile layout disabled */
+  .topnav {
+    position: sticky !important;
+    top: 0 !important;
+    z-index: 200;
+    overflow-x: auto !important;
+    -webkit-overflow-scrolling: touch;
+    flex-wrap: nowrap !important;
+    gap: 4px !important;
+    padding: 6px 8px !important;
+    scrollbar-width: none;
+  }
+  .topnav::-webkit-scrollbar { display: none; }
+  .nav-item {
+    flex-shrink: 0;
+    padding: 8px 12px !important;
+    font-size: 0.78rem !important;
+    min-height: 40px;
+  }
+
+  #mainHeader { padding: 8px !important; }
+  .stats-row {
+    display: flex !important;
+    flex-wrap: nowrap !important;
+    overflow-x: auto !important;
+    -webkit-overflow-scrolling: touch;
+    gap: 6px;
+    scrollbar-width: none;
+  }
+  .stats-row::-webkit-scrollbar { display: none; }
+  .stat { flex-shrink: 0; }
+
+  #mainNav {
+    display: flex !important;
+    flex-wrap: nowrap !important;
+    overflow-x: auto !important;
+    -webkit-overflow-scrolling: touch;
+    gap: 4px;
+    padding: 6px 8px;
+    scrollbar-width: none;
+  }
+  #mainNav::-webkit-scrollbar { display: none; }
+  #mainNav button {
+    flex-shrink: 0;
+    min-height: 40px;
+    white-space: nowrap;
+    font-size: 0.78rem !important;
+  }
+
+  #tab-groups.active, #tab-contacts.active {
+    display: flex !important;
+    flex-direction: column !important;
+    height: calc(100dvh - 52px) !important;
+    max-height: calc(100dvh - 52px) !important;
+    overflow: hidden !important;
+    padding: 0 !important;
+  }
+
+  #tab-groups .chat-view,
+  #tab-contacts .chat-view {
+    flex: 1 !important;
+    min-height: 0 !important;
+    height: 100% !important;
+    flex-direction: column !important;
+    position: relative !important;
+    overflow: hidden !important;
+  }
+
+  /* DEFAULT mobile: only list */
+  #tab-groups .chat-sidebar,
+  #tab-contacts .chat-sidebar {
+    display: flex !important;
+    flex-direction: column !important;
+    width: 100% !important;
+    max-height: none !important;
+    height: 100% !important;
+    border-right: none !important;
+    border-bottom: none !important;
+  }
+  #tab-groups .chat-main,
+  #tab-contacts .chat-main {
+    display: none !important;
+  }
+
+  /* CHAT OPEN: only conversation */
+  #tab-groups.m-chat-open .chat-sidebar,
+  #tab-contacts.m-chat-open .chat-sidebar {
+    display: none !important;
+  }
+  #tab-groups.m-chat-open .chat-main,
+  #tab-contacts.m-chat-open .chat-main {
+    display: flex !important;
+    flex-direction: column !important;
+    width: 100% !important;
+    height: 100% !important;
+    min-height: 0 !important;
+    position: absolute !important;
+    inset: 0 !important;
+    z-index: 10;
+    background: var(--bg) !important;
+  }
+
+  .chat-header {
+    flex-shrink: 0;
+    display: flex !important;
+    align-items: center !important;
+    gap: 8px !important;
+    padding: 8px 10px !important;
+    background: rgba(6, 24, 46, 0.96) !important;
+    border-bottom: 1px solid var(--border);
+  }
+  .mobile-back-btn {
+    display: inline-flex !important;
+    align-items: center;
+    justify-content: center;
+    min-width: 44px;
+    min-height: 44px;
+    flex-shrink: 0;
+    border-radius: 12px;
+    border: 1px solid var(--border);
+    background: var(--surface2);
+    color: #fff !important;
+    font-size: 1.15rem;
+    font-weight: 700;
+    cursor: pointer;
+  }
+  .chat-messages-area,
+  #contactChatMessages,
+  #groupChatMessages {
+    flex: 1 !important;
+    min-height: 0 !important;
+    overflow-y: auto !important;
+    -webkit-overflow-scrolling: touch;
+    padding: 10px !important;
+  }
+  .chat-input-area,
+  #contactChatInput,
+  #groupChatInput {
+    flex-shrink: 0;
+    gap: 8px;
+    padding: 8px 10px !important;
+    padding-bottom: calc(8px + env(safe-area-inset-bottom, 0px)) !important;
+    background: rgba(6, 24, 46, 0.96);
+    border-top: 1px solid var(--border);
+  }
+  #contactChatInput input,
+  #groupChatInput input,
+  .chat-input-area input {
+    flex: 1;
+    min-height: 44px !important;
+    font-size: 16px !important;
+  }
+  #contactChatInput button,
+  #groupChatInput button {
+    min-height: 44px;
+    min-width: 64px;
+  }
+
+  #groupInfoPane.m-sheet,
+  #contactInfoPane.m-sheet {
+    display: flex !important;
+    position: fixed !important;
+    left: 0; right: 0; bottom: 0; top: auto !important;
+    width: 100% !important;
+    height: min(75vh, 560px) !important;
+    max-height: 80dvh !important;
+    z-index: 50;
+    border-radius: 16px 16px 0 0 !important;
+    border-left: none !important;
+    border-top: 1px solid var(--border);
+    background: rgba(8, 30, 54, 0.98) !important;
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .contact-item { min-height: 56px; padding: 12px 14px !important; }
+  .contact-item.closed .name { color: #fecaca !important; }
+  .contact-item.closed .last { color: #fca5a5 !important; }
+
+  input, textarea, select { font-size: 16px !important; }
+  table { display: block; overflow-x: auto; -webkit-overflow-scrolling: touch; }
+  .section { padding: 0.75rem !important; }
+  .charts-grid .card div[style*="height"] { height: 220px !important; }
+  .msg { max-width: 100% !important; }
+}
+
+.mobile-back-btn { display: none !important; } /* desktop-only: mobile layout disabled */
+</style>
+
+<style>
+
+@media (max-width: 1px) { /* desktop-only: mobile layout disabled */
+  .topnav { gap: 3px; }
+  .nav-item { padding: 6px 10px; font-size: 0.72rem; gap: 5px; }
+  #mainNav button { padding: 6px 10px; font-size: 0.72rem; }
+  .contact-avatar { width: 34px; height: 34px; font-size: 0.85rem; }
+  .stat { font-size: 0.68rem; padding: 3px 6px; }
+  .card { padding: 0.85rem !important; }
+  .section h2 { font-size: 0.95rem; }
+}
+</style>
+</head>
+<body>
+<div class="fa-bubbles-bg">
+  <div class="fa-bubble"></div>
+  <div class="fa-bubble"></div>
+  <div class="fa-bubble"></div>
+  <div class="fa-bubble"></div>
+  <div class="fa-bubble"></div>
+  <div class="fa-bubble"></div>
+  <div class="fa-bubble"></div>
+  <div class="fa-bubble"></div>
+</div>
+
+<nav class="topnav" id="mainTopNav">
+  <a href="#" id="nav-groups" class="nav-item">📍 Groups</a>
+  <a href="#" id="nav-queue" class="nav-item">🗺 Queue</a>
+  <a href="#" id="nav-graph" class="nav-item">📊 Graph</a>
+  <a href="#" id="nav-stats" class="nav-item">📈 Stats</a>
+</nav>
+<script>
+// Static navigation links: assign destinations, mark the current page active,
+// and make Stats toggle the header stats bar when already on the dashboard.
+(function(){
+  var p = String(window.location.port || "");
+  var on8000 = (p === "8000" || p === "");
+  var el;
+  el = document.getElementById("nav-groups"); if (el) el.href = "/";
+  el = document.getElementById("nav-queue"); if (el) el.href = "/queue";
+  el = document.getElementById("nav-graph"); if (el) el.href = "/graph";
+  var path = location.pathname || "/";
+  var st = document.getElementById("nav-stats");
+  if (st) {
+    if (on8000 && (path === "/" || path === "" || path === "/index.html")) {
+      st.href = "#";
+      st.onclick = function(e){ e.preventDefault(); if (window.toggleHeaderStats) toggleHeaderStats(); };
+    } else {
+      st.href = "/";
+    }
+  }
+  function active(id){ var e=document.getElementById(id); if(e) e.classList.add("active"); }
+  if (path.indexOf("queue") >= 0) active("nav-queue");
+  else if (path.indexOf("graph") >= 0) active("nav-graph");
+  else if (p === "8000" || p === "") active("nav-groups");
+})();
+</script>
+<script>
+// Collapsible stats header: the collapsed preference is persisted in
+// localStorage (default collapsed on first visit).
+function toggleHeaderStats() {
+  var hdr = document.getElementById('mainHeader');
+  var icon = document.getElementById('statsToggleIcon');
+  if (!hdr) return;
+  hdr.classList.toggle('collapsed');
+  var isCollapsed = hdr.classList.contains('collapsed');
+  if (icon) icon.textContent = isCollapsed ? '\u25b8' : '\u25be';
+  try { localStorage.setItem('statsBarCollapsed', isCollapsed ? '1' : '0'); } catch (e) {}
+}
+window.toggleHeaderStats = toggleHeaderStats;
+(function(){
+  var hdr = document.getElementById('mainHeader');
+  var icon = document.getElementById('statsToggleIcon');
+  var pref = null;
+  try { pref = localStorage.getItem('statsBarCollapsed'); } catch (e) {}
+  if (!hdr) return;
+  if (pref === null || pref === '1') {
+    hdr.classList.add('collapsed');
+    if (icon) icon.textContent = '\u25b8';
+  } else {
+    hdr.classList.remove('collapsed');
+    if (icon) icon.textContent = '\u25be';
+  }
+})();
+</script>
+<button class="stats-toggle-pill" onclick="toggleHeaderStats()" title="Toggle System Stats Bar" style="position:fixed;top:8px;right:12px;z-index:100001">⚡ Stats <span id="statsToggleIcon">▾</span></button>
+<header id="mainHeader" class="collapsed">
+  <div class="logo-wrap">
+    <div class="logo"><span class="pulse"></span> SimpleX Crawler</div>
+    <div id="sStatus" class="status-under">Checking...</div>
+    <div style="display:flex; flex-direction:row; gap:4px; margin-top:4px;">
+      <button id="dmMaintenanceBtn" onclick="openDmMaintenanceModal()"
+              title="DM maintenance mode — reply to all DMs with a fixed message instead of normal responses (useful when the bot is under repair)."
+              style="font-size:11px;padding:2px 8px;border-radius:6px;border:1px solid #555;background:#333;color:#aaa;cursor:pointer;">
+        🔧: …
+      </button>
+    </div>
+  </div>
+  <div class="stats-row">
+    <div class="stat">Groups: <b id="sGroups">0</b></div>
+    <div class="stat">Joined: <b id="sGroupsJoined">0</b></div>
+    <div class="stat">Left: <b id="sGroupsLeft">0</b></div>
+    <div class="stat">Rejoin queued: <b id="sGroupsRejoin">0</b></div>
+    <div class="stat">Pending Admin: <b id="sGroupsPending">0</b></div>
+    <div class="stat">Connecting: <b id="sLinksConnecting">0</b></div>
+    <div class="stat">Contacts: <b id="sContacts">0</b> · DM msgs: <b id="sDmMsgs">0</b> · Active 48h: <b id="sActive48h">0</b></div>
+    <div class="stat">Join Queue: <b id="sQueue">0</b></div>
+  </div>
+</header>
+
+<!-- Global broadcast progress bar — always visible while a broadcast is in progress -->
+<div id="broadcastGlobalProgress" style="display:none; position:fixed; top:0; left:0; right:0; z-index:999; background:var(--surface-solid); border-bottom:1px solid var(--border-bright); padding:8px 16px; box-shadow:0 2px 8px rgba(0,0,0,0.3);">
+  <div style="max-width:1200px; margin:0 auto; display:flex; align-items:center; gap:12px;">
+    <span style="font-size:1rem;">📣</span>
+    <div style="flex:1;">
+      <div style="display:flex; justify-content:space-between; font-size:0.8rem; color:var(--text); margin-bottom:4px;">
+        <span id="broadcastGlobalText">Broadcast in progress...</span>
+        <span id="broadcastGlobalPct" style="color:var(--primary); font-weight:600;">0%</span>
+      </div>
+      <div style="width:100%; height:6px; background:var(--bg); border-radius:3px; overflow:hidden; border:1px solid var(--border);">
+        <div id="broadcastGlobalBar" style="width:0%; height:100%; background:linear-gradient(90deg, var(--primary), var(--success)); transition:width 0.3s; border-radius:3px;"></div>
+      </div>
+      <div style="font-size:0.7rem; color:var(--text-muted); margin-top:2px;" id="broadcastGlobalDetail"></div>
+    </div>
+  </div>
+</div>
+
+<nav id="mainNav">
+  <button class="active" onclick="switchTab('dashboard')">📊 Dashboard</button>
+  <button onclick="switchTab('groups')">🌐 Groups</button>
+  <button onclick="switchTab('feed')">📡 Live Feed</button>
+  <button onclick="switchTab('contacts')">💬 Contacts <span id="contactsNavBadge" style="display:none; background:var(--success); color:var(--bg); font-size:0.65rem; padding:0.05rem 0.4rem; border-radius:10px; font-weight:bold; margin-left:0.2rem;"></span></button>
+  <button onclick="switchTab('osint')">🔍 OSINT Search</button>
+</nav>
+
+<main>
+  <!-- Dashboard Tab -->
+  <div class="tab active" id="tab-dashboard">
+    <div class="scroll">
+      <div class="section" style="margin-top: 2rem;">
+        <h2>🚀 Deploy Target</h2>
+        <div class="card" style="padding: 2rem;">
+          <p style="margin-bottom: 1rem; color: var(--text-muted); font-size: 0.9rem;">Submit a SimpleX group link to deploy the bot.</p>
+          <div class="input-row">
+            <input type="text" id="linkInput" placeholder="https://simplex.chat/contact#/?v=2-7&smp=...">
+            <button class="btn" onclick="submitLink()">Deploy Link</button>
+          </div>
+          <div id="submitMsg" style="margin-top: 1rem; font-size: 0.85rem; display: none; padding: 1rem; border-radius: 8px; border: 1px solid var(--border); line-height: 1.5;"></div>
+        </div>
+      </div>
+
+      <div class="section" style="max-width: 100%; padding: 1.5rem 2rem;">
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:1rem;">
+          <h2>📊 Analytics & Insights</h2>
+          <div style="display:flex; gap:0.5rem; align-items:center;">
+            <label for="timeRange" style="font-size:0.85rem; color:var(--text-muted);">Range:</label>
+            <select id="timeRange" onchange="loadAnalytics()" style="background:var(--surface2); border:1px solid var(--border); color:#fff; padding:0.25rem 0.5rem; border-radius:6px; font-size:0.85rem; cursor:pointer; outline:none; flex:none;">
+              <option value="7">Last 7 Days</option>
+              <option value="14">Last 14 Days</option>
+              <option value="30" selected>Last 30 Days</option>
+              <option value="90">Last 90 Days</option>
+            </select>
+          </div>
+        </div>
+        
+        <div class="charts-grid">
+          <div class="card" style="padding:1.75rem; display:flex; flex-direction:column; margin-bottom:0;">
+            <h3 style="font-size:1rem; font-weight:600; margin-bottom:1.25rem; color:var(--primary); display:flex; align-items:center; gap:0.5rem;">📈 Groups Joined Over Time</h3>
+            <div style="position:relative; height:480px; width:100%;">
+              <canvas id="chartGroups"></canvas>
+            </div>
+          </div>
+          
+          <div class="card" style="padding:1.75rem; display:flex; flex-direction:column; margin-bottom:0;">
+            <h3 style="font-size:1rem; font-weight:600; margin-bottom:1.25rem; color:var(--accent); display:flex; align-items:center; gap:0.5rem;">💬 Messages Per Day</h3>
+            <div style="position:relative; height:480px; width:100%;">
+              <canvas id="chartMessages"></canvas>
+            </div>
+          </div>
+
+          <div class="card" style="padding:1.75rem; display:flex; flex-direction:column; margin-bottom:0;">
+            <h3 style="font-size:1rem; font-weight:600; margin-bottom:1.25rem; color:var(--success); display:flex; align-items:center; gap:0.5rem;">👥 Top Groups by Member Count</h3>
+            <div style="position:relative; height:520px; width:100%;">
+              <canvas id="chartMembers"></canvas>
+            </div>
+          </div>
+
+          <div class="card" style="padding:1.75rem; display:flex; flex-direction:column; margin-bottom:0;">
+            <h3 style="font-size:1rem; font-weight:600; margin-bottom:1.25rem; color:var(--warning); display:flex; align-items:center; gap:0.5rem;">🔥 Most Active Groups (last 42h)</h3>
+            <div style="position:relative; height:520px; width:100%;">
+              <canvas id="chartActivity"></canvas>
+            </div>
+          </div>
+        </div>
+      </div>
+      
+
+      <div class="section">
+        <h2>📥 SimpleX Directory Import</h2>
+        <div class="card" style="display:flex; flex-direction:column; gap:0.75rem;">
+          <p style="font-size:0.85rem; color:var(--text-muted); line-height:1.5;">
+            Automatically scrapes <code>https://directory.simplex.chat/data/listing.json</code> every <b id="dirInterval">40</b> hours.
+          </p>
+          <div style="display:grid; grid-template-columns:repeat(auto-fit,minmax(180px,1fr)); gap:0.75rem;">
+            <div class="stat" style="justify-content:space-between; border-radius:10px; padding:0.75rem;">Last run: <b id="dirLastRun">Unknown</b></div>
+            <div class="stat" style="justify-content:space-between; border-radius:10px; padding:0.75rem;">Last status: <b id="dirLastStatus">Unknown</b></div>
+            <div class="stat" style="justify-content:space-between; border-radius:10px; padding:0.75rem;">Entries scanned: <b id="dirLastEntries">0</b></div>
+            <div class="stat" style="justify-content:space-between; border-radius:10px; padding:0.75rem;">New links last run: <b id="dirLastNew">0</b></div>
+            <div class="stat" style="justify-content:space-between; border-radius:10px; padding:0.75rem;">Next run: <b id="dirNextRun">Unknown</b></div>
+            <div class="stat" style="justify-content:space-between; border-radius:10px; padding:0.75rem;">Time left: <b id="dirNextIn">Unknown</b></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="section">
+        <h2>🤖 Bot Contact Link</h2>
+        <div class="card" style="display: flex; flex-direction: column; gap: 1rem;">
+          <p style="font-size: 0.85rem; color: var(--text-muted); line-height: 1.5;">Share this link to invite the bot directly. Auto-accept is enabled.</p>
+          <div style="font-size: 0.85rem; font-weight: 600; color: var(--text);">Full Link:</div>
+          <div style="background: var(--bg); padding: 1rem; border-radius: var(--radius); border: 1px solid var(--border); word-break: break-all; font-family: monospace; font-size: 0.8rem; color: var(--primary); cursor: pointer; user-select: all; -webkit-user-select: all;" id="botAddr" onclick="copyBot()" title="Tap to copy">Loading...</div>
+          <div style="font-size: 0.85rem; font-weight: 600; color: var(--text); margin-top: 0.5rem;">Short Link:</div>
+          <div style="background: var(--bg); padding: 1rem; border-radius: var(--radius); border: 1px solid var(--border); word-break: break-all; font-family: monospace; font-size: 0.8rem; color: var(--primary); cursor: pointer; user-select: all; -webkit-user-select: all;" id="botAddrShort" onclick="copyBotShort()" title="Tap to copy">Loading...</div>
+          <div style="display:flex; gap:0.5rem; flex-wrap:wrap; align-items:center;">
+            <button class="btn secondary sm" data-i18n="web.address_export" onclick="copyBotShort()">Export text</button>
+            <button class="btn secondary sm" data-i18n="web.address" onclick="loadManagedLinks()">Permanent address</button>
+            <button class="btn sm" data-i18n="web.address_rotate" onclick="managedAddressAction('rotate_address')">Regenerate address</button>
+            <button class="btn danger sm" data-i18n="web.address_revoke" onclick="managedAddressAction('revoke_address')">Revoke address</button>
+          </div>
+          <div id="addressQr" style="margin-top:0.5rem;"></div>
+        </div>
+      </div>
+
+      <div class="section">
+        <h2 data-i18n="web.managed_links">Managed permanent links</h2>
+        <div class="card" style="display:flex; flex-direction:column; gap:0.75rem;">
+          <p style="font-size:0.82rem; color:var(--text-muted);">Reusable group links are created only through official SimpleX operations after explicit publication authorization and admin/owner permission.</p>
+          <div class="input-row">
+            <input type="number" id="managedGroupId" min="1" placeholder="Group ID">
+            <select id="managedComponent" style="background:var(--surface2);border:1px solid var(--border);color:#fff;padding:0.5rem;border-radius:8px;">
+              <option value="scraper">scraper</option>
+              <option value="frontend">frontend</option>
+            </select>
+            <button class="btn secondary" onclick="managedGroupAction('refresh_group_permissions')">Permissions</button>
+            <button class="btn secondary" onclick="managedGroupAction('check_group_link')">Check link</button>
+            <button class="btn secondary" onclick="managedGroupPublication(true)">Authorize publication</button>
+            <button class="btn secondary" onclick="managedGroupPublication(false)">Unpublish</button>
+            <button class="btn" onclick="managedGroupAction('create_group_link')">Create reusable link</button>
+            <button class="btn danger" onclick="managedGroupAction('revoke_group_link')">Revoke reusable link</button>
+          </div>
+          <div style="display:flex; gap:0.5rem; align-items:center;">
+            <button class="btn secondary" onclick="loadManagedLinks()">Refresh managed links</button>
+            <span id="managedMsg" style="font-size:0.78rem; color:var(--text-muted);"></span>
+          </div>
+          <div id="managedLinksList" style="font-size:0.78rem; color:var(--text-muted);">Loading...</div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Groups Tab -->
+  <div class="tab" id="tab-groups">
+    <div class="chat-view">
+      <div class="chat-sidebar" id="groupSidebar">
+        <div style="padding: 0.75rem 1rem; border-bottom: 1px solid var(--border); font-weight: 600; font-size: 0.9rem; background: var(--surface2);">Groups</div>
+        <div style="padding: 0.5rem 1rem; display: flex; flex-direction: column; gap: 0.5rem; border-bottom: 1px solid var(--border);">
+          <input type="text" id="groupSearchInput" placeholder="🔍 Search groups..." style="width: 100%; padding: 0.5rem 0.75rem; background: var(--surface); border: 1px solid var(--border); border-radius: 8px; color: var(--text);" oninput="debouncedLoadGroups()">
+          <select id="groupSortSelect" onchange="loadGroups()" style="width: 100%; background:var(--surface2); border:1px solid var(--border); color:#fff; padding:0.5rem 0.75rem; border-radius:8px; font-size:0.85rem; cursor:pointer; outline:none; flex: none;">
+            <option value="recent">📅 Most Recent</option>
+            <option value="popular">🔥 Most Popular (42h)</option>
+            <option value="members">👥 Most Members</option>
+            <option value="name">🔤 Name A-Z</option>
+          </select>
+          <select id="groupFilterSelect" onchange="loadGroups()" style="width: 100%; background:var(--surface2); border:1px solid var(--border); color:#fff; padding:0.5rem 0.75rem; border-radius:8px; font-size:0.85rem; cursor:pointer; outline:none; flex: none;">
+            <option value="active">✅ Active groups</option>
+            <option value="all" selected>📦 All</option>
+            <!-- channels removed — support excluded -->
+            <option value="banned">🚫 Dont Join</option>
+            <option value="hidden">👁️ Hidden</option>
+            <option value="deleted_by_creator">🗑️ Deleted by creator</option>
+            <option value="captcha">🔐 Captcha groups (Directory bot)</option>
+
+          </select>
+          <div style="display:flex; gap:0.35rem; flex-wrap:wrap;">
+            <button class="btn sm" style="flex:1; background:linear-gradient(135deg,#10b981,#059669); font-size:0.75rem;"
+                    onclick="forceRejoinAllLeft()" title="Re-queue every 'left' group using primary + every known backup link, newest-first.">
+              🔄 Rejoin ALL left
+            </button>
+          </div>
+        </div>
+        <div class="scroll" id="groupsList" style="padding: 0;"></div>
+      </div>
+      <div class="chat-main" id="groupMainArea">
+        <div class="chat-header" id="groupChatHeaderContainer">
+          <div style="display: flex; align-items: center; gap: 0.75rem; flex: 1; min-width: 0;">
+            <button type="button" class="mobile-back-btn" onclick="mobileBackToList()" aria-label="Back">←</button><div id="groupChatHeader" style="font-size: 1rem; color: #fff;">Select a group</div>
+            <select id="groupProfileSelect" style="display:none; background:var(--surface2); border:1px solid var(--border); color:#fff; padding:0.25rem 0.5rem; border-radius:6px; font-size:0.75rem; cursor:pointer; max-width:200px;" onchange="switchGroupProfile(this.value)" title="Switch crawler profile in this group"></select>
+          </div>
+          <div style="display: flex; gap: 0.5rem;">
+            <button class="btn sm" id="groupInfoBtn" style="display:none;" onclick="toggleGroupInfoPane()">ℹ️ Info</button>
+            <button class="btn sm danger" id="clearGroupChatBtn" style="display:none;" onclick="clearGroupChat()">🗑️ Clear</button>
+          </div>
+        </div>
+        <div class="chat-messages-area" id="groupChatMessages"><div id="linkFeedContainer" style="padding:0.75rem; overflow-y:auto; height:100%;"><div style="font-size:0.85rem; color:var(--text-muted); margin-bottom:0.5rem;">📡 Live link feed — incoming group links and their join status</div><div id="linkFeedList" style="display:flex; flex-direction:column; gap:0.4rem;"><div style="color:var(--text-muted); font-size:0.8rem;">Loading…</div></div></div></div>
+        <div class="chat-input-area" id="groupChatInput" style="display:none">
+          <input type="text" id="groupChatText" placeholder="Type a message to the group...">
+          <button class="btn" onclick="sendGroupChat()">Send</button>
+        </div>
+      </div>
+      <!-- Collapsible Group Info Pane (Right) -->
+      <div id="groupInfoPane" style="width: 300px; border-left: 1px solid var(--border); display: none; flex-direction: column; background: var(--surface); overflow-y: auto; padding: 1.25rem; gap: 1rem;">
+        <div style="display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid var(--border); padding-bottom: 0.5rem;">
+          <h3 style="font-size: 1rem; font-weight: 600;">Group Info</h3>
+          <button class="btn sm" style="background: var(--surface2);" onclick="toggleGroupInfoPane(false)">❌</button>
+        </div>
+        <div id="groupInfoContent" style="display: flex; flex-direction: column; gap: 0.75rem; font-size: 0.85rem;">
+          <!-- Populated dynamically -->
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Live Feed Tab -->
+  <div class="tab" id="tab-feed">
+    <div class="scroll" id="feedList"></div>
+  </div>
+
+  <!-- Contacts Tab (WhatsApp Desktop Style) -->
+  <div class="tab" id="tab-contacts">
+    <div class="chat-view">
+      <div class="chat-sidebar" id="contactSidebar">
+        <div style="padding: 0.75rem 1rem; border-bottom: 1px solid var(--border); font-weight: 600; font-size: 0.9rem; background: var(--surface2); display: flex; justify-content: space-between; align-items: center;">
+          <span>Direct Messages</span>
+          <div style="display: flex; gap: 0.3rem;">
+            <button class="btn sm" style="font-size: 0.65rem; padding: 0.3rem 0.5rem;" onclick="markAllRead()" title="Mark all as read">✓ All read</button>
+            <button class="btn sm" style="font-size: 0.65rem; padding: 0.3rem 0.5rem; background: linear-gradient(135deg, #7c3aed, #6d28d9);" onclick="openBroadcastDM()" title="Send DM to all contacts">📣 Broadcast</button>
+          </div>
+        </div>
+        <div style="padding: 0.5rem 1rem; border-bottom: 1px solid var(--border); background: var(--surface); display: flex; gap: 0.4rem; align-items: center;">
+          <input type="text" id="contactSearchInput" placeholder="🔍 Search by exact name..." style="flex:1; padding:0.35rem 0.6rem; background:var(--bg); color:var(--text); border:1px solid var(--border); border-radius:6px; font-size:0.8rem;" oninput="filterContacts()">
+        </div>
+        <div class="scroll" id="contactList" style="padding: 0;"></div>
+      </div>
+      <div class="chat-main" id="contactMainArea">
+        <div class="chat-header" id="contactChatHeaderContainer">
+          <div style="display: flex; align-items: center; gap: 0.75rem; flex: 1; min-width: 0;">
+            <div id="contactChatAvatar" class="contact-avatar" style="display:none;">?</div>
+            <button type="button" class="mobile-back-btn" onclick="mobileBackToList()" aria-label="Back">←</button><div id="contactChatHeader" style="font-size: 1rem; color: #fff;">Select a contact</div>
+          </div>
+          <div style="display: flex; gap: 0.5rem;">
+            <button class="btn sm" id="contactInfoBtn" style="display:none;" onclick="toggleContactInfoPane()">ℹ️ Info</button>
+            <button class="btn sm danger" id="clearContactBtn" style="display:none;" onclick="clearContactChat()">🗑️ Clear</button>
+          </div>
+        </div>
+        <div class="chat-messages-area" id="contactChatMessages"><div class="empty">Loading recent activity…</div></div>
+        <div class="chat-input-area" id="contactChatInput" style="display:none">
+          <input type="text" id="contactChatText" placeholder="Type a direct message...">
+          <button class="btn" onclick="sendContactChat()">Send</button>
+        </div>
+      </div>
+      <!-- Collapsible Contact Info Pane (Right) -->
+      <div id="contactInfoPane" style="width: 300px; border-left: 1px solid var(--border); display: none; flex-direction: column; background: var(--surface); overflow-y: auto; padding: 1.25rem; gap: 1rem;">
+        <div style="display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid var(--border); padding-bottom: 0.5rem;">
+          <h3 style="font-size: 1rem; font-weight: 600;">Contact Info</h3>
+          <button class="btn sm" style="background: var(--surface2);" onclick="toggleContactInfoPane(false)">❌</button>
+        </div>
+        <div id="contactInfoContent" style="display: flex; flex-direction: column; gap: 0.75rem; font-size: 0.85rem;">
+          <!-- Populated dynamically -->
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- OSINT Search Tab -->
+  <div class="tab" id="tab-osint">
+    <div class="scroll">
+      <div class="section" style="max-width: 900px; margin-top: 2rem;">
+        <h2>🔍 OSINT Member Search</h2>
+        <div class="card" style="padding: 1.5rem;">
+          <p style="margin-bottom: 1rem; color: var(--text-muted); font-size: 0.9rem;">Search for members across all crawled groups by their display name.</p>
+          <div class="input-row">
+            <input type="text" id="osintSearchInput" placeholder="Enter display name (e.g. alice, anonymous)...">
+            <button class="btn" onclick="searchMembers()">Search Members</button>
+          </div>
+        </div>
+        <div id="osintResults" style="margin-top: 1.5rem;"></div>
+      </div>
+    </div>
+  </div>
+
+</main>
+<div class="toast" id="toast"></div>
+
+<!-- Avatar Lightbox Modal -->
+<div id="avatarModal" style="display:none; position:fixed; inset:0; background:rgba(3,7,18,0.9); z-index:1000; align-items:center; justify-content:center; opacity:0; transition:opacity 0.2s ease;" onclick="closeAvatarModal()">
+  <span style="position:absolute; top:1.5rem; right:2rem; font-size:2.5rem; color:var(--text-muted); cursor:pointer; font-weight:bold; user-select:none; transition:color 0.2s;" onmouseover="this.style.color='var(--text)'" onmouseout="this.style.color='var(--text-muted)'">&times;</span>
+  <img id="avatarModalImg" style="max-width:90%; max-height:90%; border-radius:16px; box-shadow:0 20px 50px rgba(0,0,0,0.9); border:1px solid var(--border); object-fit:contain; transform:scale(0.95); transition:transform 0.2s ease;" onclick="event.stopPropagation()">
+</div>
+
+<script>
+// Avatar lightbox: fade/scale transition; close waits for the transition
+// before hiding and clearing the image src.
+function openAvatarModal(url) {
+  const modal = document.getElementById('avatarModal');
+  const img = document.getElementById('avatarModalImg');
+  img.src = url;
+  modal.style.display = 'flex';
+  modal.offsetHeight; // Force reflow
+  modal.style.opacity = '1';
+  img.style.transform = 'scale(1)';
+}
+
+function closeAvatarModal() {
+  const modal = document.getElementById('avatarModal');
+  const img = document.getElementById('avatarModalImg');
+  modal.style.opacity = '0';
+  img.style.transform = 'scale(0.95)';
+  setTimeout(() => {
+    modal.style.display = 'none';
+    img.src = '';
+  }, 200);
+}
+// Escaping helpers for interpolated template strings and inline handlers.
+// esc() escapes HTML metacharacters; jsStr() produces an HTML-escaped JSON
+// string literal for use inside single/double-quoted inline JS attributes.
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const jsStr = s => esc(JSON.stringify(String(s ?? '')));
+const simplexLinkRe = /((?:https?:\/\/|simplex:\/)[^\s<>"]+|(?:[a-z0-9.-]+\.[a-z]{2,24}\/(?:g|group|join|contact)[^\s<>"]+))/ig;
+// Escapes message text first, converts newlines to <br>, then linkifies only
+// http(s)/simplex URLs with rel=noopener noreferrer. Escaping before regex
+// matching keeps untrusted markup inert.
+function renderRichText(text) {
+  const safe = esc(text || '').replace(/\n/g, '<br>');
+  return safe.replace(simplexLinkRe, (m) => {
+    let href = m.startsWith('http://') || m.startsWith('https://') || m.startsWith('simplex:/') ? m : `https://${m}`;
+    if (!/^(https?:\/\/|simplex:\/)/i.test(href)) return m;
+    return `<a href="${esc(href)}" target="_blank" rel="noopener noreferrer" style="color:var(--accent); word-break:break-all; text-decoration:none;">${m}</a>`;
+  });
+}
+// Page-level UI state: only one chat (group or contact) is active at a time.
+// _gInfoVer caches the last Group Info signature polled from /api/group/{id}/v.
+let botAddress = '';
+let botAddressShort = '';
+let activeGroup = null, activeGroupName = '';
+let _gInfoVer = null; // Group Info panel signature (live update)
+let activeContact = null, activeContactName = '';
+let lastFeedId = 0;
+
+// Chart.js-like instances are created once per canvas and updated in place;
+// chart-lite.js supports only the subset of options used below.
+let chartGroupsInstance = null;
+let chartMessagesInstance = null;
+let chartMembersInstance = null;
+let chartActivityInstance = null;
+
+const chartDefaults = {
+  responsive: true,
+  maintainAspectRatio: false,
+  plugins: {
+    legend: { display: false },
+    tooltip: { backgroundColor: '#1f2937', titleColor: '#fff', bodyColor: '#ccc', padding: 12, cornerRadius: 8 }
+  },
+  scales: {
+    x: { grid: { color: 'rgba(255,255,255,0.05)' }, ticks: { color: '#9ca3af', maxRotation: 45 } },
+    y: { grid: { color: 'rgba(255,255,255,0.05)' }, ticks: { color: '#9ca3af' } }
+  }
+};
+
+// Loads the four dashboard charts for the selected day range (7/14/30/90).
+// Skips work when the dashboard tab is hidden or the page is backgrounded.
+async function loadAnalytics() {
+  if (!document.getElementById('tab-dashboard').classList.contains('active')) return;
+  if (document.visibilityState !== 'visible') return;
+
+  const days = document.getElementById('timeRange').value;
+  try {
+    const r = await fetch(`/api/analytics?days=${days}`);
+    const data = await r.json();
+
+    // Chart 1: Groups Growth
+    const groupsLabels = data.groups_by_date.map(x => x.join_date);
+    let cumulative = 0;
+    const groupsData = data.groups_by_date.map(x => { cumulative += x.count; return cumulative; });
+
+    if (chartGroupsInstance) {
+      chartGroupsInstance.data.labels = groupsLabels;
+      chartGroupsInstance.data.datasets[0].data = groupsData;
+      chartGroupsInstance.update();
+    } else {
+      chartGroupsInstance = new Chart(document.getElementById('chartGroups').getContext('2d'), {
+        type: 'line',
+        data: {
+          labels: groupsLabels,
+          datasets: [{ label: 'Total Groups', data: groupsData, borderColor: '#8b5cf6', backgroundColor: 'rgba(139, 92, 246, 0.1)', borderWidth: 3, fill: true, tension: 0.4, pointBackgroundColor: '#8b5cf6', pointRadius: 4, pointHoverRadius: 7 }]
+        },
+        options: { ...chartDefaults }
+      });
+    }
+
+    // Chart 2: Daily Messages
+    const msgsLabels = data.messages_by_date.map(x => x.msg_date);
+    const msgsData = data.messages_by_date.map(x => x.count);
+
+    if (chartMessagesInstance) {
+      chartMessagesInstance.data.labels = msgsLabels;
+      chartMessagesInstance.data.datasets[0].data = msgsData;
+      chartMessagesInstance.update();
+    } else {
+      chartMessagesInstance = new Chart(document.getElementById('chartMessages').getContext('2d'), {
+        type: 'bar',
+        data: {
+          labels: msgsLabels,
+          datasets: [{ label: 'Messages', data: msgsData, backgroundColor: 'rgba(14, 165, 233, 0.7)', borderColor: '#0ea5e9', borderWidth: 1, borderRadius: 6 }]
+        },
+        options: { ...chartDefaults }
+      });
+    }
+
+    // Chart 3: Top Groups by Members
+    const membersLabels = data.top_members.map(x => x.name.length > 20 ? x.name.slice(0, 20) + '..' : x.name);
+    const membersData = data.top_members.map(x => x.member_count);
+
+    if (chartMembersInstance) {
+      chartMembersInstance.data.labels = membersLabels;
+      chartMembersInstance.data.datasets[0].data = membersData;
+      chartMembersInstance.update();
+    } else {
+      chartMembersInstance = new Chart(document.getElementById('chartMembers').getContext('2d'), {
+        type: 'bar',
+        data: {
+          labels: membersLabels,
+          datasets: [{ label: 'Members', data: membersData, backgroundColor: 'rgba(16, 185, 129, 0.7)', borderColor: '#10b981', borderWidth: 1, borderRadius: 6 }]
+        },
+        options: {
+          indexAxis: 'y',
+          responsive: true,
+          maintainAspectRatio: false,
+          plugins: { legend: { display: false }, tooltip: { backgroundColor: '#1f2937' } },
+          scales: {
+            x: { grid: { color: 'rgba(255,255,255,0.05)' }, ticks: { color: '#9ca3af' } },
+            y: { grid: { display: false }, ticks: { color: '#9ca3af', font: { size: 11 } } }
+          }
+        }
+      });
+    }
+
+    // Chart 4: Top Active Groups (last 42h)
+    const activeLabels = data.top_messages.map(x => x.name.length > 20 ? x.name.slice(0, 20) + '..' : x.name);
+    const activeData = data.top_messages.map(x => x.msg_42h || 0);
+
+    if (chartActivityInstance) {
+      chartActivityInstance.data.labels = activeLabels;
+      chartActivityInstance.data.datasets[0].data = activeData;
+      chartActivityInstance.update();
+    } else {
+      chartActivityInstance = new Chart(document.getElementById('chartActivity').getContext('2d'), {
+        type: 'bar',
+        data: {
+          labels: activeLabels,
+          datasets: [{ label: 'Messages (42h)', data: activeData,
+            backgroundColor: 'rgba(245,158,11,0.75)', borderColor: '#f59e0b', borderWidth: 1, borderRadius: 6 }]
+        },
+        options: {
+          indexAxis: 'y',
+          responsive: true, maintainAspectRatio: false,
+          plugins: { legend: { display: false }, tooltip: { backgroundColor: '#1f2937', callbacks: { label: ctx => `${ctx.raw} msgs in 42h` } } },
+          scales: {
+            x: { grid: { color: 'rgba(255,255,255,0.05)' }, ticks: { color: '#9ca3af' } },
+            y: { grid: { display: false }, ticks: { color: '#9ca3af', font: { size: 11 } } }
+          }
+        }
+      });
+    }
+  } catch(e) { console.error("Error loading analytics:", e); }
+}
+
+// Switches the active tab, marks the current chat as read before leaving,
+// toggles body scrolling for long-content tabs, and triggers the tab's loader.
+// Nav buttons are highlighted by matching the first 4 chars of their visible
+// label, which assumes English button text.
+function switchTab(name) {
+  try { if (name !== 'contacts' && name !== 'groups') setMobileChatOpen(false); } catch(e) {}
+
+  if (name !== 'contacts') stopRecentCommandsPolling();
+  markCurrentChatAsRead();
+  document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
+  document.querySelectorAll('nav button').forEach(b => b.classList.remove('active'));
+  document.getElementById('tab-' + name).classList.add('active');
+  document.querySelectorAll('nav button').forEach(b => { if(b.textContent.toLowerCase().includes(name.slice(0,4))) b.classList.add('active'); });
+
+  if (name === 'contacts') { loadContacts(); if (!activeContact) startRecentCommandsPolling(); else stopRecentCommandsPolling(); }
+  updateBodyOverflowForTab(name);
+  if (name === 'groups') loadGroups();
+  if (name === 'feed') loadFeed();
+  if (name === 'dashboard') loadAnalytics();
+}
+
+
+function formatDuration(seconds) {
+  seconds = Math.max(0, parseInt(seconds || 0));
+  const h = Math.floor(seconds / 3600);
+  const m = Math.floor((seconds % 3600) / 60);
+  if (h > 0) return `${h}h ${m}m`;
+  return `${m}m`;
+}
+
+// SQLite timestamps are UTC without a timezone suffix: append Z when absent,
+// then format in the browser's local timezone as YYYY-MM-DD HH:MM:SS.
+function formatLocalTime(ts) {
+  if (!ts) return '';
+  try {
+    const isoStr = ts.includes('T') ? ts : ts.replace(' ', 'T') + 'Z';
+    const date = new Date(isoStr);
+    if (isNaN(date.getTime())) return ts;
+    const pad = (n) => String(n).padStart(2, '0');
+    return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
+  } catch(e) { return ts; }
+}
+
+function toast(msg) {
+  const t = document.getElementById('toast');
+  t.textContent = msg; t.style.display = 'block';
+  setTimeout(() => t.style.display = 'none', 3000);
+}
+
+// Refreshes header counters, directory-import status and the bot address/status
+// from the cached /api/stats payload (called every 15s and after submits).
+async function fetchStats() {
+  try {
+    const r = await fetch('/api/stats'); const d = await r.json();
+    document.getElementById('sGroups').textContent = (d.total_groups_visible || d.total_groups || 0);
+    if (document.getElementById('sGroupsJoined')) document.getElementById('sGroupsJoined').textContent = d.total_groups_joined || 0;
+    if (document.getElementById('sGroupsLeft')) document.getElementById('sGroupsLeft').textContent = d.total_groups_left || 0;
+    if (document.getElementById('sGroupsRejoin')) document.getElementById('sGroupsRejoin').textContent = d.total_groups_rejoin_pending || 0;
+    if (document.getElementById('sGroupsLeftRejoinable')) document.getElementById('sGroupsLeftRejoinable').textContent = d.total_groups_left_rejoinable || 0;
+    if (document.getElementById('sLinksRequested')) document.getElementById('sLinksRequested').textContent = d.total_links_requested || 0;
+    if (document.getElementById('sLinksPaused')) document.getElementById('sLinksPaused').textContent = d.total_links_paused || 0;
+    if (document.getElementById('sGroupsPending')) document.getElementById('sGroupsPending').textContent = (d.total_groups_pending_review || 0) + (d.total_groups_pending_approval || 0);
+    if (document.getElementById('sLinksConnecting')) document.getElementById('sLinksConnecting').textContent = d.total_links_connecting || 0;
+    if (document.getElementById('sLinksFailed')) document.getElementById('sLinksFailed').textContent = (d.total_links_failed || 0) + (d.total_links_error || 0);
+    document.getElementById('sContacts').textContent = d.total_contacts || 0;
+    document.getElementById("sActive48h").textContent = d.active_users_48h || 0;
+    if (document.getElementById('sDmMsgs')) document.getElementById('sDmMsgs').textContent = d.total_dm_user_messages || 0;
+    if (document.getElementById('sQueue')) document.getElementById('sQueue').textContent = d.total_joins_queued || 0;
+    if (document.getElementById('dirInterval')) document.getElementById('dirInterval').textContent = d.directory_import_interval_hours || 40;
+    if (document.getElementById('dirLastRun')) document.getElementById('dirLastRun').textContent = d.directory_import_last_finished_at ? formatLocalTime(d.directory_import_last_finished_at) : 'Never';
+    if (document.getElementById('dirLastStatus')) {
+      const st = d.directory_import_running ? 'running' : (d.directory_import_last_status || 'unknown');
+      document.getElementById('dirLastStatus').textContent = st;
+      document.getElementById('dirLastStatus').style.color = st === 'ok' ? 'var(--success)' : (st === 'running' ? 'var(--warning)' : 'var(--danger)');
+    }
+    if (document.getElementById('dirLastEntries')) document.getElementById('dirLastEntries').textContent = d.directory_import_last_entries || 0;
+    if (document.getElementById('dirLastNew')) document.getElementById('dirLastNew').textContent = d.directory_import_last_new_links || 0;
+    if (document.getElementById('dirNextRun')) document.getElementById('dirNextRun').textContent = d.directory_import_next_at ? formatLocalTime(d.directory_import_next_at) : 'Soon';
+    if (document.getElementById('dirNextIn')) document.getElementById('dirNextIn').textContent = d.directory_import_running ? 'running now' : formatDuration(d.directory_import_next_in_seconds || 0);
+    if (d.bot_address) { botAddress = d.bot_address; document.getElementById('botAddr').textContent = d.bot_address; }
+    if (d.bot_address_short) {
+      botAddressShort = d.bot_address_short;
+      document.getElementById('botAddrShort').textContent = d.bot_address_short;
+    } else {
+      document.getElementById('botAddrShort').textContent = 'Not available yet';
+    }
+    const sStatus = document.getElementById('sStatus');
+    if (d.is_online) {
+      sStatus.textContent = 'Online'; sStatus.style.color = 'var(--success)';
+    } else {
+      sStatus.textContent = 'Offline'; sStatus.style.color = 'var(--danger)';
+    }
+  } catch(e) { console.error("Error in JS UI loop:", e); }
+}
+
+function copyBot() { if (botAddress) copyToClipboard(botAddress, 'Full link copied!'); }
+function copyBotShort() { if (botAddressShort) copyToClipboard(botAddressShort, 'Short link copied!'); }
+function copyToClipboard(text, msg) {
+  msg = msg || 'Copied!';
+  // 1) Modern async clipboard API (requires HTTPS or localhost)
+  if (navigator.clipboard && navigator.clipboard.writeText && window.isSecureContext) {
+    navigator.clipboard.writeText(text).then(() => toast(msg)).catch(() => fallbackCopy(text, msg));
+    return;
+  }
+  // 2) Fallback for Android HTTP / non-secure context
+  fallbackCopy(text, msg);
+}
+function fallbackCopy(text, msg) {
+  msg = msg || 'Copied!';
+  var ta = document.createElement('textarea');
+  ta.value = text;
+  // Must be visible and focusable for Android Chrome to allow copy
+  ta.style.position = 'fixed';
+  ta.style.top = '0';
+  ta.style.left = '0';
+  ta.style.width = '2em';
+  ta.style.height = '2em';
+  ta.style.padding = '0';
+  ta.style.border = 'none';
+  ta.style.boxShadow = 'none';
+  ta.style.background = 'transparent';
+  ta.style.fontSize = '16px';  // prevents iOS zoom, helps Android keyboard
+  document.body.appendChild(ta);
+  // For mobile: set readOnly=false, focus, set selection range
+  ta.readOnly = false;
+  ta.focus();
+  try { ta.select(); ta.setSelectionRange(0, text.length); } catch(e) {}
+  var ok = false;
+  try { ok = document.execCommand('copy'); } catch(e) { ok = false; }
+  document.body.removeChild(ta);
+  if (ok) toast(msg); else {
+    // Last-ditch: prompt the user to copy manually
+    try {
+      window.prompt('Copy this link (long-press → Copy):', text);
+    } catch(e) { toast('Copy failed — long-press the link to copy'); }
+  }
+}
+
+// Submits a SimpleX link to /api/submit and renders the server's new/already
+// indexed/error response in the panel below the input.
+async function submitLink() {
+  const inp = document.getElementById('linkInput'), link = inp.value.trim();
+  if (!link) return;
+  const m = document.getElementById('submitMsg');
+  m.style.display = 'none';
+  try {
+    const r = await fetch('/api/submit', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({link}) });
+    if (r.ok) {
+      const data = await r.json();
+      inp.value = '';
+      m.style.display = 'block';
+      if (data.new) {
+        m.style.background = 'rgba(16, 185, 129, 0.1)';
+        m.style.borderColor = 'var(--success)';
+        m.innerHTML = `<span style="color:var(--success); font-weight:600;">✅ New link received!</span><br><span style="color:var(--text-muted); font-size:0.8rem;">${esc(data.message)}</span>`;
+      } else {
+        m.style.background = 'rgba(245, 158, 11, 0.1)';
+        m.style.borderColor = 'var(--warning)';
+        let grpInfo = '';
+        if (data.group) {
+          grpInfo = `<br><span style="color:var(--text-muted); font-size:0.8rem;">Matched Group: <b>${esc(data.group.name || 'Unknown')}</b> (#${data.group.group_id}) - Status: ${esc(data.group.status)}</span>`;
+        }
+        m.innerHTML = `<span style="color:var(--warning); font-weight:600;">ℹ️ Link already indexed!</span><br><span style="color:var(--text-muted); font-size:0.8rem;">${esc(data.message)}</span>${grpInfo}`;
+      }
+      setTimeout(() => { m.style.display = 'none'; }, 8000);
+      fetchStats();
+    } else {
+      const errData = await r.json().catch(() => ({}));
+      m.style.display = 'block';
+      m.style.background = 'rgba(239, 68, 68, 0.1)';
+      m.style.borderColor = 'var(--danger)';
+      m.innerHTML = `<span style="color:var(--danger); font-weight:600;">❌ Submission failed</span><br><span style="color:var(--text-muted); font-size:0.8rem;">${esc(errData.detail || 'Invalid link format.')}</span>`;
+      setTimeout(() => { m.style.display = 'none'; }, 5000);
+    }
+  } catch(e) {
+    m.style.display = 'block';
+    m.style.background = 'rgba(239, 68, 68, 0.1)';
+    m.style.borderColor = 'var(--danger)';
+    m.innerHTML = `<span style="color:var(--danger); font-weight:600;">❌ Connection error</span>`;
+  }
+}
+
+/* --- GROUPS (Split-pane, WhatsApp style) --- */
+let activeGroupData = null;
+
+function getStatusBadge(status) {
+  let bg, color, border, label;
+  if (status === 'pending_review') {
+    bg = 'rgba(245, 158, 11, 0.12)'; color = '#ff9800'; border = 'rgba(245, 158, 11, 0.25)'; label = '⏳ Pending Admin Review';
+  } else if (status === 'pending_approval') {
+    bg = 'rgba(59, 130, 246, 0.12)'; color = '#3b82f6'; border = 'rgba(59, 130, 246, 0.25)'; label = '🛂 Pending Admin Approval';
+  } else if (status === 'left') {
+    bg = 'rgba(239, 68, 68, 0.12)'; color = '#ef4444'; border = 'rgba(239, 68, 68, 0.25)'; label = '❌ Left';
+  } else if (status === 'deleted_by_creator') {
+    bg = 'rgba(239, 68, 68, 0.12)'; color = '#ef4444'; border = 'rgba(239, 68, 68, 0.25)'; label = '🗑️ Deleted by creator';
+  } else if (status === 'duplicate') {
+    bg = 'rgba(168, 85, 247, 0.12)'; color = '#a855f7'; border = 'rgba(168, 85, 247, 0.25)'; label = '👥 Duplicate';
+  } else {
+    bg = 'rgba(16, 185, 129, 0.12)'; color = '#10b981'; border = 'rgba(16, 185, 129, 0.25)'; label = '✅ Active';
+  }
+  return `<span style="display:inline-block; font-size:0.65rem; padding:0.15rem 0.4rem; border-radius:4px; font-weight:600; background:${bg}; color:${color}; border: 1px solid ${border}; margin-top: 4px; white-space: nowrap;">${label}</span>`;
+}
+
+let _loadGroupsInProgress = false;
+let _groupSearchTimer = null;
+function debouncedLoadGroups() {
+  clearTimeout(_groupSearchTimer);
+  _groupSearchTimer = setTimeout(() => loadGroups(), 300);
+}
+
+// Loads and re-renders the group sidebar. The in-progress guard drops
+// overlapping requests during typing/polling; rendering rebuilds innerHTML
+// while preserving scroll position. Unread dots use localStorage
+// last_seen_msg_id_group_<id> against the last non-Bot message id.
+async function loadGroups() {
+  if (_loadGroupsInProgress) return;
+  _loadGroupsInProgress = true;
+  try {
+    const searchVal = (document.getElementById('groupSearchInput') || {}).value?.trim() || '';
+    const sortVal = (document.getElementById('groupSortSelect') || {}).value || 'recent';
+    const filterVal = (document.getElementById('groupFilterSelect') || {}).value || 'all';
+    const r = await fetch(`/api/groups?q=${encodeURIComponent(searchVal)}&sort=${sortVal}&filter=${filterVal}&t=${Date.now()}`);
+    const groups = await r.json();
+    const c = document.getElementById('groupsList');
+    if (!groups.length) { c.innerHTML = '<div class="empty">No groups found</div>'; return; }
+    const oldScroll = c.scrollTop;
+    c.innerHTML = groups.map(g => {
+      const isLeft = g.status === 'left' || g.status === 'deleted_by_creator';
+      const isReview = g.status === 'pending_review' || g.status === 'pending_approval' || g.status === 'connecting' || g.link_status === 'connecting';
+      const isActive = g.group_id === activeGroup;
+      const msgs42h = isReview ? 'N/A' : (g.msg_42h_display ?? g.msg_42h ?? 0);
+      const membersText = isReview ? 'N/A' : (g.member_count_display ?? g.member_count ?? 0);
+      // Color logic for stats: N/A=red, 0=gray, low=yellow, normal=text
+      function statColor(val) {
+        if (val === 'N/A') return 'var(--danger)';
+        const n = Number(val);
+        if (isNaN(n)) return 'var(--text)';
+        if (n === 0) return '#6b7280'; // gray-500
+        if (n < 10) return 'var(--warning)';
+        return 'var(--text)';
+      }
+      const membersColor = statColor(membersText);
+      const msgsColor = statColor(msgs42h);
+
+      // Use the same last_seen_msg_id approach as contacts — far more reliable
+      // than msg_total which can be stale or zero when messages are pruned.
+      const lastSeenGroupId = parseInt(localStorage.getItem('last_seen_msg_id_group_' + g.group_id) || '0');
+      // NOTE: use the last NON-Bot message (last_user_msg_id):
+      // messages sent by the bot itself (e.g. captcha replies from the web UI)
+      // must not light up the group notification. The badge only lights for
+      // messages from other members (including the Directory bot sending the captcha).
+      const lastGroupMsgId = g.last_user_msg_id || 0;
+      // Show unread dot only if: we have seen this group before AND there is a newer message from another member
+      let unread = (lastSeenGroupId > 0 && lastGroupMsgId > lastSeenGroupId) ? 1 : 0;
+      if (g.group_id === activeGroup) {
+        unread = 0;
+        // Do NOT advance last_seen here — only markCurrentChatAsRead on leave should.
+      }
+
+      return `
+      <div class="contact-item ${isActive ? 'active' : ''}" onclick="openGroupChat(${g.group_id}, ${jsStr(g.name || '')})"
+           style="${(isLeft || g.status === 'duplicate') ? 'opacity:0.5;' : ''}${(g.multi_profile_count || 0) > 1 ? 'border-left:3px solid #a855f7; background:rgba(168,85,247,0.08);' : ''}">
+        <div class="contact-avatar" style="${g.image_file ? `background-image:url('/api/avatar/group/${g.group_id}'); background-size:cover; background-position:center; cursor:pointer; color:transparent;` : `background: linear-gradient(135deg, hsl(${(g.group_id*47)%360},70%,45%), hsl(${(g.group_id*83+120)%360},70%,35%));`}" ${g.image_file ? `onclick="event.stopPropagation(); openAvatarModal('/api/avatar/group/${g.group_id}')"` : ''}>
+          ${g.image_file ? '' : `<span style="font-size:1.1rem; font-weight:700; opacity:0.85; text-shadow:0 1px 3px rgba(0,0,0,0.4);">${esc((g.name||'?')[0].toUpperCase())}</span>`}
+        </div>
+        <div class="contact-info">
+          <div style="display:flex; justify-content:space-between; align-items:center;">
+            <div class="name" style="${isLeft ? 'color:var(--danger); text-decoration:line-through;' : (g.status === 'duplicate' ? 'color:var(--warning);' : '')}">${esc(g.name || 'Unknown')}</div>
+            <div style="display:flex; gap:0.25rem; align-items:center;">
+              ${unread > 0 ? `<div style="background:var(--success); color:var(--bg); font-size:0.65rem; padding:0.1rem 0.4rem; border-radius:12px; font-weight:bold;">${unread}</div>` : ''}
+              ${(!isReview && msgs42h > 0) ? `<div style="background:var(--accent); color:var(--bg); font-size:0.65rem; padding:0.1rem 0.4rem; border-radius:12px; font-weight:bold;">${msgs42h > 999 ? '999+' : msgs42h}</div>` : ''}
+              ${(g.multi_profile_count || 0) > 1 ? `<div style="background:#a855f7; color:#fff; font-size:0.6rem; padding:0.1rem 0.4rem; border-radius:8px; font-weight:bold;" title="${g.multi_profile_count} crawler profiles in this group">👥 ${g.multi_profile_count}</div>` : ''}
+            </div>
+          </div>
+          <div class="last">👥 <span style="color:${membersColor}; font-weight:${membersText === 'N/A' ? 'bold' : 'normal'};">${membersText}</span> · 🔥 <span style="color:${msgsColor}; font-weight:${msgs42h === 'N/A' ? 'bold' : 'normal'};">${msgs42h}</span> msgs/42h${(g.likes > 0 || g.dislikes > 0) ? ` · 👍 ${g.likes || 0} 👎 ${g.dislikes || 0}` : ""}</div>
+          <div style="display:flex; gap:0.25rem; flex-wrap:wrap; align-items:center;">${getStatusBadge(g.status)}${g.banned ? '<span style="background:#991b1b; color:#fff; font-size:0.6rem; padding:0.1rem 0.4rem; border-radius:8px; font-weight:bold;">🚫 DONT JOIN</span>' : ''}${g.hidden ? '<span style="background:#78350f; color:#fff; font-size:0.6rem; padding:0.1rem 0.4rem; border-radius:8px; font-weight:bold;">👁️ HIDDEN</span>' : ''}</div>
+        </div>
+      </div>
+    `;
+    }).join('');
+    c.scrollTop = oldScroll;
+  } catch(e) { console.error('loadGroups error:', e); }
+  finally { _loadGroupsInProgress = false; }
+}
+
+async function leaveGroup(gid, event) {
+  if (event) event.stopPropagation();
+  if (!confirm('Leave this group?')) return;
+  try {
+    const r = await fetch(`/api/group/${gid}/leave`, { method: 'POST' });
+    if (r.ok) { toast('Leaving group...'); loadGroups(); }
+  } catch(e) { console.error("Error in JS UI loop:", e); }
+}
+
+async function blockGroup(gid, event) {
+  if (event) event.stopPropagation();
+  if (!confirm('Mark as "Dont Join"? The bot will leave and NEVER rejoin. The group stays in the list under "Banned" so you can undo Dont Join later.')) return;
+  try {
+    const r = await fetch(`/api/group/${gid}`, { method: 'DELETE' });
+    if (r.ok) {
+      toast('Group marked as Dont Join');
+      if (activeGroup === gid) {
+        activeGroup = null; activeGroupData = null;
+        restoreLinkFeedPane();
+        document.getElementById('groupChatHeader').textContent = 'Select a group';
+        document.getElementById('groupChatInput').style.display = 'none';
+        const _sel = document.getElementById('groupProfileSelect');
+        if (_sel) _sel.style.display = 'none';
+        activeGroupProfileId = 0;
+        document.getElementById('groupInfoBtn').style.display = 'none';
+        document.getElementById('clearGroupChatBtn').style.display = 'none';
+        toggleGroupInfoPane(false);
+      }
+      loadGroups();
+    }
+  } catch(e) { console.error("Error in JS UI loop:", e); }
+}
+
+async function hideGroup(gid, event) {
+  if (event) event.stopPropagation();
+  try {
+    const r = await fetch(`/api/group/${gid}/hide`, { method: 'POST' });
+    if (r.ok) { toast('Group hidden'); loadGroups(); if (activeGroupData && activeGroupData.group_id === gid) activeGroupData.hidden = 1; }
+  } catch(e) { console.error(e); }
+}
+
+async function unhideGroup(gid, event) {
+  if (event) event.stopPropagation();
+  try {
+    const r = await fetch(`/api/group/${gid}/unhide`, { method: 'POST' });
+    if (r.ok) { toast('Group unhidden'); loadGroups(); if (activeGroupData && activeGroupData.group_id === gid) activeGroupData.hidden = 0; }
+  } catch(e) { console.error(e); }
+}
+
+async function unbanGroup(gid, event) {
+  if (event) event.stopPropagation();
+  if (!confirm('Unblock this group? Status returns to "left" so you can rejoin it manually.')) return;
+  try {
+    const r = await fetch(`/api/group/${gid}/unban`, { method: 'POST' });
+    if (r.ok) { toast('Group unblocked - ready to rejoin'); loadGroups(); if (activeGroupData && activeGroupData.group_id === gid) { activeGroupData.banned = 0; activeGroupData.status = 'left'; } }
+  } catch(e) { console.error(e); }
+}
+
+// Legacy alias for any leftover references
+async function deleteGroup(gid, event) { return blockGroup(gid, event); }
+
+async function forceRejoinAllLeft() {
+  // Bulk operation: queues every 'left' group + every known backup link in one shot.
+  // The link_worker of the bot then processes them serially. With REVIEW_INTRO_AUTO=1
+  // the bot also re-sends the knocking intro when re-joined groups hit pending_review.
+  if (!confirm("Force-rejoin EVERY group currently 'left' (kicked / left)?\n\nThe bot will try the primary link first and every known backup link, newest-first.\nThis can queue thousands of join attempts.")) return;
+  try {
+    const r = await fetch('/api/rejoin-left?limit=5000', { method: 'POST' });
+    const data = await r.json();
+    if (r.ok) {
+      toast(`Queued ${data.groups_touched || 0} group(s) — ${data.links_queued || 0} link attempts`);
+      loadGroups();
+    } else {
+      toast('Error: ' + (data.detail || JSON.stringify(data)));
+    }
+  } catch(e) {
+    toast('Network error queueing force-rejoin');
+  }
+}
+
+async function resendKnockIntroAll() {
+  // Resets intro_sent_at for every group still in pending_review / pending_approval.
+  // The scraper's review event handler re-queues queue_review_intro() the next time
+  // SimpleX emits a groupsList / groupUpdated / userJoinedGroup event for that group.
+  if (!confirm("Re-send the knocking intro to EVERY group currently in admin review / approval?\n\nUseful right after enabling REVIEW_INTRO_AUTO globally so the admins finally see who we are.")) return;
+  try {
+    const r = await fetch('/api/resend-knock-intro-all', { method: 'POST' });
+    const data = await r.json();
+    if (r.ok) {
+      toast(`Knocking intro re-armed for ${data.groups_reset || 0} group(s).`);
+    } else {
+      toast('Error: ' + (data.detail || JSON.stringify(data)));
+    }
+  } catch(e) {
+    toast('Network error re-arming knocking intros');
+  }
+}
+
+async function rejoinGroup(gid, event) {
+  if (event) event.stopPropagation();
+  if (!confirm('Rejoin/Unlock this group? The bot will attempt to connect using its link.')) return;
+  try {
+    const r = await fetch(`/api/group/${gid}/rejoin`, { method: 'POST' });
+    const data = await r.json();
+    if (r.ok) {
+      toast('Rejoin queued successfully!');
+      // Reload group data and refresh UI
+      try {
+        const sortVal = (document.getElementById('groupSortSelect') || {}).value || 'recent';
+        const gr = await fetch(`/api/groups?q=&sort=${sortVal}&t=${Date.now()}`);
+        const groups = await gr.json();
+        activeGroupData = groups.find(g => g.group_id === gid) || null;
+      } catch(e) { console.error("Error in JS UI loop:", e); }
+      loadGroups();
+      if (activeGroup === gid) {
+        toggleGroupInfoPane(true);
+      }
+    } else {
+      toast('Error rejoining: ' + (data.detail || 'unknown error'));
+    }
+  } catch(e) {
+    toast('Network error rejoining group');
+  }
+}
+
+// MULTI-PROFILE: profile currently selected for the chat.
+// 0 = use the canonical (default). >0 = use that specific groupId.
+let activeGroupProfileId = 0;
+let groupProfilesCache = [];
+
+// Tab overflow: long-scrolling tabs (osint, dashboard, feed) let the page
+// scroll naturally instead of being trapped inside the tab container.
+function updateBodyOverflowForTab(tabName) {
+  const body = document.body;
+  if (['osint', 'dashboard', 'feed'].includes(tabName)) {
+    body.style.overflow = 'auto';
+    body.style.height = 'auto';
+    body.style.display = 'block';
+  } else {
+    body.style.overflow = 'hidden';
+    body.style.height = '100vh';
+    body.style.display = 'flex';
+    body.style.flexDirection = 'column';
+  }
+}
+
+// Populates the profile switcher only when the group has more than one active
+// crawler profile; option text is built with textContent (no HTML injection).
+async function loadGroupProfiles(gid) {
+  const sel = document.getElementById('groupProfileSelect');
+  if (!sel) return;
+  groupProfilesCache = [];
+  sel.innerHTML = '';
+  try {
+    const r = await fetch(`/api/groups/${gid}/duplicates?t=${Date.now()}`);
+    if (!r.ok) { sel.style.display = 'none'; return; }
+    const profiles = await r.json();
+    groupProfilesCache = profiles;
+    const activeCount = profiles.filter(p => p.status && !['left','leaving','deleted','deleted_by_creator'].includes(p.status)).length;
+    if (activeCount > 1) {
+      sel.style.display = 'inline-block';
+      profiles.forEach(p => {
+        const opt = document.createElement('option');
+        opt.value = p.group_id;
+        const role = p.member_role || '?';
+        const status = p.membership_status || p.status || 'unknown';
+        const name = p.bot_display_name || ('#' + p.group_id);
+        const isCanon = p.group_id === gid;
+        opt.textContent = `${name} [${role}] (${status})${isCanon ? ' *' : ''}`;
+        if (isCanon && activeGroupProfileId === 0) opt.selected = true;
+        else if (parseInt(p.group_id) === activeGroupProfileId) opt.selected = true;
+        sel.appendChild(opt);
+      });
+    } else {
+      sel.style.display = 'none';
+    }
+  } catch(e) {
+    console.error('loadGroupProfiles error:', e);
+    sel.style.display = 'none';
+  }
+}
+
+async function switchGroupProfile(profileGid) {
+  if (!profileGid) return;
+  activeGroupProfileId = parseInt(profileGid);
+  const c = document.getElementById('groupChatMessages');
+  if (c) { delete c.dataset.msgCount; delete c.dataset.lastId; }
+  await refreshGroupChat();
+  setMobileChatOpen(true);
+}
+
+// Opens a group chat: marks the previous chat read, resets per-group profile
+// and info-version state, snapshots last-seen (combining localStorage and
+// server read_state conservatively), fetches fresh group detail/profiles and
+// finally loads messages. If the Info pane was open it re-renders with the new
+// group's data instead of briefly showing the old group.
+async function openGroupChat(id, name) {
+  stopRecentCommandsPolling();
+  markCurrentChatAsRead();
+  activeContact = null;
+  activeGroup = id;
+  _gInfoVer = null; // reset the signature when switching groups
+  activeGroupProfileId = 0; // reset the selected profile when switching groups
+  // Snapshot what we had previously seen for THIS group, see openContactChat.
+  let _savedG = parseInt(localStorage.getItem(`last_seen_msg_id_group_${id}`) || '0') || 0;
+  try {
+    const rr = await fetch('/api/read_state');
+    if (rr.ok) {
+      const data = await rr.json();
+      const st = (data.states || []).find(s => s.chat_type === 'group' && Number(s.chat_id) === Number(id));
+      if (st && st.last_seen_msg_id != null) {
+        const srv = parseInt(st.last_seen_msg_id) || 0;
+        if (_savedG <= 0) _savedG = srv;
+        else if (srv > 0) _savedG = Math.min(_savedG, srv);
+      }
+    }
+  } catch (e) {}
+  activeChatLastSeen = _savedG;
+  activeGroupName = (name || 'Group').replace(/^[👤📢\s]+/g, '').trim() || 'Group';
+  document.getElementById('groupChatHeader').textContent = '📢 ' + activeGroupName;
+  document.getElementById('groupChatInput').style.display = 'flex';
+  document.getElementById('groupInfoBtn').style.display = 'block';
+  document.getElementById('clearGroupChatBtn').style.display = 'block';
+  
+  const pane = document.getElementById('groupInfoPane');
+  const wasVisible = pane && pane.style.display === 'flex';
+  // Do NOT call toggleGroupInfoPane here: we will do it AFTER fetching the new data,
+  // otherwise the info page still shows the old group.
+  if (!wasVisible) {
+    toggleGroupInfoPane(false);
+  }
+  
+  const c = document.getElementById('groupChatMessages');
+  delete c.dataset.msgCount; delete c.dataset.lastId;
+  // Fetch exact group data for info pane (do not depend on the current search/sidebar list).
+  try {
+    const r = await fetch(`/api/group/${id}?t=${Date.now()}`);
+    activeGroupData = r.ok ? await r.json() : null;
+  } catch(e) { activeGroupData = null; }
+  await loadGroupProfiles(id);
+  loadGroups(); // refresh sidebar active state
+  if (wasVisible) {
+    // Now that activeGroupData is updated, re-render the info page
+    toggleGroupInfoPane(true);
+  }
+  await refreshGroupChat();
+}
+
+// Shows/hides the group info pane and renders the selected group's metadata,
+// actions, crawler profile cards and link aliases. Descriptions use
+// renderRichText(); profile/link data is fetched asynchronously after the
+// initial render. Dead links (permanent auth/blocked/expired failures) are
+// split into a collapsed section; live links remain visible.
+async function toggleGroupInfoPane(show) {
+  const pane = document.getElementById('groupInfoPane');
+  const visible = show !== undefined ? show : (pane.style.display !== 'flex');
+  pane.style.display = visible ? 'flex' : 'none';
+  if (visible && activeGroup) {
+    if (activeGroupData) {
+      const g = activeGroupData;
+      document.getElementById('groupInfoContent').innerHTML = `
+        <div style="display:flex; align-items:center; gap:0.75rem; padding-bottom:0.75rem; border-bottom:1px solid var(--border);">
+          <div style="width:56px; height:56px; border-radius:14px; flex-shrink:0; ${g.image_file ? `background-image:url('/api/avatar/group/${g.group_id}'); background-size:cover; background-position:center; cursor:pointer; border:1px solid var(--border);` : `background: linear-gradient(135deg, hsl(${(g.group_id*47)%360},70%,45%), hsl(${(g.group_id*83+120)%360},70%,35%)); display:flex; align-items:center; justify-content:center; font-size:1.4rem; font-weight:700; color:#fff; text-shadow:0 1px 3px rgba(0,0,0,0.4);`}" ${g.image_file ? `onclick="openAvatarModal('/api/avatar/group/${g.group_id}')"` : ''}>${g.image_file ? '' : esc((g.name||'?')[0].toUpperCase())}</div>
+          <div style="min-width:0; flex:1;">
+            <div style="font-weight:600; font-size:0.95rem; word-break:break-word;">${esc(g.name || 'Unknown')}</div>
+            <div style="font-size:0.75rem; color:var(--text-muted);">#${g.group_id}</div>
+          </div>
+        </div>
+        <div><b>Group ID:</b> ${g.group_id}</div>
+        <div><b>Members:</b> ${(g.status === 'pending_review' || g.status === 'pending_approval' || g.status === 'connecting' || g.link_status === 'connecting') ? 'N/A' : (g.member_count_display ?? g.member_count ?? 0)}</div>
+        <div><b>Activity (42h):</b> ${(g.status === 'pending_review' || g.status === 'pending_approval' || g.status === 'connecting' || g.link_status === 'connecting') ? 'N/A' : ((g.msg_42h_display ?? g.msg_42h ?? 0) + ' msgs')}</div>
+        <div><b>Status:</b> <span class="${(g.status === 'left' || g.status === 'deleted_by_creator') ? 'status-left' : (g.status === 'pending_review' || g.status === 'pending_approval' || g.status === 'connecting' || g.link_status === 'connecting' ? 'status-left' : 'status-active')}">${g.review_label || g.link_status || g.status}</span></div>
+        ${(g.status === 'pending_review' || g.status === 'pending_approval') ? `<div style="background:rgba(217,119,6,.15); border:1px solid var(--warning); padding:.5rem; border-radius:6px;"><b>Review state:</b> bot is waiting for admin review/approval. Group users/messages are intentionally shown as N/A until accepted.</div>` : ((g.status === 'connecting' || g.link_status === 'connecting') ? `<div style="background:rgba(14,165,233,.12); border:1px solid var(--accent); padding:.5rem; border-radius:6px;"><b>Connecting:</b> invitation sent / connection is still pending. Members and messages are N/A until SimpleX confirms the join.</div>` : '')}
+        ${(g.likes > 0 || g.dislikes > 0) ? `<div><b>Rating:</b> 👍 ${g.likes || 0}  👎 ${g.dislikes || 0}</div>` : ""}
+        <div><b>Discovered:</b> ${g.discovered_at || 'unknown'}</div>
+        ${g.short_descr ? `<div><b>Short Descr:</b> <div style="white-space:pre-wrap; color:var(--text-muted); margin-top:0.25rem;">${renderRichText(g.short_descr)}</div></div>` : ''}
+        ${g.description ? `<div><b>Description:</b><div style="white-space:pre-wrap; color:var(--text-muted); margin-top:0.25rem;">${renderRichText(g.description)}</div></div>` : ''}
+        <div id="groupInfoProfilesSection" style="margin-top:0.5rem; display:flex; flex-direction:column; gap:0.25rem;">
+          <b>👥 Crawler profiles:</b>
+          <div style="color:var(--text-muted); font-size:0.8rem; margin-top:0.25rem;">⏳ Loading profiles...</div>
+        </div>
+        <div id="groupInfoLinksSection" style="margin-top:0.5rem; display:flex; flex-direction:column; gap:0.25rem;">
+          <b>Links:</b>
+          <div style="color:var(--text-muted); font-size:0.8rem; margin-top:0.25rem;">⏳ Loading links...</div>
+        </div>
+        <div id="groupInfoProfilesSection" style="margin-top:0.5rem; display:flex; flex-direction:column; gap:0.25rem;"></div>
+        <div id="groupInfoMembersSection" style="margin-top:0.5rem;">
+          <b>Members:</b> ${(g.status === 'pending_review' || g.status === 'pending_approval' || g.status === 'connecting' || g.link_status === 'connecting') ? 'N/A' : (g.member_count_display ?? g.member_count ?? 0)}
+        </div>
+        <div style="display:flex; flex-direction:column; gap:0.5rem; margin-top:0.75rem;">
+          ${g.banned ? `<div style="background:rgba(153,27,27,.15); border:1px solid #dc2626; padding:.5rem; border-radius:6px; margin-bottom:.5rem;"><b>🚫 DONT JOIN</b><br><span style="font-size:0.78rem; color:var(--text-muted);">Bot will not rejoin this group. Click undo to lift Dont Join.</span></div>` : ''}
+          ${g.hidden ? `<div style="background:rgba(120,53,15,.15); border:1px solid #d97706; padding:.5rem; border-radius:6px; margin-bottom:.5rem;"><b>👁️ HIDDEN</b><br><span style="font-size:0.78rem; color:var(--text-muted);">Hidden from the active groups list.</span></div>` : ''}
+          ${g.group_id < 0 ? '' : ((g.status !== 'left' && g.status !== 'deleted_by_creator') ? `<button class="btn sm" style="background:linear-gradient(135deg,#d97706,#b45309);" onclick="leaveGroup(${g.group_id})">Leave Group</button>` : '')}
+          ${g.group_id < 0 ? '' : (g.banned ? '' : `<button class="btn sm" style="background:linear-gradient(135deg,#10b981,#059669);" onclick="rejoinGroup(${g.group_id})">🔄 Force rejoin (try every known link)</button>`)}
+          ${g.group_id < 0 ? '' : (g.banned ? `<button class="btn sm" style="background:linear-gradient(135deg,#10b981,#059669);" onclick="unbanGroup(${g.group_id})">✅ Unblock group</button>` : '')}
+          ${g.group_id < 0 ? '' : `<button class="btn sm" style="background:linear-gradient(135deg,#78350f,#92400e);" onclick="hideGroup(${g.group_id})">👁️ Hide group</button>`}
+          ${g.group_id < 0 ? '' : (g.hidden && !g.banned ? `<button class="btn sm" style="background:linear-gradient(135deg,#0369a1,#075985);" onclick="unhideGroup(${g.group_id})">👁️ Unhide group</button>` : '')}
+          ${g.group_id < 0 ? '' : (g.banned ? '' : `<button class="btn danger sm" onclick="blockGroup(${g.group_id})">🚫 Dont Join group</button>`)}
+        </div>
+      `;
+      // MULTI-PROFILE: load all crawler profiles inside this group
+      try {
+        const pr = await fetch(`/api/groups/${g.group_id}/duplicates?t=${Date.now()}`);
+        const profiles = pr.ok ? await pr.json() : [];
+        const profSec = document.getElementById('groupInfoProfilesSection');
+        if (profSec) {
+          if (!profiles || !profiles.length) {
+            profSec.innerHTML = `<b>👥 Crawler profiles:</b><div style="color:var(--text-muted); font-size:0.8rem; margin-top:0.25rem;">None recorded</div>`;
+          } else {
+            // Separate active profiles from left/leaving/deleted profiles
+            const activeProfiles = profiles.filter(p => p.status && !['left','leaving','deleted','deleted_by_creator'].includes(p.status));
+            const leftProfiles = profiles.filter(p => p.status && ['left','leaving','deleted','deleted_by_creator'].includes(p.status));
+            const activeCount = activeProfiles.length;
+            const leftCount = leftProfiles.length;
+            const summary = `<b>👥 Crawler profiles (${activeCount} active${leftCount > 0 ? ', ' + leftCount + ' left' : ''}):</b>`;
+            const renderProfileCard = (p) => {
+              // FIX: do not show 'unknown' as the role. Use 'left' when the status is left.
+              let role = p.member_role || '';
+              if (!role) {
+                role = ['left','leaving','deleted','deleted_by_creator'].includes(p.status) ? 'left' : '—';
+              }
+              const status = p.membership_status || p.status || 'unknown';
+              const name = p.bot_display_name || ('Profile #' + p.group_id);
+              const entered = p.discovered_at ? formatLocalTime(p.discovered_at) : 'unknown';
+              const roleColor = {
+                'owner': '#fbbf24', 'admin': '#fb923c', 'moderator': '#a78bfa',
+                'member': '#60a5fa', 'observer': '#94a3b8', 'author': '#34d399',
+                'left': '#6b7280', '—': '#9ca3af',
+              }[role] || '#9ca3af';
+              const isCanon = p.group_id === g.group_id;
+              const canonMark = isCanon ? ' <span style="background:#fbbf24; color:#000; font-size:0.55rem; padding:0.05rem 0.3rem; border-radius:6px; font-weight:bold;">★ CURRENT</span>' : '';
+              const statusColor = ['left','leaving'].includes(p.status) ? '#6b7280' : '#10b981';
+              return `
+                <div style="background:var(--surface2); border:1px solid ${isCanon ? '#fbbf24' : 'var(--border)'}; border-radius:6px; padding:0.4rem; margin-top:0.4rem; cursor:pointer;" onclick="openGroupChat(${p.group_id}, ${jsStr(p.name || 'Group')})">
+                  <div style="display:flex; justify-content:space-between; align-items:center; font-size:0.75rem;">
+                    <span><b style="color:${roleColor};">[${role}]</b> ${esc(name)}${canonMark}</span>
+                    <span style="color:${statusColor}; font-size:0.7rem;">${status}</span>
+                  </div>
+                  <div style="font-size:0.65rem; color:var(--text-muted); margin-top:2px;">
+                    Entered: ${entered} · #${p.group_id}${p.link ? ' · ' + (p.link.startsWith('http') ? 'short link' : 'long link') : ''}
+                  </div>
+                </div>
+              `;
+            };
+            const activeHtml = activeProfiles.map(renderProfileCard).join('');
+            // Left profiles: section collapsed by default
+            const leftHtml = leftCount > 0 ? `
+              <div style="margin-top:0.5rem;">
+                <button onclick="const d=document.getElementById('leftProfilesSection_${g.group_id}'); d.style.display = d.style.display === 'none' ? 'block' : 'none'; this.textContent = d.style.display === 'none' ? '▶️ Show ${leftCount} left profile${leftCount > 1 ? 's' : ''}' : '▼️ Hide ${leftCount} left profile${leftCount > 1 ? 's' : ''}';"
+                  style="background:rgba(107,114,128,0.1); border:1px solid #6b7280; color:#9ca3af; padding:0.4rem 0.7rem; border-radius:6px; cursor:pointer; font-size:0.75rem; width:100%; text-align:left;">
+                  ▶️ Show ${leftCount} left profile${leftCount > 1 ? 's' : ''}
+                </button>
+                <div id="leftProfilesSection_${g.group_id}" style="display:none; margin-top:0.5rem;">
+                  ${leftProfiles.map(renderProfileCard).join('')}
+                </div>
+              </div>
+            ` : '';
+            const hint = activeCount > 1 ? `<div style="font-size:0.7rem; color:#c084fc; margin-top:0.4rem; padding:0.3rem 0.4rem; background:rgba(168,85,247,0.1); border-radius:6px;">💡 Multiple profiles in this group. Smart-leave should keep the one with the highest role.</div>` : '';
+            profSec.innerHTML = summary + activeHtml + leftHtml + hint;
+          }
+        }
+      } catch(e) {
+        const profSec = document.getElementById('groupInfoProfilesSection');
+        if (profSec) profSec.innerHTML = `<b>👥 Crawler profiles:</b><div style="color:var(--danger); font-size:0.8rem; margin-top:0.25rem;">Error loading profiles</div>`;
+      }
+      // Fetch link aliases asynchronously
+      try {
+        const lr = await fetch(`/api/group/${g.group_id}/links?t=${Date.now()}`);
+        const links = await lr.json();
+        const linksSec = document.getElementById('groupInfoLinksSection');
+        if (linksSec) {
+          if (links.length === 0) {
+            linksSec.innerHTML = `<b>Links:</b><div style="color:var(--text-muted); font-size:0.8rem; margin-top:0.25rem;">None indexed</div>`;
+          } else {
+            // Deduplicate links by URL
+            const seenUrls = new Map();
+            const dedupedLinks = [];
+            for (const l of links) {
+              const urlKey = l.link.replace(/\?c=.*$/, '');
+              if (seenUrls.has(urlKey)) {
+                const prev = seenUrls.get(urlKey);
+                const priority = {primary: 3, alias: 2, submitted: 1};
+                if ((priority[l.source]||0) > (priority[prev.source]||0)) {
+                  dedupedLinks[dedupedLinks.indexOf(prev)] = l;
+                  seenUrls.set(urlKey, l);
+                }
+              } else { seenUrls.set(urlKey, l); dedupedLinks.push(l); }
+            }
+            // NOTE: separate live links from (permanently) dead links.
+            // Dead links are hidden by default, visible in an expandable section.
+            const PERMANENT_DEAD_PATTERNS = ['auth', 'blocked', 'blockinfo', 'invalidconnreq',
+              'invalid connection request', 'expired', 'group_deleted_by_creator', 'knocker_rejected'];
+            function isPermanentlyDead(l) {
+              if (l.status !== 'failed') return false;
+              const err = (l.last_error || '').toLowerCase();
+              if (err.includes('auth') && !err.includes('database')) return true;
+              if (err.includes('blocked') && err.includes('blockinfo')) return true;
+              return PERMANENT_DEAD_PATTERNS.some(p => err.includes(p) && p !== 'auth' && p !== 'blocked');
+            }
+            const liveLinks = dedupedLinks.filter(l => !isPermanentlyDead(l));
+            const deadLinks = dedupedLinks.filter(l => isPermanentlyDead(l));
+
+            const renderLinkItem = (l, isDead) => {
+              const srcLabel = l.source === 'primary' ? '🔗 Link' : l.source === 'alias' ? '🔗 Link' : '🔗 Link';
+              const discText = l.discovered ? ` (Found: ${formatLocalTime(l.discovered).split(' ')[0]})` : '';
+              const deadBadge = isDead ? ` <span style="color:var(--danger); font-size:0.65rem;">💀 ${esc(l.last_error || 'dead').substring(0, 30)}</span>` : '';
+              return `
+                <div style="background:${isDead ? 'rgba(153,27,27,0.08)' : 'var(--surface2)'}; border:1px solid ${isDead ? 'var(--danger)' : 'var(--border)'}; border-radius:6px; padding:0.4rem; margin-top:0.4rem;">
+                  <div style="display:flex; justify-content:space-between; align-items:center; font-size:0.7rem; color:var(--text-muted); margin-bottom:2px;">
+                    <span><b>${srcLabel}</b>${discText}${deadBadge}</span>
+                    <span style="color:var(--text-muted); font-size:0.65rem;">tap link to copy</span>
+                  </div>
+                  <div style="word-break:break-all; font-size:0.75rem; color:${isDead ? 'var(--text-muted)' : 'var(--primary)'}; font-family:monospace; cursor:pointer; user-select:all; -webkit-user-select:all;" onclick="copyToClipboard(${jsStr(l.link)}, 'Link copied!')" title="Tap to copy">${esc(l.link)}</div>
+                </div>
+              `;
+            };
+
+            const liveLinksHtml = liveLinks.map(l => renderLinkItem(l, false)).join('');
+            const deadLinksHtml = deadLinks.map(l => renderLinkItem(l, true)).join('');
+
+            const deadSectionHtml = deadLinks.length > 0 ? `
+              <div style="margin-top:0.75rem;">
+                <button onclick="const d=document.getElementById('deadLinksSection_${g.group_id}'); d.style.display = d.style.display === 'none' ? 'block' : 'none'; this.textContent = d.style.display === 'none' ? '▶️ Show ${deadLinks.length} hidden link${deadLinks.length > 1 ? "s" : ""}' : '▼️ Hide ${deadLinks.length} hidden link${deadLinks.length > 1 ? "s" : ""}';"
+                  style="background:rgba(153,27,27,0.1); border:1px solid var(--danger); color:var(--danger); padding:0.4rem 0.7rem; border-radius:6px; cursor:pointer; font-size:0.78rem; width:100%; text-align:left;">
+                  ▶️ Show ${deadLinks.length} hidden link${deadLinks.length > 1 ? "s" : ""}
+                </button>
+                <div id="deadLinksSection_${g.group_id}" style="display:none; margin-top:0.5rem;">
+                  ${deadLinksHtml}
+                </div>
+              </div>
+            ` : '';
+
+            const liveCount = liveLinks.length;
+            const deadCount = deadLinks.length;
+            const liveWord = liveCount === 1 ? 'working link' : 'working links';
+            const deadWord = deadCount === 1 ? 'hidden link' : 'hidden links';
+            const summaryParts = [`${liveCount} ${liveWord}`];
+            if (deadCount > 0) summaryParts.push(`${deadCount} ${deadWord}`);
+            linksSec.innerHTML = `<b>Links (${summaryParts.join(', ')}):</b>${liveLinksHtml}${deadSectionHtml}`;
+          }
+        }
+      } catch(e) {
+        const linksSec = document.getElementById('groupInfoLinksSection');
+        if (linksSec) linksSec.innerHTML = `<b>Links:</b><div style="color:var(--danger); font-size:0.8rem; margin-top:0.25rem;">Error loading links</div>`;
+      }
+      // NOTE: member listing removed from the web UI — waste of resources, OSINT queries the DB directly
+    } else {
+      document.getElementById('groupInfoContent').innerHTML = `
+        <div style="display:flex; justify-content:center; align-items:center; height:120px; color:var(--text-muted);">
+          <span>⏳ Loading group details...</span>
+        </div>
+      `;
+      try {
+        const r = await fetch(`/api/group/${activeGroup}?t=${Date.now()}`);
+        activeGroupData = r.ok ? await r.json() : null;
+        if (activeGroupData) { await toggleGroupInfoPane(true); }
+        else { document.getElementById('groupInfoContent').innerHTML = '<div style="color:var(--danger);">Could not load group details.</div>'; }
+      } catch(e) {
+        document.getElementById('groupInfoContent').innerHTML = '<div style="color:var(--danger);">Could not load group details.</div>';
+      }
+    }
+  }
+}
+
+// Renders an attachment only when the URL is a server /media/ path; the
+// filename is re-basename'd and URI-encoded before interpolation. Images get
+// an onload scroll hook, videos a <video> element, other files a download link.
+function renderFileAttachment(fileUrl) {
+  if (!fileUrl) return '';
+  const raw = String(fileUrl);
+  if (!raw.startsWith('/media/')) return '';
+  const filename = raw.substring(raw.lastIndexOf('/') + 1);
+  const safeUrl = '/media/' + encodeURIComponent(filename);
+  const lower = filename.toLowerCase();
+  if (lower.endsWith('.png') || lower.endsWith('.jpg') || lower.endsWith('.jpeg') || lower.endsWith('.gif') || lower.endsWith('.webp')) {
+    return `<div style="margin-top:0.75rem;"><img src="${safeUrl}" loading="eager" decoding="sync" style="max-width:100%; max-height:500px; border-radius:8px; border:1px solid var(--border); display:block; cursor:pointer;" onload="if(this.closest('[data-msg-id]') && this.closest('.chat-messages-area') && this.closest('.chat-messages-area').dataset.scrollPendingBottom === '1') { this.closest('.chat-messages-area').scrollTop = this.closest('.chat-messages-area').scrollHeight; }" onclick="window.open('${safeUrl}')"></div>`;
+  } else if (lower.endsWith('.mp4') || lower.endsWith('.webm') || lower.endsWith('.ogg')) {
+    return `<div style="margin-top:0.75rem;"><video src="${safeUrl}" controls style="max-width:100%; max-height:500px; border-radius:8px; border:1px solid var(--border); display:block;"></video></div>`;
+  } else {
+    return `<div style="margin-top:0.5rem; display:inline-flex; align-items:center; gap:0.5rem; background:var(--surface); border:1px solid var(--border); padding:0.5rem 0.75rem; border-radius:6px;">
+      <span style="font-size:1.15rem;">📎</span>
+      <a href="${safeUrl}" download="${esc(filename)}" style="color:var(--accent); font-weight:500; text-decoration:none;">Download ${esc(filename)}</a>
+    </div>`;
+  }
+}
+
+let currentChatMaxMsgId = 0;
+
+// Snapshot of the last_seen value at the moment the user OPENS a chat.
+// Polling updates currentChatMaxMsgId but does NOT touch this snapshot, so newer
+// messages keep being highlighted as 'unread' until the user actually leaves the chat.
+let activeChatLastSeen = 0;
+// Legacy/unused global kept for compatibility. Per-contact baselines are
+// stored in localStorage under polled_last_msg_id_contact_<id> by
+// renderContactList() and read by openContactChat().
+let lastMsgId = 0;
+
+
+// Unread highlighting threshold: an explicit lastSeen id wins. When a chat
+// has never been marked read (0), only the last UNREAD_WINDOW messages are
+// treated as new (returning 0 when the whole short history is within it).
+const UNREAD_WINDOW = 80;
+function computeUnreadThreshold(msgsOldestFirst, lastSeen) {
+  const ls = parseInt(lastSeen || 0) || 0;
+  if (ls > 0) return ls;
+  if (!msgsOldestFirst || !msgsOldestFirst.length) return 0;
+  const start = Math.max(0, msgsOldestFirst.length - UNREAD_WINDOW);
+  if (start === 0) return 0;
+  return parseInt(msgsOldestFirst[start - 1].id) || 0;
+}
+// Scrolls to the first element containing a message id above threshold;
+// handles collapsed Bot message groups via data-bot-group-ids, otherwise
+// falls back to the bottom of the chat.
+function scrollToFirstUnread(container, msgsOldestFirst, threshold) {
+  if (!container || !msgsOldestFirst) return;
+  const first = msgsOldestFirst.find(m => m.id > threshold);
+  if (!first) {
+    container.scrollTop = container.scrollHeight;
+    return;
+  }
+  requestAnimationFrame(() => {
+    // NOTE: the first unread message can be inside a group
+    // of Bot messages (collapsed): the group carries data-msg-id = the id of the
+    // FIRST message of the group, so the old exact match (=== first.id) never
+    // found the element and the scroll ended at the bottom instead of at the
+    // first unread one. Now the first element CONTAINING an unread message is searched.
+    const allMsgs = container.querySelectorAll('[data-msg-id]');
+    for (const el of allMsgs) {
+      const grpIds = el.getAttribute('data-bot-group-ids');
+      if (grpIds) {
+        if (grpIds.split(',').some(x => (parseInt(x) || 0) > threshold)) {
+          el.scrollIntoView({ behavior: 'auto', block: 'start' });
+          return;
+        }
+      } else if (parseInt(el.dataset.msgId) > threshold) {
+        el.scrollIntoView({ behavior: 'auto', block: 'start' });
+        return;
+      }
+    }
+    container.scrollTop = container.scrollHeight;
+  });
+}
+
+// Persists the active chat's max message id to localStorage and the synced
+// read_state API (both group and contact variants), then advances the
+// in-memory snapshot without resetting it to 0.
+function markCurrentChatAsRead() {
+  if (activeGroup && currentChatMaxMsgId) {
+    localStorage.setItem(`last_seen_msg_id_group_${activeGroup}`, currentChatMaxMsgId);
+    fetch(`/api/read_state/group/${activeGroup}`, {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({last_seen_msg_id: currentChatMaxMsgId})
+    }).catch(()=>{});
+  }
+  if (activeContact && currentChatMaxMsgId) {
+    localStorage.setItem(`last_seen_msg_id_contact_${activeContact}`, currentChatMaxMsgId);
+    fetch(`/api/read_state/contact/${activeContact}`, {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({last_seen_msg_id: currentChatMaxMsgId})
+    }).catch(()=>{});
+  }
+  // NOTE: do NOT reset activeChatLastSeen to 0.
+  // If reset, the next refreshContactChat uses lastSeenId=999999999
+  // and no new message is ever highlighted.
+  // Instead, update activeChatLastSeen to currentChatMaxMsgId so that
+  // future messages with id > currentChatMaxMsgId will be highlighted.
+  activeChatLastSeen = currentChatMaxMsgId;
+  currentChatMaxMsgId = 0;
+}
+
+// Sync read state from server to localStorage (called on page load).
+// Takes the MAX between server and local value so we never regress.
+async function syncReadStateFromServer() {
+  try {
+    const r = await fetch('/api/read_state');
+    if (!r.ok) return;
+    const data = await r.json();
+    if (!data.states) return;
+    for (const s of data.states) {
+      const key = `last_seen_msg_id_${s.chat_type}_${s.chat_id}`;
+      const cur = parseInt(localStorage.getItem(key) || '0') || 0;
+      if (s.last_seen_msg_id > cur) {
+        localStorage.setItem(key, String(s.last_seen_msg_id));
+      }
+    }
+  } catch(e) { console.warn('syncReadStateFromServer error:', e); }
+}
+
+// Builds chat HTML from oldest-first message rows. Consecutive Bot messages are
+// collapsed into one expandable group; outbox rows (negative synthetic id,
+// outbox_status pending/failed) render as unconfirmed/failed with a dashed or
+// red stripe instead of normal messages. Message text/bios are escaped through
+// renderRichText; sender names and timestamps are escaped here.
+function renderMessages(msgs, chatType = null, chatId = null) {
+  let html = '';
+  let botGroup = [];
+
+  // Snapshot from chat OPEN. Polling does not move activeChatLastSeen.
+  // lastSeen==0 (never marked read): only the most recent UNREAD_WINDOW msgs count as new.
+  // NEVER use 999999999 — that hid unread highlighting on many chats.
+  const lastSeenId = computeUnreadThreshold(msgs, activeChatLastSeen);
+
+  const flushBotGroup = () => {
+    if (botGroup.length === 0) return;
+    const ts = formatLocalTime(botGroup[0].timestamp);
+    const body = botGroup.map(m => {
+      const fileHtml = renderFileAttachment(m.file_url);
+      return `<div style="margin-bottom:0.75rem; border-bottom:1px solid var(--border); padding-bottom:0.5rem;">${renderRichText(m.text||'')}${fileHtml}</div>`;
+    }).join('');
+    const isAnyUnread = botGroup.some(m => m.id > lastSeenId);
+    const unreadClass = isAnyUnread ? 'unread' : '';
+    html += `
+    <div class="msg bot ${unreadClass}" data-msg-id="${botGroup[0].id}" data-bot-group-ids="${botGroup.map(x => x.id).join(',')}">
+      <div class="hdr"><span class="src">Bot</span><span class="ts">${ts}</span></div>
+      <details>
+        <summary style="cursor:pointer; color:var(--primary); font-size:0.85rem; padding: 0.5rem; background: var(--surface); border-radius: 6px; border: 1px solid var(--border);">[Bot] ${botGroup.length} messages (Click to expand)</summary>
+        <div class="body" style="margin-top:0.75rem;">${body}</div>
+      </details>
+    </div>`;
+    botGroup = [];
+  };
+
+  msgs.forEach(m => {
+    if (m.outbox_status) {
+      // NOTE: send NOT yet confirmed by the client
+      // (or failed). Never rendered as a normal message.
+      flushBotGroup();
+      const isFail = m.outbox_status === 'failed';
+      const stripe = isFail ? 'border-left:3px solid #dc2626;' : 'border-left:3px dashed var(--primary);';
+      const note = isFail
+        ? ('Client did NOT confirm the send' + (m.outbox_error ? ' — ' + esc(String(m.outbox_error).slice(0,120)) : ''))
+        : 'Waiting for client confirmation…';
+      html += `
+      <div class="msg" style="${stripe} opacity:0.85;" data-msg-id="${m.id}">
+        <div class="hdr"><span class="src">Bot</span><span class="ts" style="color:${isFail ? '#dc2626' : 'var(--text-muted)'};">${isFail ? '❌ NOT SENT' : '⏳ sending…'}</span></div>
+        <div class="body">${renderRichText(m.text||'')}<div style="font-size:0.7rem;color:var(--text-muted);margin-top:0.3rem;">${note}</div></div>
+      </div>`;
+      return;
+    }
+    if (m.sender === 'Bot') {
+      botGroup.push(m);
+    } else {
+      flushBotGroup();
+      const isUnread = m.id > lastSeenId;
+      const unreadClass = isUnread ? 'unread' : '';
+      html += `
+      <div class="msg ${unreadClass}" data-msg-id="${m.id}">
+        <div class="hdr"><span class="src">${esc(m.sender||'?')}</span><span class="ts">${formatLocalTime(m.timestamp)}</span></div>
+        <div class="body">${renderRichText(m.text||'')}</div>
+        ${renderFileAttachment(m.file_url)}
+      </div>`;
+    }
+  });
+  flushBotGroup();
+  return html;
+}
+
+// Fetches group chat history for the active (or selected profile) group and
+// re-renders only when message count/last id changed. Preserves scroll at
+// bottom or proportionally; first open scrolls to first unread (or bottom for
+// admin-review/knocking chats). Uses async profile_id query for duplicates.
+async function refreshGroupChat() {
+  if (!activeGroup) return;
+  try {
+    const profileParam = activeGroupProfileId && activeGroupProfileId !== activeGroup ? `&profile_id=${activeGroupProfileId}` : '';
+    const r = await fetch(`/api/group/${activeGroup}/messages?limit=3000${profileParam}`); const msgs = await r.json();
+    const c = document.getElementById('groupChatMessages');
+    // ADMIN REVIEW CHAT banner: pending_review / pending_approval groups are
+    // where the admins talk to us BEFORE accepting the bot. Show the messages
+    // (they exist in the DB), but keep a loud orange banner on top so the user
+    // knows this isn't a regular member chat — they can reply through the
+    // normal input box; the reply lands in the admins' knocking thread.
+    const isAdminReview = activeGroupData &&
+      (activeGroupData.status === 'pending_review' || activeGroupData.status === 'pending_approval');
+    if (!msgs.length) {
+      const banner = isAdminReview
+        ? `<div style="background:linear-gradient(135deg,#d97706,#b45309); color:#fff; padding:0.6rem 0.9rem; border-radius:8px; margin:0.5rem; font-size:0.85rem; font-weight:600;">
+             🚪 ADMIN REVIEW CHAT — the bot is still knocking. Anything you type here goes to the admins who decide whether to accept us.
+           </div>`
+        : '';
+      c.innerHTML = banner + '<div class="empty">No messages in this group yet</div>';
+      return;
+    }
+    const lastId = msgs[0].id;
+    const isFirstOpen = !c.dataset.msgCount;
+    if (c.dataset.msgCount == msgs.length && c.dataset.lastId == lastId) return;
+    c.dataset.msgCount = msgs.length; c.dataset.lastId = lastId;
+    // NOTE: save scrollTop BEFORE the render because c.innerHTML resets it to 0.
+    const wasAtBottom = c.scrollTop + c.clientHeight >= c.scrollHeight - 30;
+    const savedScrollTop = c.scrollTop;
+    const savedScrollHeight = c.scrollHeight;
+    
+    let maxId = 0;
+    msgs.forEach(m => { if (m.id > maxId) maxId = m.id; });
+    currentChatMaxMsgId = maxId;
+
+    msgs.reverse();
+    // Admin review chat banner: show above the messages so the user knows this
+    // is the knocking thread with the group admins, not a regular member chat.
+    const reviewBanner = isAdminReview
+      ? `<div style="position:sticky; top:0; z-index:10; background:linear-gradient(135deg,#d97706,#b45309);
+                     color:#fff; padding:0.5rem 0.9rem; font-size:0.82rem; font-weight:600;
+                     display:flex; align-items:center; gap:0.5rem;">
+           🚪 ADMIN REVIEW CHAT — bot is knocking. Admins see your replies here before deciding to accept.
+         </div>`
+      : '';
+    c.innerHTML = reviewBanner + renderMessages(msgs, 'group', activeGroup);
+    // First open: jump to first unread. Admin-review/captcha: bottom.
+    if (isFirstOpen) {
+      if (isAdminReview) {
+        c.dataset.scrollPendingBottom = '1';
+        c.scrollTop = c.scrollHeight;
+        setTimeout(() => { if (c.dataset.scrollPendingBottom === '1') c.scrollTop = c.scrollHeight; }, 100);
+        setTimeout(() => { if (c.dataset.scrollPendingBottom === '1') { c.scrollTop = c.scrollHeight; delete c.dataset.scrollPendingBottom; } }, 500);
+        setTimeout(() => { delete c.dataset.scrollPendingBottom; }, 2000);
+      } else {
+        const thr = computeUnreadThreshold(msgs, activeChatLastSeen);
+        scrollToFirstUnread(c, msgs, thr);
+      }
+    } else if (wasAtBottom) {
+      c.dataset.scrollPendingBottom = '1';
+      c.scrollTop = c.scrollHeight;
+      setTimeout(() => { if (c.dataset.scrollPendingBottom === '1') c.scrollTop = c.scrollHeight; }, 100);
+      setTimeout(() => { if (c.dataset.scrollPendingBottom === '1') { c.scrollTop = c.scrollHeight; delete c.dataset.scrollPendingBottom; } }, 500);
+      setTimeout(() => { delete c.dataset.scrollPendingBottom; }, 2000);
+    } else {
+      // Restore proportional position (to handle new messages changing the height)
+      const scrollRatio = savedScrollHeight > 0 ? savedScrollTop / savedScrollHeight : 0;
+      c.scrollTop = scrollRatio * c.scrollHeight;
+    }
+  } catch(e) { console.error("Error in JS UI loop:", e); }
+}
+
+// Queue a group message in the outbox (POST /api/reply), then burst-poll
+// refreshGroupChat so the pending row transitions to confirmed or failed.
+async function sendGroupChat() {
+  if (!activeGroup) return;
+  const inp = document.getElementById('groupChatText'), text = inp.value.trim();
+  if (!text) return;
+  try {
+    await fetch('/api/reply', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({group_id: activeGroup, text}) });
+    inp.value = '';
+    toast('Queued — shown as sent only after the client confirms');
+    // quick poll burst: it shows as confirmed (or failed) within a few seconds
+    for (let i = 0; i < 8; i++) setTimeout(refreshGroupChat, 1500 + i * 2000);
+    setTimeout(refreshGroupChat, 1000);
+  } catch(e) { console.error("Error in JS UI loop:", e); }
+}
+
+async function clearGroupChat() {
+  if (!activeGroup) return;
+  if (!confirm('Clear all stored messages for this group?')) return;
+  try {
+    await fetch(`/api/group/${activeGroup}/messages`, { method: 'DELETE' });
+    toast('History cleared'); refreshGroupChat();
+  } catch(e) { console.error("Error in JS UI loop:", e); }
+}
+
+// ── Recent commands pane (shown when no contact is selected) ────
+let _recentCmdsTimer = null;
+let _recentCmdsLoadedOnce = false;
+let _recentCmdsLoading = false;
+
+async function loadRecentCommandsPane(force=false) {
+  const c = document.getElementById('contactChatMessages');
+  if (!c) return;
+  if (activeContact) return;
+  // Non-forced calls reload only once; the 15s interval passes force=true,
+  // which rebuilds the pane (and scroll position) while no contact is open.
+  if (_recentCmdsLoadedOnce && !force) return;
+  if (_recentCmdsLoading) return;
+  _recentCmdsLoading = true;
+  try {
+    const r = await fetch('/api/recent_commands?limit=500');
+    if (!r.ok) return;
+    const data = await r.json();
+    _recentCmdsLoadedOnce = true;
+
+    // Group by command. Keep both lists fully available and independently
+    // scrollable — no "Show more" that collapses/expands and loses place.
+    const groups = { '/osint': [], '/exportdatabase': [] };
+    data.forEach(it => {
+      const k = it.command || '/?';
+      if (groups[k] !== undefined) groups[k].push(it);
+    });
+
+    const renderRow = (it) => {
+      const safeName = esc(it.display_name || '?');
+      const initial = (it.display_name || '?')[0].toUpperCase();
+      const avatar = it.image_file
+        ? '<img src="/api/avatar/contact/' + it.contact_id + '" style="width:32px;height:32px;border-radius:50%;object-fit:cover;flex-shrink:0;" onerror="this.style.display=&#39;none&#39;"/>'
+        : '<div style="width:32px;height:32px;border-radius:50%;background:linear-gradient(135deg,var(--primary),var(--accent));display:flex;align-items:center;justify-content:center;font-size:0.85rem;font-weight:700;color:var(--bg);flex-shrink:0;">' + esc(initial) + '</div>';
+
+      let argHtml = '';
+      const args = (it.args || '').trim();
+      if (it.command === '/osint') {
+        const searchTerm = args ? esc(args.slice(0, 70)) : '<i style="color:var(--text-muted);">(no argument)</i>';
+        argHtml = '<span style="font-family:monospace; color:var(--accent); font-weight:600;">' + searchTerm + '</span>';
+        if (typeof it.n_results === 'number') {
+          const color = it.n_results === 0 ? 'var(--text-muted)' : 'var(--success)';
+          argHtml += '<span style="margin-left:0.5rem; font-size:0.72rem; color:' + color + '; font-weight:600;">→ ' + it.n_results + ' result' + (it.n_results === 1 ? '' : 's') + '</span>';
+        }
+      } else if (args) {
+        argHtml = '<span style="color:var(--text-muted); font-family:monospace; font-size:0.75rem;">' + esc(args.slice(0, 90)) + '</span>';
+      }
+
+      const tsStr = (it.timestamp || '').slice(0, 19).replace('T', ' ');
+      const msgIdAttr = (typeof it.msg_id === 'number') ? it.msg_id : '';
+      const onclickStr = 'openContactChatAt(' + Number(it.contact_id) + ', ' + jsStr(it.display_name || '?') + ', ' + (msgIdAttr || 'null') + ')';
+      return '<div style="display:flex; align-items:center; gap:0.6rem; padding:0.45rem 0.55rem; border:1px solid var(--border); border-radius:6px; margin-bottom:0.35rem; cursor:pointer; background:var(--surface);" onmouseover="this.style.background=&#39;var(--surface2)&#39;" onmouseout="this.style.background=&#39;var(--surface)&#39;" onclick="' + onclickStr + '">' +
+        avatar +
+        '<div style="flex:1; min-width:0;">' +
+          '<div style="display:flex; align-items:center; gap:0.4rem; flex-wrap:wrap;">' +
+            '<span style="font-weight:600; font-size:0.85rem;">' + safeName + '</span>' +
+            argHtml +
+          '</div>' +
+          '<div style="font-size:0.68rem; color:var(--text-muted); margin-top:1px;">' + tsStr + '</div>' +
+        '</div>' +
+      '</div>';
+    };
+
+    const renderBucket = (cmd, label, icon) => {
+      const items = groups[cmd] || [];
+      const rows = items.length
+        ? items.map(renderRow).join('')
+        : '<div style="color:var(--text-muted); font-size:0.78rem; padding:0.6rem;"><i>No usage yet</i></div>';
+      return '<div style="display:flex; flex-direction:column; min-height:0; flex:1; border:1px solid var(--border); border-radius:10px; background:rgba(255,255,255,0.02); overflow:hidden;">' +
+        '<div style="flex-shrink:0; padding:0.65rem 0.75rem; border-bottom:1px solid var(--border); font-size:0.95rem; font-weight:600; color:var(--accent);">' + icon + ' ' + label + ' <span style="color:var(--text-muted); font-weight:400;">(' + items.length + ')</span></div>' +
+        '<div style="overflow-y:auto; padding:0.55rem; min-height:0; flex:1;">' + rows + '</div>' +
+      '</div>';
+    };
+
+    const html = '<div style="padding:1rem 1.25rem; height:100%; display:flex; flex-direction:column; min-height:0; overflow:hidden;">' +
+      '<div style="display:flex; align-items:flex-start; justify-content:space-between; gap:1rem; flex-shrink:0; margin-bottom:0.75rem;">' +
+        '<div>' +
+          '<div style="font-size:1.05rem; font-weight:600; color:var(--primary); margin-bottom:0.25rem;">📊 Recent user activity</div>' +
+          '<div style="color:var(--text-muted); font-size:0.78rem;">/osint and /exportdatabase commands users have run. Click a row to open that chat at the exact message.</div>' +
+        '</div>' +
+
+      '</div>' +
+      '<div style="display:grid; grid-template-columns:repeat(auto-fit,minmax(260px,1fr)); gap:0.9rem; flex:1; min-height:0;">' +
+        renderBucket('/osint', '/osint — OSINT lookups', '🔍') +
+        renderBucket('/exportdatabase', '/exportdatabase — DB exports', '📦') +
+      '</div>' +
+    '</div>';
+    c.innerHTML = html;
+  } catch(e) { console.error('loadRecentCommandsPane', e); }
+  finally { _recentCmdsLoading = false; }
+}
+
+function startRecentCommandsPolling() {
+  // Name kept for compatibility: performs the initial non-forced load only.
+  // Periodic refreshes are driven by the 15s interval near initialization,
+  // which calls loadRecentCommandsPane(true) only when no contact chat is open.
+  loadRecentCommandsPane(false);
+}
+function stopRecentCommandsPolling() {
+  // Legacy timer hook (the interval is no longer created here); kept so
+  // callers that switch chats can still clear any future timer.
+  if (_recentCmdsTimer) { clearInterval(_recentCmdsTimer); _recentCmdsTimer = null; }
+}
+
+// Open a contact chat AND scroll to a specific message id after the chat loads
+async function openContactChatAt(id, name, msgId) {
+  await openContactChat(id, name);
+  if (!msgId) return;
+  // Wait until refreshContactChat has rendered the message, then scroll
+  const tryScroll = (attempt) => {
+    const el = document.querySelector('[data-msg-id="' + msgId + '"]');
+    if (el) {
+      el.scrollIntoView({behavior:'smooth', block:'center'});
+      el.style.transition = 'background-color 0.4s';
+      const orig = el.style.backgroundColor;
+      el.style.backgroundColor = 'rgba(99,102,241,0.25)';
+      setTimeout(() => { el.style.backgroundColor = orig; }, 2500);
+    } else if (attempt < 20) {
+      setTimeout(() => tryScroll(attempt + 1), 200);
+    }
+  };
+  setTimeout(() => tryScroll(0), 300);
+}
+
+
+/* --- CONTACTS (WhatsApp Desktop Style) --- */
+function updateContactsNavBadge(n) {
+  const b = document.getElementById('contactsNavBadge');
+  if (!b) return;
+  if (n > 0) { b.textContent = n; b.style.display = 'inline-block'; }
+  else { b.style.display = 'none'; }
+}
+// Nav badge: polls /api/contacts with the localStorage last_seen baseline map
+// and sums unread counts for all contacts except the currently open chat.
+async function refreshBadge() {
+  if (document.visibilityState !== 'visible') return;
+  try {
+    const lsMap = {};
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (!k) continue;
+      if (k.startsWith('last_seen_msg_id_contact_')) {
+        const cid = k.substring('last_seen_msg_id_contact_'.length);
+        const v = parseInt(localStorage.getItem(k) || '0') || 0;
+        if (v > 0) lsMap[cid] = Math.max(lsMap[cid] || 0, v);
+      }
+    }
+    const lsParam = encodeURIComponent(JSON.stringify(lsMap));
+    const r = await fetch('/api/contacts?limit=500&last_seen=' + lsParam);
+    if (!r.ok) return;
+    const contacts = await r.json();
+    let total = 0;
+    for (const ct of contacts) {
+      if (ct.contact_id === activeContact) continue;
+      total += (ct.unread_count || 0);
+    }
+    updateContactsNavBadge(total);
+  } catch(e) {}
+}
+// Loads contacts with a localStorage baseline map (last_seen plus first-poll
+// polled baselines for never-opened chats) so server unread counts match the
+// badge. Overlapping requests are dropped; failures retry after 3s.
+let _loadContactsInProgress = false;
+async function loadContacts() {
+  // NOTE: prevent overlapping requests that cause "Error loading contacts"
+  if (_loadContactsInProgress) return;
+  _loadContactsInProgress = true;
+  try {
+    // Build a last_seen map from localStorage to ask backend for accurate unread COUNTS.
+    // NOTE: include polled_last_msg_id_contact_* as fallback baseline
+    // for contacts the user has NEVER opened. Without this, the backend returns
+    // unread_count=0 for never-opened contacts even when they have new user messages.
+    // Use MAX(last_seen, polled) so opened chats still use the more recent last_seen.
+    const lsMap = {};
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (!k) continue;
+      if (k.startsWith('last_seen_msg_id_contact_')) {
+        const cid = k.substring('last_seen_msg_id_contact_'.length);
+        const v = parseInt(localStorage.getItem(k) || '0') || 0;
+        if (v > 0) lsMap[cid] = Math.max(lsMap[cid] || 0, v);
+      } else if (k.startsWith('polled_last_msg_id_contact_')) {
+        const cid = k.substring('polled_last_msg_id_contact_'.length);
+        const v = parseInt(localStorage.getItem(k) || '0') || 0;
+        if (v > 0) lsMap[cid] = Math.max(lsMap[cid] || 0, v);
+      }
+    }
+    const lsParam = encodeURIComponent(JSON.stringify(lsMap));
+    const r = await fetch('/api/contacts?last_seen=' + lsParam);
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    const contacts = await r.json();
+    // NOTE: save contacts for client-side search
+    window._allContacts = contacts;
+    // If an active query exists, apply the filter, otherwise show all
+    const q = (document.getElementById('contactSearchInput')?.value || '').trim();
+    if (q) { filterContacts(); } else { renderContactList(contacts); }
+  } catch(e) {
+    console.error('loadContacts error:', e);
+    // NOTE: do not overwrite the list if we already have data — show the error only if the list is empty
+    const existing = document.getElementById('contactList');
+    if (existing && (!existing.innerHTML || existing.innerHTML.includes('Error loading') || existing.innerHTML.includes('No DMs'))) {
+      existing.innerHTML = '<div class="empty" style="padding:1rem;color:var(--error);">Error loading contacts — retrying...</div>';
+    }
+    // Retry after 3 seconds if it fails
+    setTimeout(() => { _loadContactsInProgress = false; loadContacts(); }, 3000);
+    return;
+  } finally {
+    _loadContactsInProgress = false;
+  }
+}
+
+// NOTE: contact search by exact match (case-insensitive)
+
+function filterContacts() {
+  const q = (document.getElementById('contactSearchInput')?.value || '').trim().toLowerCase();
+  const all = window._allContacts || [];
+  if (!q) {
+    renderContactList(all);
+    return;
+  }
+  // Exact match (case-insensitive) — display_name must be exactly q
+  const filtered = all.filter(ct => (ct.display_name || '').toLowerCase() === q);
+  renderContactList(filtered);
+}
+
+function renderContactList(contacts) {
+  const c = document.getElementById('contactList');
+  if (!contacts || !contacts.length) {
+    c.innerHTML = '<div class="empty" style="padding:2rem 1rem">No contacts found</div>';
+    return;
+  }
+  const oldScroll = c.scrollTop;
+  let contactsUnreadTotal = 0;
+  c.innerHTML = contacts.map(ct => {
+      // Backend already counted user-msgs newer than last_seen for this contact.
+      let unread = ct.unread_count || 0;
+      if (ct.contact_id === activeContact) {
+        // Don't show badge for the open chat. Note: we do NOT save last_seen here
+        // because openContactChat() does it once after the user actually opens the chat,
+        // so renderMessages() can highlight messages newer than the previous visit.
+        unread = 0;
+      }
+      contactsUnreadTotal += unread;
+      // Persist the polled last_msg_id for first-time openContactChat fallback.
+      // Use this contact's own last_msg_id from the API rather than a global max.
+      const ctLast = parseInt(ct.last_msg_id || 0) || 0;
+      if (ctLast > 0 && ct.contact_id !== activeContact) {
+        const k = 'polled_last_msg_id_contact_' + ct.contact_id;
+        const cur = parseInt(localStorage.getItem(k) || '0') || 0;
+        // NOTE: only set on FIRST poll (cur === 0). Before, this auto-updated
+        // to the latest msg_id every poll, which meant the unread badge for never-opened
+        // contacts would flash for one poll cycle and then disappear. Now polled stays
+        // at the first-poll value as a stable "baseline awareness" — new user messages
+        // beyond that baseline keep the badge lit until the user opens the chat
+        // (which sets last_seen_msg_id to the current max, taking precedence via MAX()).
+        if (cur === 0 && ctLast > 0) localStorage.setItem(k, String(ctLast));
+      }
+      return `
+      <div class="contact-item ${ct.contact_id===activeContact?'active':''} ${ct.closed_at?'closed':''}" onclick="openContactChat(${ct.contact_id}, ${jsStr(ct.display_name)})"
+           id="ct-item-${ct.contact_id}">
+        <div class="contact-avatar" style="${ct.image_file ? `background-image:url('/api/avatar/contact/${ct.contact_id}'); background-size:cover; background-position:center; color:transparent; cursor:pointer;` : ''}" onclick="${ct.image_file ? `event.stopPropagation(); openAvatarModal('/api/avatar/contact/${ct.contact_id}')` : ''}">${esc((ct.display_name||'?')[0].toUpperCase())}</div>
+        <div class="contact-info">
+          <div style="display:flex; justify-content:space-between; align-items:center;">
+             <div style="display:flex; align-items:baseline; gap:0.35rem; min-width:0; flex:1;">
+               <div class="name" style="${ct.accept_rank === 1 ? 'color: var(--success);' : ''}; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${esc(ct.display_name)}${ct.closed_at?'<span class="closed-badge">CLOSED</span>':''}</div>
+               <div style="font-size:0.65rem; color:var(--text-muted); white-space:nowrap;">${ct.last_msg_at ? relativeTime(ct.last_msg_at) : ''}</div>
+             </div>
+             ${unread > 0 ? `<div style="background:var(--primary); color:var(--bg); font-size:0.7rem; padding:0.1rem 0.45rem; border-radius:12px; font-weight:bold;">${unread}</div>` : ''}
+          </div>
+          <div class="last">${ct.closed_at?'🔒 connection closed':'💬 '+esc(ct.last_msg || '...')}</div>
+        </div>
+      </div>
+    `}).join('');
+    c.scrollTop = oldScroll;
+    updateContactsNavBadge(contactsUnreadTotal);
+}
+
+let activeContactData = null;
+
+// Opens a DM chat and snapshots the unread highlight threshold.
+// Priority: server read_state (synced across browsers) > localStorage
+// last_seen > polled baseline (from loadContacts) > 0. The threshold must
+// match the unread badge logic so the number of highlighted messages agrees
+// with the badge count. The snapshot is not advanced by polling, only when
+// leaving the chat via markCurrentChatAsRead().
+async function openContactChat(id, name) {
+  stopRecentCommandsPolling();
+  markCurrentChatAsRead();
+  activeGroup = null;
+  activeContact = id;
+  let _saved = parseInt(localStorage.getItem(`last_seen_msg_id_contact_${id}`) || '0') || 0;
+  try {
+    const rr = await fetch('/api/read_state');
+    if (rr.ok) {
+      const data = await rr.json();
+      const st = (data.states || []).find(s => s.chat_type === 'contact' && Number(s.chat_id) === Number(id));
+      if (st && st.last_seen_msg_id != null) {
+        const srv = parseInt(st.last_seen_msg_id) || 0;
+        if (srv > 0) _saved = srv;
+      }
+    }
+  } catch (e) {}
+  if (_saved <= 0) {
+    _saved = parseInt(localStorage.getItem(`polled_last_msg_id_contact_${id}`) || '0') || 0;
+  }
+  activeChatLastSeen = _saved;
+  activeContactData = null; // Clear old data to prevent flash of stale info
+  activeContactName = (name || 'User').replace(/^[👤📢\s]+/g, '').trim() || 'User';
+  document.getElementById('contactChatHeader').textContent = activeContactName;
+  
+  const avEl = document.getElementById('contactChatAvatar');
+  avEl.style.display = 'flex';
+  // Probe avatar endpoint: if 204, fall back to initial-letter background.
+  fetch(`/api/avatar/contact/${id}`, { method: 'HEAD' }).then(r => {
+    if (r.status === 200) {
+      avEl.style.backgroundImage = `url('/api/avatar/contact/${id}')`;
+      avEl.style.backgroundSize = 'cover';
+      avEl.style.backgroundPosition = 'center';
+      avEl.style.color = 'transparent';
+      avEl.style.cursor = 'pointer';
+      avEl.onclick = (e) => {
+        e.stopPropagation();
+        openAvatarModal(`/api/avatar/contact/${id}`);
+      };
+      avEl.textContent = activeContactName[0].toUpperCase();
+    } else {
+      avEl.style.backgroundImage = '';
+      avEl.style.background = 'linear-gradient(135deg, var(--primary), var(--accent))';
+      avEl.style.color = '';
+      avEl.style.cursor = '';
+      avEl.onclick = null;
+      avEl.textContent = activeContactName[0].toUpperCase();
+    }
+  }).catch(() => {
+    avEl.style.backgroundImage = '';
+    avEl.style.background = 'linear-gradient(135deg, var(--primary), var(--accent))';
+    avEl.style.color = '';
+    avEl.style.cursor = '';
+    avEl.onclick = null;
+    avEl.textContent = activeContactName[0].toUpperCase();
+  });
+  
+  document.getElementById('contactChatInput').style.display = 'flex';
+  document.getElementById('clearContactBtn').style.display = 'block';
+  document.getElementById('contactInfoBtn').style.display = 'block';
+  
+  const pane = document.getElementById('contactInfoPane');
+  const wasVisible = pane && pane.style.display === 'flex';
+  if (wasVisible) {
+    toggleContactInfoPane(true);
+  } else {
+    toggleContactInfoPane(false);
+  }
+
+  const c = document.getElementById('contactChatMessages');
+  c.innerHTML = '<div class="empty">Loading…</div>';
+  delete c.dataset.msgCount; delete c.dataset.lastId;
+
+  try {
+    const r = await fetch('/api/contacts');
+    const contacts = await r.json();
+    activeContactData = contacts.find(ct => ct.contact_id === id) || null;
+  } catch(e) { activeContactData = null; }
+
+  loadContacts(); // Refresh sidebar active state + clear unread
+  if (wasVisible) {
+    toggleContactInfoPane(true);
+  }
+  await refreshContactChat();
+  setMobileChatOpen(true);
+}
+
+async function loadContactOSINT(displayName, containerId) {
+  // /api/members returns PROFILES (each with a nested groups[] array).
+  // The old code iterated profiles as if they were flat rows → m.group_name
+  // was always undefined. Fix: flatten all profile.groups[] entries into a
+  // single list of group rows with a "profile_label" for disambiguation when
+  // the same username has multiple distinct profiles.
+  const container = document.getElementById(containerId);
+  if (!container) return;
+  container.innerHTML = '<div style="color:var(--text-muted); font-size:0.75rem;">🔍 Performing OSINT search...</div>';
+  try {
+    const r = await fetch(`/api/members?q=${encodeURIComponent(displayName)}`);
+    const profiles = await r.json();
+    if (!profiles || profiles.length === 0) {
+      container.innerHTML = '<div style="color:var(--text-muted); font-size:0.75rem; font-style:italic;">No other group presences found</div>';
+      return;
+    }
+    // Flatten all groups from all profiles into a single renderable array.
+    // Tag each row with the profile index so multi-profile results are readable.
+    const rows = [];
+    profiles.forEach((p, pi) => {
+      const pfpLabel = p.has_image ? '📷' : '';
+      const bioLabel = p.bio ? `"${p.bio.slice(0,30)}${p.bio.length>30?'…':''}"` : '';
+      const profileLabel = profiles.length > 1
+        ? `Profile ${pi+1}${pfpLabel}${bioLabel ? ': '+bioLabel : ''}`
+        : null;
+      (p.groups || []).forEach(g => {
+        rows.push({ ...g, profileLabel });
+      });
+    });
+    if (!rows.length) {
+      container.innerHTML = '<div style="color:var(--text-muted); font-size:0.75rem; font-style:italic;">No group presences found</div>';
+      return;
+    }
+    container.innerHTML = `
+      <div style="max-height: 260px; overflow-y: auto; display:flex; flex-direction:column; gap:0.5rem; padding-right:0.25rem; scrollbar-width:thin;">
+        ${rows.map(g => {
+          const isLeft = g.group_status === 'left' || g.group_status === 'deleted_by_creator';
+          const statusColor = isLeft ? 'var(--danger)' : 'var(--success)';
+          const statusText = isLeft ? '❌ Left' : '✅ Active';
+          const lastDate = g.last_seen ? formatLocalTime(g.last_seen).split(' ')[0] : '—';
+          return `
+            <div style="background:var(--surface2); padding:0.55rem 0.65rem; border-radius:8px; border:1px solid var(--border); font-size:0.75rem; cursor:pointer; line-height:1.35;"
+                 onclick="switchTab('groups'); openGroupChat(${g.group_id}, ${jsStr(g.group_name||'')})">
+              <div style="display:flex; justify-content:space-between; align-items:center; gap:0.5rem;">
+                <span style="font-weight:600; color:var(--accent); overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${esc(g.group_name || 'Group #'+g.group_id)}</span>
+                <span style="font-size:0.65rem; color:${statusColor}; font-weight:bold; flex-shrink:0;">${statusText}</span>
+              </div>
+              <div style="color:var(--text-muted); font-size:0.65rem; margin-top:0.15rem; display:flex; justify-content:space-between; flex-wrap:wrap; gap:0.2rem;">
+                ${g.profileLabel ? `<span style="color:var(--primary); font-style:italic;">${esc(g.profileLabel)}</span>` : ''}
+                <span>Last seen: ${lastDate}</span>
+              </div>
+            </div>
+          `;
+        }).join('')}
+      </div>
+    `;
+  } catch(e) {
+    container.innerHTML = '<div style="color:var(--danger); font-size:0.75rem;">Error loading OSINT data</div>';
+  }
+}
+
+// Shows/hides the contact info pane, renders contact metadata/actions and
+// triggers the async OSINT group-presence lookup. Uses renderRichText for the
+// description; buttons call ignore/rate-limit/hide endpoints.
+function toggleContactInfoPane(show) {
+  const pane = document.getElementById('contactInfoPane');
+  const visible = show !== undefined ? show : (pane.style.display !== 'flex');
+  pane.style.display = visible ? 'flex' : 'none';
+  if (visible && activeContact) {
+    if (activeContactData) {
+      const ct = activeContactData;
+      const osintContainerId = `ct-osint-${ct.contact_id}`;
+      const ignoredStatus = ct.ignored || 0;
+      const closedAt = ct.closed_at || '';
+      const ignoreBtnLabel = ignoredStatus ? '🗣️ Unignore Contact' : '🔇 Ignore Contact';
+      const ignoreBtnClass = ignoredStatus ? 'ok' : 'danger';
+      document.getElementById('contactInfoContent').innerHTML = `
+        <div><b>Contact ID:</b> ${ct.contact_id}</div>
+        ${ct.full_name ? `<div><b>Full Name:</b> ${esc(ct.full_name)}</div>` : ''}
+        ${ct.description ? `<div><b>Description:</b><div style="white-space:pre-wrap; color:var(--text-muted); margin-top:0.25rem;">${renderRichText(ct.description)}</div></div>` : ''}
+        <div><b>Links contributed:</b> ${ct.links_count || 0}</div>
+        <div><b>Ranked:</b> ${ct.accept_rank ? '✅ Yes' : '❌ No'}</div>
+        <div><b>Status:</b> ${closedAt ? '<span style="color:var(--error); font-weight:600;">🔴 CONNECTION CLOSED</span>' : (ignoredStatus ? '<span style="color:var(--error); font-weight:600;">🔇 IGNORED</span>' : '<span style="color:var(--success); font-weight:600;">🟢 ACTIVE</span>')}</div>${closedAt ? '<div><b>Closed at:</b> ' + new Date(closedAt + 'Z').toLocaleString() + '</div>' : ''}
+        <hr style="border:none; border-top:1px solid var(--border); margin:0.75rem 0;">
+        <div style="font-weight:600; margin-bottom:0.4rem; color:var(--accent);">🔍 OSINT Group Presences:</div>
+        <div id="${osintContainerId}"></div>
+        <div style="display:flex; flex-direction:column; gap:0.5rem; margin-top:0.75rem; border-top:1px solid var(--border); padding-top:0.75rem;">
+          <button class="btn ${ignoreBtnClass} sm" onclick="toggleContactIgnore(${ct.contact_id})">${ignoreBtnLabel}</button>
+          <button class="btn secondary sm" onclick="toggleRateLimitExempt(${ct.contact_id})">${ct.rate_limit_exempt ? '🚦 Remove Rate-Limit Exemption' : '🚦 Exempt from Rate Limit'}</button>
+          <button class="btn danger sm" onclick="hideContact()">🚫 Hide Contact</button>
+        </div>
+      `;
+      loadContactOSINT(ct.display_name, osintContainerId);
+    } else {
+      document.getElementById('contactInfoContent').innerHTML = `
+        <div style="display:flex; justify-content:center; align-items:center; height:120px; color:var(--text-muted);">
+          <span>⏳ Loading contact details...</span>
+        </div>
+      `;
+    }
+  }
+}
+
+
+async function toggleContactIgnore(contactId) {
+  try {
+    const r = await fetch(`/api/contact/${contactId}/ignore`, { method: 'POST' });
+    const d = await r.json();
+    if (d.status === 'ok') {
+      if (typeof loadContacts === 'function') loadContacts();
+      if (typeof showContactInfo === 'function') showContactInfo(contactId);
+      if (typeof toast === 'function') toast(d.ignored ? 'Contact ignored' : 'Contact un-ignored');
+    }
+  } catch(e) { console.error('toggleContactIgnore error:', e); }
+}
+
+
+
+async function toggleRateLimitExempt(contactId) {
+  try {
+    const r = await fetch(`/api/contact/${contactId}/rate-limit-exempt`, { method: 'POST' });
+    const d = await r.json();
+    if (d.status === 'ok') {
+      if (activeContactData && activeContactData.contact_id === contactId) {
+        activeContactData.rate_limit_exempt = d.rate_limit_exempt;
+        toggleContactInfoPane(true);
+      }
+      if (typeof loadContacts === 'function') loadContacts();
+      if (typeof toast === 'function') toast(d.rate_limit_exempt ? '⚡ Rate limit REMOVED — user can send unlimited messages' : '🚫 Rate limit ON — user limited to 200 msg / 3 min');
+    }
+  } catch(e) { console.error('toggleRateLimitExempt error:', e); }
+}
+
+async function refreshContactChat() {
+  if (!activeContact) return;
+  // Snapshot the contact we're fetching for BEFORE the async call.
+  // If the user switches to another DM while the fetch is in flight the
+  // response must be discarded — otherwise messages from contact A overwrite
+  // the chat area that is now showing contact B (race condition).
+  const fetchedFor = activeContact;
+  try {
+    const r = await fetch(`/api/contact/${fetchedFor}/messages?limit=3000`); const msgs = await r.json();
+    if (fetchedFor !== activeContact) return; // user switched chat mid-flight
+    const c = document.getElementById('contactChatMessages');
+    if (!msgs.length) { c.innerHTML = '<div class="empty">No messages in this DM</div>'; return; }
+    const lastId = msgs[0].id;
+    const isFirstOpen = !c.dataset.msgCount;
+    if (c.dataset.msgCount == msgs.length && c.dataset.lastId == lastId) return;
+    c.dataset.msgCount = msgs.length; c.dataset.lastId = lastId;
+    // NOTE: save scrollTop BEFORE the render because c.innerHTML resets it to 0.
+    const wasAtBottom = c.scrollTop + c.clientHeight >= c.scrollHeight - 30;
+    const savedScrollTop = c.scrollTop;
+    const savedScrollHeight = c.scrollHeight;
+    
+    let maxId = 0;
+    msgs.forEach(m => { if (m.id > maxId) maxId = m.id; });
+    currentChatMaxMsgId = maxId;
+
+    msgs.reverse();
+    c.innerHTML = renderMessages(msgs, 'contact', fetchedFor);
+    // NOTE: restore scroll position.
+    if (isFirstOpen) {
+      const thr = computeUnreadThreshold(msgs, activeChatLastSeen);
+      scrollToFirstUnread(c, msgs, thr);
+    } else if (wasAtBottom) {
+      c.scrollTop = c.scrollHeight;
+    } else {
+      // Restore proportional position
+      const scrollRatio = savedScrollHeight > 0 ? savedScrollTop / savedScrollHeight : 0;
+      c.scrollTop = scrollRatio * c.scrollHeight;
+    }
+  } catch(e) { console.error("Error in JS UI loop:", e); }
+}
+
+// Queue a DM reply via /api/reply and burst-poll refreshContactChat so the
+// pending outbox row resolves to confirmed/failed once the client sends it.
+async function sendContactChat() {
+  if (!activeContact) return;
+  const inp = document.getElementById('contactChatText'), text = inp.value.trim();
+  if (!text) return;
+  try {
+    await fetch('/api/reply', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({contact_id: activeContact, text}) });
+    inp.value = '';
+    toast('Queued — shown as sent only after the client confirms');
+    for (let i = 0; i < 8; i++) setTimeout(refreshContactChat, 1200 + i * 2000);
+  } catch(e) { console.error("Error in JS UI loop:", e); }
+}
+
+async function clearContactChat() {
+  if (!activeContact) return;
+  if (!confirm('Clear all stored messages for this contact?')) return;
+  try {
+    await fetch(`/api/contact/${activeContact}/messages`, { method: 'DELETE' });
+    toast('Chat cleared'); refreshContactChat();
+  } catch(e) { console.error("Error in JS UI loop:", e); }
+}
+
+async function hideContact() {
+  if (!activeContact) return;
+  if (!confirm('Hide this contact?')) return;
+  try {
+    await fetch(`/api/contact/${activeContact}`, { method: 'DELETE' });
+    toast('Contact hidden');
+    activeContact = null; activeContactData = null;
+    document.getElementById('contactChatHeader').textContent = 'Select a contact';
+    document.getElementById('contactChatAvatar').style.display = 'none';
+    document.getElementById('contactChatInput').style.display = 'none';
+    document.getElementById('clearContactBtn').style.display = 'none';
+    document.getElementById('contactInfoBtn').style.display = 'none';
+    document.getElementById('contactChatMessages').innerHTML = '<div class="empty">Loading recent activity…</div>'; startRecentCommandsPolling();
+    toggleContactInfoPane(false);
+    loadContacts();
+  } catch(e) { console.error("Error in JS UI loop:", e); }
+}
+
+/* --- FEED --- */
+// Live Feed tab: newest 50 incoming group messages, skipping re-render when
+// count and last id are unchanged; restores scroll position after innerHTML.
+async function loadFeed() {
+  try {
+    const r = await fetch('/api/messages?limit=50'); const msgs = await r.json();
+    const c = document.getElementById('feedList');
+    if (!msgs.length) { c.innerHTML = '<div class="empty">No recent messages</div>'; return; }
+    const lastId = msgs[0].id;
+    if (c.dataset.msgCount == msgs.length && c.dataset.lastId == lastId) return;
+    const oldScrollTop = c.scrollTop;
+    c.dataset.msgCount = msgs.length; c.dataset.lastId = lastId;
+    c.innerHTML = msgs.map(m => `
+      <div class="msg">
+        <div class="hdr"><span class="src">${esc(m.group_name || (m.group_id ? 'Group #' + m.group_id : (m.contact_name || 'DM')))}</span><span class="ts">${formatLocalTime(m.timestamp)}</span></div>
+        <div style="font-size:0.8rem; font-weight:600; color:var(--text-muted); margin-bottom:4px;">${esc(m.sender || '?')}</div>
+        <div class="body">${renderRichText(m.text || '')}</div>
+      </div>
+    `).join('');
+    c.scrollTop = oldScrollTop;
+  } catch(e) { console.error("Error in JS UI loop:", e); }
+}
+
+
+function isMobileLayout() { return false; } /* desktop-only: mobile layout disabled */
+function setMobileChatOpen(open) {
+  const tg = document.getElementById('tab-groups');
+  const tc = document.getElementById('tab-contacts');
+  if (!open || !isMobileLayout()) {
+    if (tg) tg.classList.remove('m-chat-open');
+    if (tc) tc.classList.remove('m-chat-open');
+    return;
+  }
+  if (tg && tg.classList.contains('active')) tg.classList.add('m-chat-open');
+  else if (tg) tg.classList.remove('m-chat-open');
+  if (tc && tc.classList.contains('active')) tc.classList.add('m-chat-open');
+  else if (tc) tc.classList.remove('m-chat-open');
+}
+function mobileBackToList() {
+  try { markCurrentChatAsRead(); } catch(e) {}
+  activeContact = null; activeGroup = null;
+  try { activeUnreadHint = 0; } catch(e) {}
+  setMobileChatOpen(false);
+  const ch = document.getElementById('contactChatHeader');
+  if (ch) ch.textContent = 'Select a contact';
+  const gh = document.getElementById('groupChatHeader');
+  if (gh) gh.textContent = 'Select a group';
+  const cm = document.getElementById('contactChatMessages');
+  if (cm) cm.innerHTML = '<div class="empty">Select a contact</div>';
+  const gm = document.getElementById('groupChatMessages');
+  if (gm) gm.innerHTML = '<div class="empty">Select a group</div>';
+  const ci = document.getElementById('contactChatInput');
+  if (ci) ci.style.display = 'none';
+  const gi = document.getElementById('groupChatInput');
+  if (gi) gi.style.display = 'none';
+  const cib = document.getElementById('contactInfoBtn');
+  if (cib) cib.style.display = 'none';
+  const gib = document.getElementById('groupInfoBtn');
+  if (gib) gib.style.display = 'none';
+  const ccb = document.getElementById('clearContactBtn');
+  if (ccb) ccb.style.display = 'none';
+  try { toggleContactInfoPane(false); } catch(e) {}
+  try { toggleGroupInfoPane(false); } catch(e) {}
+  try { loadContacts(); } catch(e) {}
+  try { loadGroups(); } catch(e) {}
+}
+
+
+// Initialization and Polling
+// All periodic loaders are client-driven setIntervals; the server has no
+// push channel. Heavy/visibility-sensitive work checks document.hidden or the
+// active tab before fetching. Intervals:
+//   15s stats + dashboard analytics; 10s contact badge, feed (when active),
+//   read-state sync + active tab refresh; 6s Group Info signature; 15s recent
+//   commands; 10s default Live link feed pane.
+fetchStats(); loadGroups(); loadAnalytics(); if (!activeGroup) loadLinkFeed();
+setInterval(fetchStats, 15000);
+setInterval(refreshBadge, 10000);
+setInterval(() => { if(document.getElementById('tab-feed').classList.contains('active')) loadFeed(); }, 10000);
+setInterval(() => { 
+  syncReadStateFromServer(); if(document.getElementById("tab-groups").classList.contains("active")) { loadGroups(); if(activeGroup) refreshGroupChat(); }
+  if(document.getElementById('tab-contacts').classList.contains('active')) { loadContacts(); if(activeContact) refreshContactChat(); }
+}, 10000);
+setInterval(() => {
+  if (document.getElementById('tab-dashboard').classList.contains('active') && document.visibilityState === 'visible') loadAnalytics();
+}, 15000);
+
+// NOTE: live Group Info panel. Light signature polling of
+// /api/group/{id}/v every 6s ONLY with the panel open and the page visible;
+// re-fetch + re-render ONLY when the signature changes (really different data:
+// status/profiles/messages/links). Zero refresh buttons, zero useless re-renders.
+setInterval(async () => {
+  if (!activeGroup || document.visibilityState !== 'visible') return;
+  const pane = document.getElementById('groupInfoPane');
+  if (!pane || pane.style.display !== 'flex') return;
+  try {
+    const r = await fetch(`/api/group/${activeGroup}/v?t=${Date.now()}`);
+    if (!r.ok) return;
+    const d = await r.json();
+    if (!d || !d.v) return;
+    if (_gInfoVer === null) { _gInfoVer = d.v; return; } // baseline: the panel was just rendered
+    if (d.v === _gInfoVer) return; // no real change
+    _gInfoVer = d.v;
+    const gr = await fetch(`/api/group/${activeGroup}?t=${Date.now()}`);
+    if (gr.ok) {
+      activeGroupData = await gr.json();
+      await loadGroupProfiles(activeGroup);
+      toggleGroupInfoPane(true); // re-render the panel with fresh data
+      refreshGroupChat();        // and the chat (pending -> confirmed)
+    }
+  } catch(e) {}
+}, 6000);
+
+// Auto-refresh the recent-commands pane every 15s when no contact chat is
+// open and the page is visible (force=true bypasses the loaded-once guard).
+setInterval(() => {
+  if (!activeContact && !_recentCmdsLoading && document.visibilityState === 'visible') {
+    loadRecentCommandsPane(true);
+  }
+}, 15000);
+
+// On tab return, re-sync read state and stats and refresh dashboard charts;
+// other tab loaders catch up on their next polling interval.
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') {
+    syncReadStateFromServer(); fetchStats();
+    if (document.getElementById('tab-dashboard').classList.contains('active')) loadAnalytics();
+  }
+});
+
+// Escape key to deselect active chat/close info panes
+document.addEventListener('keydown', e => {
+  if (e.key !== 'Escape') return;
+  const avatarModal = document.getElementById('avatarModal');
+  if (avatarModal && avatarModal.style.display === 'flex') { closeAvatarModal(); return; }
+  const groupPane = document.getElementById('groupInfoPane');
+  const contactPane = document.getElementById('contactInfoPane');
+  if (groupPane && groupPane.style.display === 'flex') { toggleGroupInfoPane(false); return; }
+  if (contactPane && contactPane.style.display === 'flex') { toggleContactInfoPane(false); return; }
+  if (activeGroup) {
+    activeGroup = null; activeGroupData = null;
+    restoreLinkFeedPane();
+    document.getElementById('groupChatHeader').textContent = 'Select a group';
+    document.getElementById('groupChatInput').style.display = 'none';
+    document.getElementById('groupInfoBtn').style.display = 'none';
+    document.getElementById('clearGroupChatBtn').style.display = 'none';
+    loadGroups();
+  } else if (activeContact) {
+    activeContact = null; activeContactData = null;
+    document.getElementById('contactChatHeader').textContent = 'Select a contact';
+    document.getElementById('contactChatAvatar').style.display = 'none';
+    document.getElementById('contactChatInput').style.display = 'none';
+    document.getElementById('clearContactBtn').style.display = 'none';
+    document.getElementById('contactInfoBtn').style.display = 'none';
+    document.getElementById('contactChatMessages').innerHTML = '<div class="empty">Loading recent activity…</div>'; startRecentCommandsPolling();
+    loadContacts();
+  }
+});
+
+// Enter keys
+document.getElementById('linkInput').addEventListener('keydown', e => { if(e.key==='Enter') submitLink(); });
+document.getElementById('groupChatText').addEventListener('keydown', e => { if(e.key==='Enter') sendGroupChat(); });
+document.getElementById('contactChatText').addEventListener('keydown', e => { if(e.key==='Enter') sendContactChat(); });
+document.getElementById('osintSearchInput').addEventListener('keydown', e => { if(e.key==='Enter') searchMembers(); });
+
+// OSINT member search (server-side opt-in; 403 when OSINT_ENABLED=0). Renders
+// profile cards grouped by fingerprint, dedupes group presences by normalized
+// name keeping the most active status, and schedules name-history loads.
+async function searchMembers() {
+  const inp = document.getElementById('osintSearchInput');
+  const q = inp.value.trim();
+  if (!q) return;
+  const resDiv = document.getElementById('osintResults');
+  resDiv.innerHTML = '<div style="text-align:center; padding:2rem; color:var(--text-muted);">🔍 Searching members...</div>';
+  try {
+    const r = await fetch(`/api/members?q=${encodeURIComponent(q)}`);
+    const data = await r.json();
+    if (!data || data.length === 0) {
+      resDiv.innerHTML = '<div class="empty">No members found matching that display name</div>';
+      return;
+    }
+    resDiv.innerHTML = data.map(p => {
+      const name = esc(p.name || '?');
+      const bio = p.bio ? `<div style="font-size:0.82rem; color:var(--text); padding:0.5rem; background:var(--surface2); border-radius:6px; border:1px solid var(--border); margin:0.4rem 0;">${renderRichText(p.bio)}</div>` : `<div style="font-size:0.78rem; color:var(--text-muted); font-style:italic; margin:0.3rem 0;">(no bio)</div>`;
+      const pfp = p.image_file ? `<img src="/api/avatar/member-file/${encodeURIComponent(p.image_file)}" style="width:48px; height:48px; border-radius:50%; object-fit:cover; border:2px solid var(--border); flex-shrink:0; cursor:pointer;" onclick="openAvatarModal('/api/avatar/member-file/${encodeURIComponent(p.image_file)}')" onerror="this.style.display='none'"/>` : `<div style="width:48px; height:48px; border-radius:50%; background:linear-gradient(135deg,var(--primary),var(--accent)); display:flex; align-items:center; justify-content:center; font-weight:700; font-size:1.2rem; color:var(--bg); flex-shrink:0;">${name[0].toUpperCase()}</div>`;
+      const pfpBadge = p.has_image ? `<span style="font-size:0.65rem; color:var(--success);">📷 PFP captured</span>` : `<span style="font-size:0.65rem; color:var(--text-muted);">📷 No PFP</span>`;
+      const bioBadge = p.has_bio ? `<span style="font-size:0.65rem; color:var(--success);">📝 Has bio</span>` : `<span style="font-size:0.65rem; color:var(--text-muted);">📝 No bio</span>`;
+      // Dedupe groups by normalized name: avoids "The Commons (intro-inv)" + "The Commons (connected)"
+      // showing the same logical group twice. Keep the one with the most "active" status.
+      const allGroups = p.groups || [];
+      const _statusRank = (s) => {
+        const a = (s || '').toLowerCase();
+        if (a === 'connected' || a === 'accepted' || a === 'announced') return 0;
+        if (a === 'intro-inv' || a === 'introduced' || a === 'pending_approval' || a === 'pending_review') return 1;
+        return 2; // left/removed/deleted/unknown
+      };
+      const _gmap = new Map();
+      for (const g of allGroups) {
+        const k = (g.group_name || '').trim().toLowerCase() || `gid:${g.group_id}`;
+        const prev = _gmap.get(k);
+        if (!prev || _statusRank(g.last_status) < _statusRank(prev.last_status)) {
+          _gmap.set(k, g);
+        }
+      }
+      const groups = Array.from(_gmap.values());
+      const groupLinks = groups.map(g => `<a href="#" onclick="event.preventDefault(); switchTab('groups'); openGroupChat(${g.group_id}, ${jsStr(g.group_name||'')})" style="color:var(--accent); text-decoration:none; font-size:0.82rem; display:block; margin:0.4rem 0; padding:0.55rem 0.7rem; background:rgba(255,255,255,0.035); border:1px solid var(--border); border-radius:8px; line-height:1.35; overflow-wrap:anywhere;">${esc(g.group_name || 'Group #'+g.group_id)}</a>`).join('');
+      return `
+        <div class="card" style="padding:1.1rem; margin-bottom:0.75rem;">
+          <div style="display:flex; gap:0.75rem; align-items:flex-start;">
+            ${pfp}
+            <div style="flex:1; min-width:0;">
+              <div style="font-size:1.1rem; font-weight:700; color:var(--primary);">${name}</div>
+              <div style="display:flex; gap:0.75rem; margin-top:0.3rem;">${bioBadge} ${pfpBadge}</div>
+              ${bio}
+              <div style="font-size:0.82rem; color:var(--text-muted); margin-top:0.4rem;">
+                📍 Seen in <b>${groups.length}</b> group${groups.length===1?'':'s'}: ${groupLinks || '<i>none</i>'}
+              </div>
+            </div>
+          </div>
+        </div>
+      `;
+    }).join('');
+    setTimeout(_scanLoadMemberHistories, 30);
+  } catch(e) {
+    resDiv.innerHTML = '<div style="text-align:center; padding:2rem; color:var(--danger);">Error performing search</div>';
+  }
+}
+
+// ── Live link feed (right pane default view) ─────────────────────
+function restoreLinkFeedPane() {
+  const c = document.getElementById('groupChatMessages');
+  if (!c) return;
+  c.innerHTML = '<div id="linkFeedContainer" style="padding:0.75rem; overflow-y:auto; height:100%;"><div style="font-size:0.85rem; color:var(--text-muted); margin-bottom:0.5rem;">📡 Live link feed — incoming group links and their join status</div><div id="linkFeedList" style="display:flex; flex-direction:column; gap:0.4rem;"><div style="color:var(--text-muted); font-size:0.8rem;">Loading…</div></div></div>';
+  loadLinkFeed();
+}
+
+function outcomeColor(o) {
+  if (o === 'joined_new') return { bg:'rgba(16,185,129,.12)', border:'var(--success)', icon:'✅' };
+  if (o === 'joined' || o === 'joined_duplicate_left') return { bg:'rgba(16,185,129,.06)', border:'rgba(16,185,129,.4)', icon:'🔁' };
+  if (o === 'connecting') return { bg:'rgba(14,165,233,.10)', border:'var(--accent)', icon:'⏳' };
+  if (o === 'queued') return { bg:'rgba(245,158,11,.10)', border:'var(--warning)', icon:'📥' };
+  if (o === 'failed_invalid') return { bg:'rgba(239,68,68,.10)', border:'var(--danger)', icon:'❌' };
+  if (o === 'failed_blocked') return { bg:'rgba(239,68,68,.10)', border:'var(--danger)', icon:'🚫' };
+  if (o === 'failed' || o === 'error') return { bg:'rgba(239,68,68,.10)', border:'var(--danger)', icon:'⚠️' };
+  return { bg:'rgba(127,127,127,.08)', border:'rgba(127,127,127,.3)', icon:'•' };
+}
+
+
+async function loadMemberHistory(memberId, containerId) {
+  const el = document.getElementById(containerId);
+  if (!el || el.dataset.loaded) return;
+  el.dataset.loaded = 'pending';
+  try {
+    const r = await fetch('/api/member_history/' + encodeURIComponent(memberId) + '?limit=20');
+    if (!r.ok) throw new Error('http ' + r.status);
+    const items = await r.json();
+    if (!items.length) {
+      el.dataset.loaded = 'empty';
+      el.innerHTML = '<div style="font-size:0.72rem; color:var(--text-muted);">No recorded name/bio changes yet.</div>';
+      return;
+    }
+    el.dataset.loaded = 'ok';
+    el.innerHTML = '<details><summary style="cursor:pointer; font-size:0.78rem; color:var(--accent);">📜 Name history (' + items.length + ')</summary>' +
+      '<div style="margin-top:0.4rem; display:flex; flex-direction:column; gap:0.3rem;">' +
+      items.map(function(h){
+        const dn = (h.old_display_name || '?') + ' → ' + (h.new_display_name || '?');
+        const fnChanged = h.old_full_name !== h.new_full_name;
+        const bioChanged = (h.old_bio || '') !== (h.new_bio || '');
+        return '<div style="background:var(--surface2); border:1px solid var(--border); border-radius:6px; padding:0.4rem 0.5rem; font-size:0.78rem;">' +
+          '<div style="display:flex; justify-content:space-between; gap:0.5rem;">' +
+            '<span>' + esc(dn) + '</span>' +
+            '<span style="color:var(--text-muted); font-size:0.7rem;">' + esc(h.changed_at || '') + '</span>' +
+          '</div>' +
+          (fnChanged ? '<div style="font-size:0.7rem; color:var(--text-muted); margin-top:2px;">full_name: ' + esc(h.old_full_name || '(none)') + ' → ' + esc(h.new_full_name || '(none)') + '</div>' : '') +
+          (bioChanged ? '<div style="font-size:0.7rem; color:var(--text-muted); margin-top:2px;">bio changed</div>' : '') +
+        '</div>';
+      }).join('') +
+      '</div></details>';
+  } catch (e) {
+    el.dataset.loaded = 'error';
+    el.innerHTML = '<div style="font-size:0.72rem; color:var(--danger);">history error</div>';
+  }
+}
+
+// Auto-load name history for visible OSINT cards
+function _scanLoadMemberHistories() {
+  document.querySelectorAll('.mh-container').forEach(el => {
+    const id = el.id.replace(/^mh-/, '');
+    if (id && id !== 'anon' && !el.dataset.loaded) {
+      loadMemberHistory(id, el.id);
+    }
+  });
+}
+
+// Default right-pane Live link feed when no group is selected: renders recent
+// submitted link outcomes/origins; link text is escaped/truncated and copied
+// via data-link on click.
+async function loadLinkFeed() {
+  const list = document.getElementById('linkFeedList');
+  if (!list) return;
+  try {
+    const r = await fetch('/api/link_feed?limit=80');
+    const items = await r.json();
+    if (!items.length) {
+      list.innerHTML = '<div style="color:var(--text-muted); font-size:0.8rem;">No links received yet.</div>';
+      return;
+    }
+    list.innerHTML = items.map(it => {
+      const c = outcomeColor(it.outcome);
+      const when = it.submitted_at ? formatLocalTime(it.submitted_at) : '';
+      const errLine = (it.last_error && (it.outcome === 'failed' || it.outcome === 'failed_invalid' || it.outcome === 'failed_blocked' || it.outcome === 'error'))
+        ? '<div style="color:var(--danger); font-size:0.7rem; margin-top:2px;">Reason: ' + esc(it.last_error.slice(0, 200)) + '</div>'
+        : '';
+      return '<div style="background:' + c.bg + '; border:1px solid ' + c.border + '; border-radius:6px; padding:0.45rem 0.55rem;">'
+        + '<div style="display:flex; justify-content:space-between; gap:0.5rem; align-items:flex-start;">'
+        +   '<div style="font-size:0.78rem; font-weight:600;">' + c.icon + ' ' + esc(it.outcome_label) + '</div>'
+        +   '<div style="font-size:0.65rem; color:var(--text-muted); white-space:nowrap;">' + esc(when) + '</div>'
+        + '</div>'
+        + '<div style="font-size:0.7rem; color:var(--text-muted); margin-top:2px;">' + esc(it.origin_label) + '</div>'
+        + '<div style="font-size:0.7rem; color:var(--primary); font-family:monospace; word-break:break-all; margin-top:3px; cursor:pointer;" onclick="copyFeedLink(this)" title="Click to copy link" data-link="' + esc(it.link) + '">' + esc(it.link.slice(0, 240)) + (it.link.length > 240 ? '…' : '') + '</div>'
+        + errLine
+        + '</div>';
+    }).join('');
+  } catch(e) {
+    list.innerHTML = '<div style="color:var(--danger); font-size:0.75rem;">Feed error: ' + esc(String(e)) + '</div>';
+  }
+}
+setInterval(() => {
+  if (!activeGroup && document.getElementById('linkFeedList')) loadLinkFeed();
+}, 10000);
+
+// ── Relative time helper ("3d 4h 6m") ──────────────────────────────
+function relativeTime(isoString) {
+  if (!isoString) return '';
+  const s = isoString.includes('T') ? isoString : isoString.replace(' ', 'T');
+  const utc = s.endsWith('Z') ? s : s + 'Z';
+  const then = new Date(utc).getTime();
+  if (isNaN(then)) return '';
+  const diffSec = Math.max(0, Math.floor((Date.now() - then) / 1000));
+  if (diffSec < 60) return diffSec + 's';
+  const days = Math.floor(diffSec / 86400);
+  const hours = Math.floor((diffSec % 86400) / 3600);
+  const mins = Math.floor((diffSec % 3600) / 60);
+  const parts = [];
+  if (days) parts.push(days + 'd');
+  if (hours) parts.push(hours + 'h');
+  if (mins || (!days && !hours)) parts.push(mins + 'm');
+  return parts.slice(0, 2).join(' ');
+}
+
+// ── Reset notification state for everything ───────────────────────
+// Calls /api/notifications/reset for per-group/contact max message ids and
+// seeds localStorage last_seen keys so existing history counts as read.
+async function resetAllNotifications() {
+  try {
+    const r = await fetch('/api/notifications/reset', { method:'POST' });
+    const data = await r.json();
+    (data.groups || []).forEach(g => {
+      if (g.max_id > 0) localStorage.setItem('last_seen_msg_id_group_' + g.group_id, g.max_id);
+    });
+    (data.contacts || []).forEach(c => {
+      if (c.max_id > 0) localStorage.setItem('last_seen_msg_id_contact_' + c.contact_id, c.max_id);
+    });
+    if (typeof loadGroups === 'function') loadGroups();
+    syncReadStateFromServer(); syncReadStateFromServer(); if (typeof loadContacts === 'function') loadContacts();
+    if (typeof toast === 'function') toast('Notifications reset');
+  } catch(e) {
+    if (typeof toast === 'function') toast('Reset failed');
+  }
+}
+window.resetAllNotifications = resetAllNotifications;
+// Seed the all-read baseline ONCE in the lifetime of this browser profile,
+// not on every page reload. Without this guard the page silently marked
+// every contact and group as read on each refresh.
+if (!localStorage.getItem('notif_seed_done_v1')) {
+  setTimeout(() => {
+    resetAllNotifications();
+    localStorage.setItem('notif_seed_done_v1', String(Date.now()));
+  }, 1500);
+}
+
+</script>
+
+<script>
+function copyFeedLink(el) {
+  var link = el.dataset.link;
+  if (!link) return;
+  copyToClipboard(link, 'Copied!');
+}
+</script>
+<div id="copyToast" style="position:fixed;bottom:24px;right:24px;background:var(--success);color:#fff;padding:8px 16px;border-radius:8px;font-size:0.8rem;font-weight:600;transform:translateY(60px);opacity:0;transition:all 0.3s;z-index:9999;pointer-events:none;">Copied!</div>
+<style>#copyToast.show{transform:translateY(0);opacity:1;}</style>
+
+<!-- Broadcast DM Modal -->
+<div id="broadcastModal" style="display:none; position:fixed; inset:0; background:rgba(0,0,0,0.8); z-index:1000; align-items:center; justify-content:center;" onclick="if(event.target===this) closeBroadcastDM()">
+  <div style="background:var(--surface-solid); border:1px solid var(--border-bright); border-radius:16px; padding:2rem; max-width:500px; width:90%;">
+    <h3 style="margin-bottom:1rem; color:var(--text);">📣 Broadcast DM to all contacts</h3>
+    <p style="color:var(--text-muted); font-size:0.8rem; margin-bottom:1rem;">Send a direct message to all active contacts. Closed/dead contacts are automatically skipped.</p>
+    <textarea id="broadcastText" placeholder="Type your message..." style="width:100%; min-height:120px; background:var(--bg); color:var(--text); border:1px solid var(--border); border-radius:8px; padding:0.75rem; font-family:inherit; font-size:0.85rem; resize:vertical;"></textarea>
+    <div style="display:flex; gap:0.5rem; justify-content:flex-end; margin-top:1rem;">
+      <button class="btn sm" onclick="closeBroadcastDM()">Cancel</button>
+      <button class="btn sm primary" onclick="sendBroadcastDM()" id="broadcastSendBtn">Send to all</button>
+    </div>
+    <div id="broadcastResult" style="margin-top:1rem; font-size:0.8rem; color:var(--text-muted);"></div>
+    <div id="broadcastProgress" style="margin-top:1rem; display:none;">
+      <div style="display:flex; justify-content:space-between; font-size:0.75rem; color:var(--text-muted); margin-bottom:4px;">
+        <span id="broadcastProgressText">Broadcast in progress...</span>
+        <span id="broadcastProgressPct" style="color:var(--primary); font-weight:600;">0%</span>
+      </div>
+      <div style="width:100%; height:8px; background:var(--bg); border-radius:4px; overflow:hidden; border:1px solid var(--border);">
+        <div id="broadcastProgressBar" style="width:0%; height:100%; background:linear-gradient(90deg, var(--primary), var(--success)); transition:width 0.3s; border-radius:4px;"></div>
+      </div>
+      <div style="font-size:0.7rem; color:var(--text-muted); margin-top:4px;" id="broadcastProgressDetail"></div>
+    </div>
+  </div>
+</div>
+
+<!-- DM Maintenance Mode Modal -->
+<div id="dmMaintenanceModal" style="display:none; position:fixed; inset:0; background:rgba(0,0,0,0.8); z-index:1000; align-items:center; justify-content:center;" onclick="if(event.target===this) closeDmMaintenanceModal()">
+  <div style="background:var(--surface-solid); border:1px solid var(--border-bright); border-radius:16px; padding:2rem; max-width:560px; width:90%;">
+    <h3 style="margin-bottom:0.5rem; color:var(--text);">🔧 DM Maintenance Mode</h3>
+    <p style="color:var(--text-muted); font-size:0.8rem; margin-bottom:1rem;">
+      When <b>ON</b>, every user that DMs the bot will receive the message below <b>instead of</b> the normal bot response. Useful when the bot is broken / under repair but you want to keep it online so users know it's not gone. Scrape-only contacts and other bots are NOT affected.
+    </p>
+    <div style="display:flex; gap:0.6rem; align-items:center; margin-bottom:1rem; padding:0.6rem 0.8rem; background:var(--bg); border:1px solid var(--border); border-radius:8px;">
+      <label style="font-size:0.85rem; color:var(--text); font-weight:600; cursor:pointer;" for="dmMaintenanceToggle">Status:</label>
+      <label style="display:inline-flex; align-items:center; cursor:pointer; gap:0.4rem;">
+        <input type="checkbox" id="dmMaintenanceToggle" onchange="onDmMaintenanceToggleChange()" style="width:1.1rem; height:1.1rem; cursor:pointer;">
+        <span id="dmMaintenanceStatusText" style="font-size:0.85rem; color:var(--text-muted);">OFF</span>
+      </label>
+    </div>
+    <label style="font-size:0.8rem; color:var(--text); font-weight:600; display:block; margin-bottom:0.4rem;">Message sent to all DM users:</label>
+    <textarea id="dmMaintenanceMessage" placeholder="Type the maintenance message that will be sent to every user that DMs the bot..." style="width:100%; min-height:140px; background:var(--bg); color:var(--text); border:1px solid var(--border); border-radius:8px; padding:0.75rem; font-family:inherit; font-size:0.85rem; resize:vertical;"></textarea>
+    <div style="display:flex; gap:0.5rem; justify-content:flex-end; margin-top:1rem;">
+      <button class="btn sm" onclick="closeDmMaintenanceModal()">Close</button>
+      <button class="btn sm" onclick="saveDmMaintenanceMessage()" id="dmMaintenanceSaveBtn">💾 Save message</button>
+      <button class="btn sm primary" onclick="saveAndToggleDmMaintenance(true)" id="dmMaintenanceEnableBtn">🔧 Enable &amp; Save</button>
+    </div>
+    <div id="dmMaintenanceResult" style="margin-top:1rem; font-size:0.8rem; color:var(--text-muted);"></div>
+  </div>
+</div>
+
+<script>
+// DM maintenance UI: polls /api/dm-maintenance for the header button state and
+// edits the flag/message files through POST /api/dm-maintenance. The textarea
+// tracks user edits via data-user-edited so periodic refresh never overwrites
+// in-progress typing.
+let _dmMaintenancePollInterval = null;
+let _dmMaintenanceLastKnown = {enabled: false, message: ''};
+
+async function refreshDmMaintenanceBtn() {
+  try {
+    const r = await fetch('/api/dm-maintenance');
+    const d = await r.json();
+    _applyDmMaintenanceBtn(!!d.enabled, d.message || '');
+    _dmMaintenanceLastKnown = {enabled: !!d.enabled, message: d.message || ''};
+  } catch(e) { /* silent — header still shows … */ }
+}
+
+function _applyDmMaintenanceBtn(enabled, message) {
+  const b = document.getElementById('dmMaintenanceBtn');
+  if (!b) return;
+  if (enabled) {
+    b.textContent = '🔧: ON';
+    b.style.background = 'linear-gradient(135deg, #dc2626, #b91c1c)';
+    b.style.color = '#fff';
+    b.title = 'Maintenance mode is ON — all DM users get the fixed maintenance message. Click to edit / disable.';
+  } else {
+    b.textContent = '🔧: …';
+    b.style.background = '#333';
+    b.style.color = '#aaa';
+    b.title = 'DM maintenance mode — reply to all DMs with a fixed message instead of normal responses (useful when the bot is under repair).';
+  }
+}
+
+function openDmMaintenanceModal() {
+  document.getElementById('dmMaintenanceModal').style.display = 'flex';
+  // Load current state
+  refreshDmMaintenanceModalState();
+}
+
+function closeDmMaintenanceModal() {
+  document.getElementById('dmMaintenanceModal').style.display = 'none';
+  document.getElementById('dmMaintenanceResult').textContent = '';
+}
+
+// Refreshes modal fields from the server; the message textarea is only
+// overwritten when it has not been edited by the user (dataset.userEdited).
+async function refreshDmMaintenanceModalState() {
+  try {
+    const r = await fetch('/api/dm-maintenance');
+    const d = await r.json();
+    const t = document.getElementById('dmMaintenanceToggle');
+    const stText = document.getElementById('dmMaintenanceStatusText');
+    const msg = document.getElementById('dmMaintenanceMessage');
+    if (t) t.checked = !!d.enabled;
+    if (stText) {
+      stText.textContent = d.enabled ? 'ON — maintenance mode active' : 'OFF — normal bot responses';
+      stText.style.color = d.enabled ? 'var(--danger)' : 'var(--text-muted)';
+    }
+    if (msg && !msg.dataset.userEdited) {
+      msg.value = d.message || '';
+    }
+    const enableBtn = document.getElementById('dmMaintenanceEnableBtn');
+    if (enableBtn) {
+      enableBtn.textContent = d.enabled ? '🔧 Disable & Save' : '🔧 Enable & Save';
+      enableBtn.onclick = function() { saveAndToggleDmMaintenance(!d.enabled); };
+    }
+  } catch(e) {
+    console.error('refreshDmMaintenanceModalState error:', e);
+  }
+}
+
+function onDmMaintenanceToggleChange() {
+  const t = document.getElementById('dmMaintenanceToggle');
+  const stText = document.getElementById('dmMaintenanceStatusText');
+  if (stText) {
+    stText.textContent = t.checked ? 'ON — will be active after save' : 'OFF — will be inactive after save';
+    stText.style.color = t.checked ? 'var(--danger)' : 'var(--text-muted)';
+  }
+}
+
+async function saveDmMaintenanceMessage() {
+  const msg = document.getElementById('dmMaintenanceMessage').value.trim();
+  if (!msg) {
+    alert('Message cannot be empty. To disable maintenance mode, use the Disable button.');
+    return;
+  }
+  const result = document.getElementById('dmMaintenanceResult');
+  const btn = document.getElementById('dmMaintenanceSaveBtn');
+  btn.disabled = true;
+  btn.textContent = 'Saving...';
+  try {
+    const r = await fetch('/api/dm-maintenance', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({message: msg})
+    });
+    const d = await r.json();
+    if (d.status === 'ok') {
+      result.innerHTML = '<span style="color:var(--success);">✓ Message saved. Maintenance mode state: ' + (d.enabled ? 'ON' : 'OFF') + '</span>';
+      document.getElementById('dmMaintenanceMessage').dataset.userEdited = '';
+      refreshDmMaintenanceBtn();
+    } else {
+      result.innerHTML = '<span style="color:var(--danger);">✗ ' + (d.message || 'Failed') + '</span>';
+    }
+  } catch(e) {
+    result.innerHTML = '<span style="color:var(--danger);">✗ Error: ' + e + '</span>';
+  } finally {
+    btn.disabled = false;
+    btn.textContent = '💾 Save message';
+  }
+}
+
+async function saveAndToggleDmMaintenance(enable) {
+  const msg = document.getElementById('dmMaintenanceMessage').value.trim();
+  if (enable && !msg) {
+    alert('Cannot enable maintenance mode with an empty message.');
+    return;
+  }
+  const result = document.getElementById('dmMaintenanceResult');
+  const btn = document.getElementById('dmMaintenanceEnableBtn');
+  btn.disabled = true;
+  btn.textContent = 'Working...';
+  try {
+    const r = await fetch('/api/dm-maintenance', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({enabled: enable, message: msg})
+    });
+    const d = await r.json();
+    if (d.status === 'ok') {
+      result.innerHTML = '<span style="color:var(--success);">✓ Maintenance mode is now ' + (d.enabled ? 'ON' : 'OFF') + '</span>';
+      document.getElementById('dmMaintenanceMessage').dataset.userEdited = '';
+      refreshDmMaintenanceModalState();
+      refreshDmMaintenanceBtn();
+    } else {
+      result.innerHTML = '<span style="color:var(--danger);">✗ ' + (d.message || 'Failed') + '</span>';
+    }
+  } catch(e) {
+    result.innerHTML = '<span style="color:var(--danger);">✗ Error: ' + e + '</span>';
+  } finally {
+    btn.disabled = false;
+    btn.textContent = enable ? '🔧 Disable & Save' : '🔧 Enable & Save';
+  }
+}
+
+// Listen for edits to the textarea so we don't overwrite user input on refresh
+document.addEventListener('DOMContentLoaded', function() {
+  const msg = document.getElementById('dmMaintenanceMessage');
+  if (msg) {
+    msg.addEventListener('input', function() { msg.dataset.userEdited = '1'; });
+  }
+  refreshDmMaintenanceBtn();
+  setInterval(refreshDmMaintenanceBtn, 15000);
+});
+</script>
+
+<script>
+// Broadcast DM modal and global progress bar. The server only queues outbox
+// rows; the bot's outbox worker sends them. Progress is polled from
+// /api/broadcast_dm/progress while running/starting, with page-load and 30s
+// checks so broadcasts started elsewhere are visible without opening the modal.
+let _broadcastPollInterval = null;
+function openBroadcastDM() {
+  document.getElementById('broadcastModal').style.display = 'flex';
+  document.getElementById('broadcastText').focus();
+  // Check if a broadcast is running and show progress
+  refreshBroadcastProgress();
+}
+function closeBroadcastDM() {
+  document.getElementById('broadcastModal').style.display = 'none';
+  document.getElementById('broadcastResult').textContent = '';
+  // Don't stop polling — keep progress visible if broadcast is running
+}
+async function sendBroadcastDM() {
+  const msg = document.getElementById('broadcastText').value.trim();
+  if (!msg) { alert('Message cannot be empty'); return; }
+  if (!confirm(`Send this message to ALL active contacts?\n\n${msg.substring(0,100)}...`)) return;
+  const result = document.getElementById('broadcastResult');
+  const btn = document.getElementById('broadcastSendBtn');
+  btn.disabled = true;
+  btn.textContent = 'Sending...';
+  result.textContent = 'Queuing...';
+  try {
+    const r = await fetch('/api/broadcast_dm', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({message: msg})
+    });
+    const data = await r.json();
+    if (data.ok) {
+      result.innerHTML = '<span style="color:var(--success);">✓ ' + data.message + '</span>';
+      document.getElementById('broadcastText').value = '';
+      // Start polling progress
+      startBroadcastPolling();
+    } else {
+      result.innerHTML = '<span style="color:var(--danger);">✗ ' + (data.error || 'Failed') + '</span>';
+    }
+  } catch(e) {
+    result.innerHTML = '<span style="color:var(--danger);">✗ Error: ' + e + '</span>';
+  } finally {
+    btn.disabled = false;
+    btn.textContent = 'Send to all';
+  }
+}
+function startBroadcastPolling() {
+  if (_broadcastPollInterval) clearInterval(_broadcastPollInterval);
+  refreshBroadcastProgress();
+  _broadcastPollInterval = setInterval(refreshBroadcastProgress, 2000);
+}
+async function refreshBroadcastProgress() {
+  try {
+    const r = await fetch('/api/broadcast_dm/progress');
+    const p = await r.json();
+    // NOTE: ALSO update the fixed global bar under the header
+    // (always visible, even without opening the modal)
+    const globalContainer = document.getElementById('broadcastGlobalProgress');
+    const globalBar = document.getElementById('broadcastGlobalBar');
+    const globalPct = document.getElementById('broadcastGlobalPct');
+    const globalText = document.getElementById('broadcastGlobalText');
+    const globalDetail = document.getElementById('broadcastGlobalDetail');
+    // Also update the bar inside the modal (if open)
+    const container = document.getElementById('broadcastProgress');
+    const bar = document.getElementById('broadcastProgressBar');
+    const pct = document.getElementById('broadcastProgressPct');
+    const text = document.getElementById('broadcastProgressText');
+    const detail = document.getElementById('broadcastProgressDetail');
+    if (p.running || p.starting) {
+      const percent = p.percent || 0;
+      // Modal bar
+      if (container) {
+        container.style.display = 'block';
+        bar.style.width = percent + '%';
+        pct.textContent = percent + '%';
+        if (p.starting) {
+          text.textContent = 'Starting broadcast...';
+          detail.textContent = `${p.total} contacts queued`;
+        } else {
+          text.textContent = `Broadcast #${p.broadcast_id} in progress${p.queued_count > 0 ? ' + ' + p.queued_count + ' queued' : ''}`;
+          detail.textContent = `${p.sent} / ${p.total} sent${p.failed > 0 ? ' — failed: ' + p.failed : ''}`;
+        }
+      }
+      // Global bar (always visible)
+      if (globalContainer) {
+        globalContainer.style.display = 'block';
+        globalBar.style.width = percent + '%';
+        globalPct.textContent = percent + '%';
+        if (p.starting) {
+          globalText.textContent = 'Starting broadcast...';
+          globalDetail.textContent = `${p.total} contacts queued`;
+        } else {
+          globalText.textContent = `Broadcast #${p.broadcast_id} in progress${p.queued_count > 0 ? ' + ' + p.queued_count + ' queued' : ''}`;
+          globalDetail.textContent = `${p.sent} / ${p.total} sent${p.failed > 0 ? ' — failed: ' + p.failed : ''}`;
+        }
+      }
+    } else {
+      // Hide both bars
+      if (container) container.style.display = 'none';
+      if (globalContainer) globalContainer.style.display = 'none';
+      if (_broadcastPollInterval) {
+        clearInterval(_broadcastPollInterval);
+        _broadcastPollInterval = null;
+      }
+    }
+  } catch(e) { console.error('broadcast progress error:', e); }
+}
+// Check on page load if a broadcast is running
+// NOTE: ALWAYS check on page load whether a broadcast is in progress
+// (not only when the modal is open) — to show the global bar
+setTimeout(() => {
+  refreshBroadcastProgress();
+  // If a broadcast is in progress, start the automatic polling
+  fetch('/api/broadcast_dm/progress').then(r => r.json()).then(p => {
+    if (p.running || p.starting) startBroadcastPolling();
+  }).catch(() => {});
+}, 1500);
+// Lightweight polling every 30s to detect broadcasts started by other sessions
+setInterval(() => {
+  refreshBroadcastProgress();
+}, 30000);
+// Marks all DMs read: server returns contact_id -> last message id, which is
+// written to localStorage and (redundantly) persisted via read_state.
+async function markAllRead() {
+  try {
+    const r = await fetch('/api/mark_all_read', {method: 'POST'});
+    const data = await r.json();
+    if (data.ok && data.last_seen) {
+      for (const [cid, lastId] of Object.entries(data.last_seen)) {
+        localStorage.setItem('last_seen_msg_id_contact_' + cid, lastId);
+        // Also persist to the read_state DB for multi-browser sync
+        try {
+          await fetch(`/api/read_state/contact/${cid}`, {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({last_seen_msg_id: parseInt(lastId) || 0})
+          });
+        } catch(e2) {}
+      }
+      // Reload contacts to update unread counts
+      if (typeof loadContacts === 'function') loadContacts();
+      // Force refresh of the badge
+      if (typeof refreshBadge === 'function') refreshBadge();
+    }
+    // Reset nav badge immediately
+    const badge = document.getElementById('contactsNavBadge');
+    if (badge) badge.style.display = 'none';
+  } catch(e) { console.error('markAllRead error:', e); }
+}
+</script>
+
+
+
+<script>
+// Managed permanent address / reusable group-link administration.
+// UI actions only enqueue asynchronous CLI requests; actual SimpleX operations
+// are performed by the component workers. Publication authorization is an
+// explicit separate toggle; nothing is published implicitly from membership.
+async function loadManagedLinks() {
+  const box = document.getElementById('managedLinksList');
+  const msg = document.getElementById('managedMsg');
+  try {
+    const [addrRes, linksRes] = await Promise.all([fetch('/api/address'), fetch('/api/managed-links?include_revoked=true')]);
+    const addr = await addrRes.json();
+    const data = await linksRes.json();
+    if (addr && addr.available) {
+      const full = addr.full_link || '';
+      const short = addr.short_link || '';
+      if (full) { document.getElementById('botAddr').textContent = full; }
+      if (short) { document.getElementById('botAddrShort').textContent = short; }
+      const qr = document.getElementById('addressQr');
+      if (qr && short) {
+        qr.innerHTML = '<img alt="Address QR code" style="width:180px;height:180px;background:#fff;border-radius:8px;padding:6px;" src="/api/address/qr.svg?short=true&t=' + Date.now() + '">';
+      }
+    }
+    if (box) {
+      const links = (data.links || []).map(function(l) {
+        const link = esc(l.short_link || l.full_link || '');
+        const state = esc(l.state || '');
+        const label = esc((l.link_type || '') + ' / ' + (l.component || '') + ' / #' + (l.group_id || ''));
+        const pub = l.link_type === 'group' ? (' publication=' + (l.publication_authorized ? 'authorized' : 'not authorized')) : '';
+        return '<div style="padding:0.45rem;border:1px solid var(--border);border-radius:6px;margin-bottom:0.4rem;word-break:break-all;">' +
+          '<b>' + label + '</b> [' + state + esc(pub) + '] ' + link +
+          (l.link_type === 'group' ? ' <button class="btn secondary sm" onclick="toggleManagedPublication(' + Number(l.id) + ',' + (l.publication_authorized ? 'false' : 'true') + ')">' + (l.publication_authorized ? 'Unpublish' : 'Authorize publication') + '</button>' : '') +
+          '</div>';
+      }).join('');
+      const actions = (data.actions || []).slice(0, 10).map(function(a) {
+        return '<div>#' + Number(a.id) + ' ' + esc(a.component) + ' ' + esc(a.action) + ' [' + esc(a.status) + '] ' + esc(a.last_error || a.result || '') + '</div>';
+      }).join('');
+      box.innerHTML = (links || '<div>No managed links recorded.</div>') + (actions ? '<hr style="border-color:var(--border);margin:0.5rem 0;">' + actions : '');
+    }
+    if (msg) msg.textContent = 'Updated ' + new Date().toLocaleTimeString();
+  } catch (e) {
+    if (msg) msg.textContent = 'Error: ' + e;
+  }
+}
+async function managedAddressAction(action) {
+  if (action === 'revoke_address' && !confirm('Revoke the permanent bot address? This cannot be undone automatically.')) return;
+  if (action === 'rotate_address' && !confirm('Regenerate the permanent bot address? The old address will be revoked.')) return;
+  const r = await fetch('/api/managed-links/actions', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({component:'frontend', action:action})});
+  const d = await r.json();
+  const msg = document.getElementById('managedMsg');
+  if (msg) msg.textContent = r.ok ? ('Queued action #' + d.action_id) : ('Error: ' + (d.detail || 'request failed'));
+  setTimeout(loadManagedLinks, 3000);
+}
+async function managedGroupAction(action) {
+  const gid = parseInt(document.getElementById('managedGroupId').value || '0', 10);
+  const comp = document.getElementById('managedComponent').value;
+  if (!gid && action !== 'refresh_group_permissions') { alert('Group ID required'); return; }
+  if (action === 'create_group_link' && !confirm('Create a reusable group link? Ensure the group admins authorized publication first.')) return;
+  if (action === 'revoke_group_link' && !confirm('Revoke the reusable group link?')) return;
+  const payload = {component: comp, action: action};
+  if (gid) payload.group_id = gid;
+  const r = await fetch('/api/managed-links/actions', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(payload)});
+  const d = await r.json();
+  const msg = document.getElementById('managedMsg');
+  if (msg) msg.textContent = r.ok ? ('Queued action #' + d.action_id) : ('Error: ' + (d.detail || 'request failed'));
+  setTimeout(loadManagedLinks, 3000);
+}
+// Explicit publication authorization for a component/group, without creating
+// or revoking the link itself.
+async function managedGroupPublication(authorized) {
+  const gid = parseInt(document.getElementById('managedGroupId').value || '0', 10);
+  const comp = document.getElementById('managedComponent').value;
+  if (!gid) { alert('Group ID required'); return; }
+  const r = await fetch('/api/managed-groups/' + encodeURIComponent(comp) + '/' + gid + '/publication', {
+    method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({authorized: !!authorized})
+  });
+  const d = await r.json();
+  const msg = document.getElementById('managedMsg');
+  if (msg) msg.textContent = r.ok ? ('Publication authorization: ' + (d.publication_authorized ? 'ON' : 'OFF')) : ('Error: ' + (d.detail || 'request failed'));
+  loadManagedLinks();
+}
+async function toggleManagedPublication(id, authorized) {
+  const r = await fetch('/api/managed-links/' + Number(id) + '/publication', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({authorized: !!authorized})});
+  const d = await r.json();
+  const msg = document.getElementById('managedMsg');
+  if (msg) msg.textContent = r.ok ? ('Publication authorization: ' + (d.publication_authorized ? 'ON' : 'OFF')) : ('Error: ' + (d.detail || 'request failed'));
+  loadManagedLinks();
+}
+document.addEventListener('DOMContentLoaded', function(){ if (document.getElementById('managedLinksList')) loadManagedLinks(); });
+</script>
+
+</body>
+</html>

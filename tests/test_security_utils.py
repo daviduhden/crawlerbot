@@ -1,0 +1,97 @@
+"""Tests for regex safety, escaping and config validation."""
+
+import unittest
+
+import security_utils as su
+from config import ConfigError, load_security_config, validate_ws_url
+
+
+class SecurityUtilsTests(unittest.TestCase):
+    def test_catastrophic_regex_rejected(self):
+        """Nested quantifiers/alternation/backrefs are denied by safe search."""
+        for pat in [r"(a+)+$", r"(a|aa)+$", r"(.*)*$", r"(?:x+)+y", r"(a)\\1"]:
+            self.assertFalse(su.safe_regex_search(pat, "a" * 2000 + "!"), pat)
+
+    def test_simple_regex_allowed(self):
+        """Checks a simple alternation pattern under the default regex flags."""
+        self.assertTrue(su.safe_regex_search(r"lin(x|n)ux", "GNU Linux"))
+        self.assertFalse(su.safe_regex_search(r"lin(x|n)ux", "BSD"))
+
+    def test_invalid_regex_is_false(self):
+        """Malformed regexes fail closed as False instead of raising."""
+        self.assertFalse(su.safe_regex_search(r"(", "anything"))
+
+    def test_escapes(self):
+        """LIKE and GLOB helpers escape all metacharacters literally."""
+        self.assertEqual(su.escape_sql_like("a%b_c\\d"), r"a\%b\_c\\d")
+        self.assertEqual(su.escape_glob("a*b?[c]"), "a[*]b[?][[]c]")
+
+    def test_safe_compare(self):
+        """Token comparison accepts exact matches and rejects near matches."""
+        self.assertTrue(su.safe_compare("secret", "secret"))
+        self.assertFalse(su.safe_compare("secret", "secreu"))
+
+    def test_split_boolean_terms(self):
+        """Boolean separator splitting yields each search term."""
+        self.assertEqual(
+            su.split_boolean_terms("a AND b OR c NOT d"), ["a", "b", "c", "d"]
+        )
+
+    def test_clamp(self):
+        """Values clamp to upper bound; invalid conversions use default."""
+        self.assertEqual(su.clamp("9999", 1, 500, 100), 500)
+        self.assertEqual(su.clamp("bad", 1, 500, 100), 100)
+
+
+class ConfigTests(unittest.TestCase):
+    """Fail-closed startup configuration validation."""
+
+    def test_ws_url_must_be_local(self):
+        """Only loopback ws:// CLI URLs are accepted (never remote/wss)."""
+        self.assertEqual(validate_ws_url("ws://127.0.0.1:5225"), "ws://127.0.0.1:5225")
+        with self.assertRaises(ConfigError):
+            validate_ws_url("ws://evil.example:5225")
+        with self.assertRaises(ConfigError):
+            validate_ws_url("wss://127.0.0.1:5225")
+
+    def test_osint_opt_in_default(self):
+        """OSINT/member index default off; MEMBER_INDEX_ENABLED is gated by OSINT."""
+        cfg = load_security_config({"CRAWLER_DB_BACKEND": "sqlite"})
+        self.assertFalse(cfg.osint_enabled)
+        self.assertFalse(cfg.member_index_enabled)
+        cfg2 = load_security_config(
+            {"CRAWLER_DB_BACKEND": "sqlite", "OSINT_ENABLED": "1"}
+        )
+        self.assertTrue(cfg2.osint_enabled)
+        self.assertTrue(cfg2.member_index_enabled)
+        cfg3 = load_security_config({"OSINT_ENABLED": "1", "MEMBER_INDEX_ENABLED": "0"})
+        self.assertFalse(cfg3.member_index_enabled)
+
+    def test_postgres_default_requires_dsn(self):
+        """PostgreSQL is the default backend and requires an explicit DSN."""
+        with self.assertRaises(ConfigError):
+            load_security_config({})
+        cfg = load_security_config(
+            {
+                "CRAWLER_DB_BACKEND": "postgres",
+                "CRAWLER_DATABASE_URL": "postgresql://crawlerbot@db/crawlerbot",
+            }
+        )
+        self.assertEqual(cfg.db_backend, "postgres")
+
+    def test_invalid_config_rejected(self):
+        """Unknown roles, out-of-range limits and bad booleans raise ConfigError."""
+        with self.assertRaises(ConfigError):
+            load_security_config({"CRAWLER_DB_BACKEND": "sqlite", "BOT_ROLE": "admin"})
+        with self.assertRaises(ConfigError):
+            load_security_config(
+                {"CRAWLER_DB_BACKEND": "sqlite", "JOIN_MAX_ATTEMPTS": "0"}
+            )
+        with self.assertRaises(ConfigError):
+            load_security_config(
+                {"CRAWLER_DB_BACKEND": "sqlite", "RATE_LIMITS_ENABLED": "maybe"}
+            )
+
+
+if __name__ == "__main__":
+    unittest.main()

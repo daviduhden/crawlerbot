@@ -1,0 +1,317 @@
+/* ═══════════════════════════════════════════════════════════════
+   crawlerbot dashboard design system
+   ═══════════════════════════════════════════════════════════════ */
+
+:root {
+  /* Glass Color System */
+  --fa-bg-dark: #04101e;
+  --fa-bg-mid: #09233f;
+  --fa-surface: rgba(10, 36, 64, 0.75);
+  --fa-surface2: rgba(16, 50, 88, 0.65);
+  --fa-border: rgba(160, 230, 255, 0.28);
+  --fa-border-glow: rgba(56, 189, 248, 0.55);
+
+  /* Accents */
+  --fa-primary: #38bdf8;
+  --fa-primary-dark: #0284c7;
+  --fa-primary-glow: rgba(56, 189, 248, 0.45);
+  --fa-accent: #2dd4bf;
+  --fa-success: #34d399;
+  --fa-danger: #f87171;
+  --fa-warning: #fbbf24;
+  --fa-purple: #c084fc;
+  --fa-pink: #f472b6;
+
+  /* Typography */
+  --fa-text: #f0f9ff;
+  --fa-text-bright: #ffffff;
+  --fa-text-muted: #7dd3fc;
+  --fa-text-dim: #52a5d9;
+
+  /* Glassmorphism Token Specifications */
+  --fa-radius: 18px;
+  --fa-radius-sm: 12px;
+  --fa-glass-border: rgba(180, 235, 255, 0.32);
+  --fa-shadow: 0 8px 32px rgba(0, 12, 30, 0.5);
+  --fa-shadow-hover: 0 12px 40px rgba(56, 189, 248, 0.35);
+}
+
+/* ── Reset & Base ─────────────────────────────────────────────── */
+*, *::before, *::after {
+  margin: 0; padding: 0; box-sizing: border-box;
+}
+
+body {
+  background: linear-gradient(180deg, var(--fa-bg-dark) 0%, var(--fa-bg-mid) 100%);
+  color: var(--fa-text);
+  font-family: 'Inter', system-ui, -apple-system, sans-serif;
+  min-height: 100vh;
+  position: relative;
+  overflow-x: hidden;
+}
+
+/* ── Floating Aero Water Bubbles ──────────────────────────────── */
+.fa-bubbles-bg {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 0;
+  overflow: hidden;
+}
+.fa-bubble {
+  position: absolute;
+  bottom: -100px;
+  background: radial-gradient(circle at 30% 30%, rgba(255,255,255,0.85), rgba(56,189,248,0.3) 45%, rgba(45,212,191,0.15) 70%, transparent 100%);
+  border: 1.5px solid rgba(255, 255, 255, 0.6);
+  border-radius: 50%;
+  box-shadow: 
+    inset -4px -4px 12px rgba(255,255,255,0.6),
+    inset 4px 4px 8px rgba(56,189,248,0.2),
+    0 4px 20px rgba(56,189,248,0.3);
+  animation: faFloatUp linear infinite;
+  will-change: transform, opacity;
+}
+/* Bubble variety — different sizes, speeds, horizontal positions */
+.fa-bubble:nth-child(1) { left: 5%; width: 44px; height: 44px; animation-duration: 18s; animation-delay: 0s; }
+.fa-bubble:nth-child(2) { left: 22%; width: 22px; height: 22px; animation-duration: 14s; animation-delay: 4s; }
+.fa-bubble:nth-child(3) { left: 42%; width: 56px; height: 56px; animation-duration: 22s; animation-delay: 1s; }
+.fa-bubble:nth-child(4) { left: 65%; width: 30px; height: 30px; animation-duration: 16s; animation-delay: 6s; }
+.fa-bubble:nth-child(5) { left: 82%; width: 48px; height: 48px; animation-duration: 20s; animation-delay: 2s; }
+.fa-bubble:nth-child(6) { left: 15%; width: 18px; height: 18px; animation-duration: 12s; animation-delay: 8s; }
+.fa-bubble:nth-child(7) { left: 55%; width: 36px; height: 36px; animation-duration: 17s; animation-delay: 3s; }
+.fa-bubble:nth-child(8) { left: 92%; width: 26px; height: 26px; animation-duration: 15s; animation-delay: 5s; }
+
+@keyframes faFloatUp {
+  0% { transform: translateY(0) translateX(0) scale(0.6) rotate(0deg); opacity: 0; }
+  10% { opacity: 0.65; }
+  50% { transform: translateY(-55vh) translateX(20px) scale(0.9) rotate(180deg); }
+  90% { opacity: 0.5; }
+  100% { transform: translateY(-115vh) translateX(-10px) scale(1.05) rotate(360deg); opacity: 0; }
+}
+
+/* ── Floating Light Particles (Sparkle Effect) ────────────────── */
+.fa-bubbles-bg::before,
+.fa-bubbles-bg::after {
+  content: '';
+  position: absolute;
+  width: 6px; height: 6px;
+  background: radial-gradient(circle, rgba(255,255,255,0.9) 0%, rgba(56,189,248,0.4) 60%, transparent 100%);
+  border-radius: 50%;
+  animation: faSparkle 8s ease-in-out infinite;
+}
+.fa-bubbles-bg::before {
+  top: 20%; left: 35%;
+  animation-delay: 0s;
+}
+.fa-bubbles-bg::after {
+  top: 60%; left: 75%;
+  animation-delay: 4s;
+  width: 4px; height: 4px;
+}
+
+@keyframes faSparkle {
+  0%, 100% { opacity: 0; transform: scale(0.5); }
+  50% { opacity: 1; transform: scale(1.8); }
+}
+
+/* ── Ambient Glow Pulses ─────────────────────────────────────── */
+@keyframes ambientGlow {
+  0%, 100% { opacity: 0.4; }
+  50% { opacity: 0.7; }
+}
+
+/* ── Top Navigation Dock (Glossy Web 2.0 Glass Bar) ───────────── */
+.topnav {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  background: rgba(5, 20, 38, 0.85);
+  backdrop-filter: blur(24px) saturate(190%);
+  -webkit-backdrop-filter: blur(24px) saturate(190%);
+  border-bottom: 1px solid var(--fa-glass-border);
+  padding: 6px 18px;
+  position: sticky;
+  top: 0;
+  z-index: 10000;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+  box-shadow: 0 4px 25px rgba(0, 8, 24, 0.5), inset 0 1px 0 rgba(255, 255, 255, 0.3);
+}
+.topnav::-webkit-scrollbar { display: none; }
+
+.nav-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 18px;
+  color: var(--fa-text-muted);
+  text-decoration: none;
+  font-size: 0.88rem;
+  font-weight: 700;
+  border-radius: 99px;
+  border: 1px solid transparent;
+  transition: all 0.22s cubic-bezier(0.16, 1, 0.3, 1);
+  white-space: nowrap;
+  flex-shrink: 0;
+  user-select: none;
+  line-height: 1;
+}
+.nav-item:hover {
+  color: var(--fa-text-bright);
+  background: rgba(56, 189, 248, 0.2);
+  border-color: rgba(180, 235, 255, 0.35);
+  box-shadow: 0 0 18px rgba(56, 189, 248, 0.35);
+}
+.nav-item.active {
+  color: var(--fa-text-bright);
+  background:
+    linear-gradient(180deg,
+      rgba(255,255,255,0.45) 0%,
+      rgba(255,255,255,0.08) 48%,
+      rgba(0,0,0,0.12) 49%,
+      rgba(255,255,255,0.22) 100%),
+    linear-gradient(180deg, #0284c7 0%, #0369a1 100%);
+  border: 1px solid rgba(255, 255, 255, 0.5);
+  box-shadow: 0 4px 18px rgba(2, 132, 199, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.8);
+  text-shadow: 0 1px 3px rgba(0,0,0,0.5);
+}
+
+/* Strictly size inline SVG inside navigation */
+.nav-item svg {
+  width: 18px !important;
+  height: 18px !important;
+  min-width: 18px !important;
+  max-width: 18px !important;
+  display: inline-block !important;
+  vertical-align: middle !important;
+  fill: currentColor !important;
+  flex-shrink: 0 !important;
+  filter: drop-shadow(0 1px 2px rgba(0,0,0,0.4));
+}
+
+/* ── Glass Cards ─────────────────────────────────────────────── */
+.fa-card, .card {
+  background:
+    linear-gradient(180deg,
+      rgba(255,255,255,0.16) 0%,
+      rgba(255,255,255,0.03) 45%,
+      rgba(0,0,0,0.08) 100%),
+    rgba(10, 36, 64, 0.72);
+  backdrop-filter: blur(20px) saturate(170%);
+  -webkit-backdrop-filter: blur(20px) saturate(170%);
+  border: 1px solid var(--fa-glass-border);
+  border-radius: var(--fa-radius);
+  padding: 1.35rem;
+  margin-bottom: 1.1rem;
+  box-shadow: var(--fa-shadow), inset 0 1px 0 rgba(255, 255, 255, 0.4);
+  transition: border-color 0.25s ease, box-shadow 0.25s ease, transform 0.25s ease;
+  position: relative;
+  overflow: hidden;
+}
+.fa-card:hover, .card:hover {
+  border-color: rgba(56, 189, 248, 0.5);
+  box-shadow: var(--fa-shadow-hover), var(--fa-shadow), inset 0 1px 0 rgba(255, 255, 255, 0.6);
+}
+
+/* ── Glass Shimmer Effect on Cards ────────────────────────────── */
+.fa-card::before, .card::before {
+  content: '';
+  position: absolute;
+  top: 0; left: -100%;
+  width: 50%; height: 100%;
+  background: linear-gradient(90deg, transparent, rgba(255,255,255,0.08), transparent);
+  transition: left 0.6s ease;
+  pointer-events: none;
+}
+.fa-card:hover::before, .card:hover::before {
+  left: 100%;
+}
+
+/* ── Glossy Web 2.0 Buttons ───────────────────────────────────── */
+.fa-btn, .btn, button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  background:
+    linear-gradient(180deg,
+      rgba(255,255,255,0.45) 0%,
+      rgba(255,255,255,0.08) 48%,
+      rgba(0,0,0,0.12) 49%,
+      rgba(255,255,255,0.22) 100%),
+    linear-gradient(180deg, #38bdf8 0%, #0284c7 100%);
+  color: #ffffff;
+  border: 1px solid rgba(255, 255, 255, 0.45);
+  padding: 0.65rem 1.3rem;
+  border-radius: 99px;
+  font-weight: 700;
+  font-size: 0.88rem;
+  cursor: pointer;
+  transition: all 0.22s cubic-bezier(0.16, 1, 0.3, 1);
+  white-space: nowrap;
+  box-shadow: 0 4px 16px rgba(2, 132, 199, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.75);
+  text-shadow: 0 1px 2px rgba(0,0,0,0.4);
+  font-family: inherit;
+}
+.fa-btn:hover, .btn:hover, button:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 8px 25px rgba(56, 189, 248, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.9);
+}
+.fa-btn:active, .btn:active, button:active {
+  transform: translateY(0) scale(0.98);
+}
+
+/* ── Inputs & Dropdown Selects ──────────────────────────────── */
+select {
+  background-color: #06182e !important;
+  color: #e0f2fe !important;
+  cursor: pointer;
+}
+
+select option, select optgroup {
+  background-color: #081d36 !important;
+  color: #f0f9ff !important;
+  padding: 10px 14px !important;
+  font-size: 0.9rem !important;
+}
+
+select option:hover, select option:focus, select option:active, select option:checked {
+  background-color: #0284c7 !important;
+  color: #ffffff !important;
+}
+
+input[type="text"], input[type="number"], select, textarea {
+  background: rgba(5, 18, 36, 0.85);
+  border: 1px solid var(--fa-glass-border);
+  padding: 0.7rem 1.1rem;
+  border-radius: 12px;
+  color: var(--fa-text);
+  outline: none;
+  font-size: 0.9rem;
+  transition: all 0.25s ease;
+  box-shadow: inset 0 2px 5px rgba(0,0,0,0.35);
+  font-family: inherit;
+}
+input:focus, select:focus, textarea:focus {
+  border-color: var(--fa-primary);
+  box-shadow: 0 0 0 3px var(--fa-primary-glow), inset 0 2px 4px rgba(0,0,0,0.2);
+}
+
+/* ── Mobile Responsiveness ────────────────────────────────────── */
+@media (max-width: 768px) {
+  .topnav { padding: 5px 8px; gap: 4px; flex-wrap: nowrap; -webkit-overflow-scrolling: touch; scrollbar-width: none; }
+  .topnav::-webkit-scrollbar { display: none; }
+  .nav-item { padding: 7px 12px; font-size: 0.8rem; }
+  .fa-card, .card { padding: 1rem; border-radius: 14px; margin-bottom: 0.8rem; }
+  input, select, textarea { font-size: 16px !important; }
+  /* Reduce bubble sizes on mobile for performance */
+  .fa-bubble { opacity: 0.5; }
+  .fa-bubble:nth-child(n+6) { display: none; }
+}
+
+@media (max-width: 480px) {
+  .nav-item { padding: 6px 10px; font-size: 0.75rem; }
+  .nav-item svg { width: 14px !important; height: 14px !important; min-width: 14px !important; }
+  .fa-bubble:nth-child(n+4) { display: none; }
+}

@@ -1,0 +1,37 @@
+---
+name: localization
+description: Maintain centralized en-US, es-ES, ru-RU and zh-Hans catalogs, bot language preference and web locale selector.
+---
+# Localization
+
+## When to use
+Adding/changing user-facing bot strings, web labels, errors, notifications or
+placeholder interpolation.
+
+## Procedure
+1. Add the English key to `locales/en-US.json`; add matching keys/placeholders
+   to all other catalogs.
+2. Use `i18n.t(locale, key, **params)` in bot code; persist per-user locale in
+   `contacts.language` via `/language`.
+3. For web use `/api/i18n/<locale>` and `i18n.js`/`data-i18n` attributes; keep
+   one HTML implementation per page.
+4. Preserve command names (`/help`, `/language`, etc.) in English; translate
+   only displayed labels. Use safe interpolation and plural keys when needed.
+
+## Relevant files
+`i18n.py`, `locales/*.json`, bot command handlers, `i18n.js`, HTML pages,
+`web_ui.py` locale routes, `docs/LOCALIZATION.md`.
+
+## Mandatory requirements and common errors
+Do not send private data to external translators, duplicate HTML per language,
+break placeholders, or translate stored group names/descriptions automatically.
+Chinese/Unicode must remain UTF-8.
+
+## Checks and acceptance
+`i18n.validate_catalogs()` in CI, future manual-CI tests for locale selection/fallback/
+placeholders, UI locale selector persistence. Acceptance: all catalogs valid,
+no missing keys, `/language` persists across restart.
+
+## Limitations
+PostgreSQL text-search dictionaries are language-aware only where available;
+verify CJK/Unicode behavior in integration. See `docs/LOCALIZATION.md`.

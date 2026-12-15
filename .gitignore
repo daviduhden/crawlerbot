@@ -1,0 +1,26 @@
+# Never commit local runtime state: SimpleX identity stores, legacy SQLite
+# compatibility databases and their journal/WAL files, logs and monitor state.
+# data & state (never commit)
+# bot-data holds runtime state, except the tracked default bot profile image.
+bot-data/*
+!bot-data/bot_small.jpg
+simplex-data/
+simplex-data-frontend/
+logs/
+logs-frontend/
+watchdog/
+webui.log
+*.db
+*.db-journal
+*.db-wal
+
+# OS
+.DS_Store
+
+# Python
+__pycache__/
+*.pyc
+
+# Local PostgreSQL / dashboard secrets (file-based credentials, mode 0600).
+# Keep generated secrets out of Git; back them up separately as secrets.
+secrets/

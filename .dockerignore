@@ -1,0 +1,28 @@
+# Minimize the build context and keep local state out of images: VCS/env
+# files, secrets, identity/data volumes, logs, caches, legacy SQLite files,
+# local build output and update backups never need to reach the image builder.
+# Secrets are mounted read-only at runtime by compose, not baked into images.
+.git
+.gitignore
+.env
+.env.*
+# Runtime state, secrets, identity volumes and local outputs. The tracked
+# default bot profile image is explicitly included for the bot image build.
+secrets
+bot-data/*
+!bot-data/bot_small.jpg
+simplex-data
+simplex-data-frontend
+logs
+logs-frontend
+watchdog
+*.db
+*.db-wal
+*.db-shm
+*.db-journal
+# Local tooling caches and build/update artifacts.
+__pycache__
+*.pyc
+.ruff_cache
+out-simplex
+sources/backups

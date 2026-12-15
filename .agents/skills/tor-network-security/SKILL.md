@@ -1,0 +1,37 @@
+---
+name: tor-network-security
+description: Audit and preserve Tor-only SimpleX networking, DNS isolation, fail-closed behavior and internal container topology.
+---
+# Tor network security
+
+## When to use
+Any change to compose networks, DNS, proxy flags, entrypoint recovery, external
+fetches/notifications or healthchecks.
+
+## Procedure
+1. Verify only `tor` attaches to `egress`; SimpleX CLIs attach only internal
+   networks; bots share CLI netns; PostgreSQL/web networks are internal.
+2. Ensure CLI DNS points to Tor DNSPort and Postgres uses internal IP/static
+   mapping; verify no leak via local resolver.
+3. Entrypoint waits for Tor and PostgreSQL and stops CLI when either is lost;
+   no direct fallback path or SQLite identity fallback on DB failure.
+4. Route non-SimpleX crawler fetches through `net_utils.http_get_via_socks`;
+   document host-side ntfy/proxy and update provenance.
+
+## Relevant files
+`podman-compose.yml`, `entrypoint-cli.sh`, `torrc`, `Dockerfile.tor`,
+`net_utils.py`, `scripts/ci/check-compose.py`, `docs/SECURITY.md`.
+
+## Mandatory requirements and common errors
+No `network_mode: host`, no published CLI/Postgres ports, no hardcoded clearnet
+fallback, no `--smp-proxy-fallback yes`, do not disable Tor health checks. Avoid
+logging private links/addresses.
+
+## Checks and acceptance
+Static compose assertions, ShellCheck, CI container checks, network
+observability test in disposable CI. Acceptance: no direct SimpleX route when
+Tor is down; DNS resolver is Tor; all services reach only intended networks.
+
+## Limitations
+Actual runtime routing and Tor startup need integration validation. See
+`docs/ARCHITECTURE.md`, `docs/SECURITY.md`.

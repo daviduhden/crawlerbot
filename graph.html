@@ -1,0 +1,684 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<script>
+// Wrap fetch so non-GET requests include the CSRF header required by the
+// FastAPI middleware (GET/HEAD are untouched).
+(function(){
+  var _fetch = window.fetch.bind(window);
+  window.fetch = function(input, init){
+    init = init || {};
+    var method = (init.method || (input && input.method) || 'GET').toUpperCase();
+    if (method !== 'GET' && method !== 'HEAD') {
+      init.headers = new Headers(init.headers || (input && input.headers) || {});
+      init.headers.set('X-Requested-With', 'XMLHttpRequest');
+    }
+    return _fetch(input, init);
+  };
+})();
+</script>
+<title>SimpleX Crawler — SMP Server Distribution Graph</title>
+<link rel="stylesheet" href="/shared_styles.css">
+<script src="/chart-lite.js"></script>
+<script src="/i18n.js"></script>
+<style>
+:root {
+  --bg: #051829;
+  --surface: rgba(10, 36, 62, 0.65);
+  --border: rgba(120, 210, 255, 0.18);
+  --primary: #38bdf8;
+  --accent: #2dd4bf;
+  --text: #e0f2fe;
+  --text-muted: #7dd3fc;
+  --glass-border: rgba(180, 230, 255, 0.22);
+}
+body {
+  background:
+    linear-gradient(180deg, rgba(4, 16, 30, 0.96) 0%, rgba(8, 34, 62, 0.97) 100%);
+  color: var(--text);
+  font-family: 'Inter', system-ui, -apple-system, sans-serif;
+  min-height: 100vh;
+  overflow-x: hidden;
+}
+
+/* ── Top Navigation Dock ── */
+.topnav {
+  display: flex !important;
+  align-items: center !important;
+  gap: 6px !important;
+  background: rgba(6, 24, 46, 0.92) !important;
+  backdrop-filter: blur(20px) saturate(180%) !important;
+  -webkit-backdrop-filter: blur(20px) saturate(180%) !important;
+  border-bottom: 1px solid rgba(180, 235, 255, 0.3) !important;
+  padding: 6px 16px !important;
+  position: sticky !important;
+  top: 0 !important;
+  z-index: 100000 !important;
+  overflow-x: auto !important;
+  white-space: nowrap !important;
+  width: 100% !important;
+  box-shadow: 0 4px 20px rgba(0, 8, 24, 0.5), inset 0 1px 0 rgba(255, 255, 255, 0.3) !important;
+}
+.topnav::-webkit-scrollbar { display: none; }
+
+.nav-item {
+  display: inline-flex !important;
+  align-items: center !important;
+  gap: 8px !important;
+  padding: 8px 16px !important;
+  color: #7dd3fc !important;
+  text-decoration: none !important;
+  font-size: 0.88rem !important;
+  font-weight: 700 !important;
+  border-radius: 99px !important;
+  border: 1px solid transparent !important;
+  transition: all 0.22s cubic-bezier(0.16, 1, 0.3, 1) !important;
+  white-space: nowrap !important;
+  flex-shrink: 0 !important;
+  user-select: none !important;
+  line-height: 1 !important;
+}
+.nav-item:hover {
+  color: #ffffff !important;
+  background: rgba(56, 189, 248, 0.2) !important;
+  border-color: rgba(180, 235, 255, 0.35) !important;
+  box-shadow: 0 0 16px rgba(56, 189, 248, 0.35) !important;
+}
+.nav-item.active {
+  color: #ffffff !important;
+  background:
+    linear-gradient(180deg,
+      rgba(255,255,255,0.45) 0%,
+      rgba(255,255,255,0.08) 48%,
+      rgba(0,0,0,0.12) 49%,
+      rgba(255,255,255,0.22) 100%),
+    linear-gradient(180deg, #0284c7 0%, #0369a1 100%) !important;
+  border: 1px solid rgba(255, 255, 255, 0.5) !important;
+  box-shadow: 0 4px 18px rgba(2, 132, 199, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.8) !important;
+  text-shadow: 0 1px 3px rgba(0,0,0,0.5) !important;
+}
+.nav-item svg {
+  width: 18px !important;
+  height: 18px !important;
+  min-width: 18px !important;
+  max-width: 18px !important;
+  display: inline-block !important;
+  vertical-align: middle !important;
+  fill: currentColor !important;
+  flex-shrink: 0 !important;
+}
+
+.header {
+  background: rgba(8, 28, 50, 0.75);
+  backdrop-filter: blur(20px) saturate(180%);
+  -webkit-backdrop-filter: blur(20px) saturate(180%);
+  border-bottom: 1px solid var(--glass-border);
+  padding: 20px 32px;
+  box-shadow: 0 4px 30px rgba(0,0,0,0.25);
+}
+.header h1 {
+  font-size: 22px;
+  color: #ffffff;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  background: linear-gradient(180deg, #ffffff 0%, #38bdf8 60%, #2dd4bf 100%);
+  -webkit-background-clip: text;
+  -webkit-text-fill-color: transparent;
+  text-shadow: 0 2px 10px rgba(56, 189, 248, 0.3);
+}
+.header p {
+  font-size: 13px;
+  color: var(--text-muted);
+  margin-top: 4px;
+}
+.header .accent { color: var(--primary); }
+
+.container {
+  display: flex;
+  gap: 24px;
+  padding: 24px 32px;
+  max-width: 1500px;
+  margin: 0 auto;
+}
+.left { flex: 0 0 420px; }
+.right { flex: 1; min-width: 0; }
+
+.card {
+  background: linear-gradient(180deg, rgba(255,255,255,0.12) 0%, rgba(255,255,255,0.02) 50%, rgba(0,0,0,0.08) 100%),
+              rgba(10, 36, 62, 0.62);
+  backdrop-filter: blur(16px) saturate(160%);
+  -webkit-backdrop-filter: blur(16px) saturate(160%);
+  border: 1px solid var(--glass-border);
+  border-radius: 16px;
+  padding: 20px;
+  margin-bottom: 20px;
+  box-shadow: 0 8px 32px rgba(0, 12, 30, 0.45), inset 0 1px 0 rgba(255,255,255,0.3);
+  transition: all 0.25s ease;
+}
+.card:hover {
+  border-color: rgba(56, 189, 248, 0.4);
+  box-shadow: 0 12px 40px rgba(56, 189, 248, 0.25), inset 0 1px 0 rgba(255,255,255,0.45);
+}
+.card h2 {
+  font-size: 12px;
+  color: var(--text-muted);
+  text-transform: uppercase;
+  letter-spacing: 1px;
+  margin-bottom: 16px;
+  font-weight: 700;
+}
+
+.stats-row {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 12px;
+  margin-bottom: 16px;
+}
+.stat-card {
+  background: linear-gradient(180deg, rgba(255,255,255,0.15) 0%, rgba(255,255,255,0.02) 50%, rgba(0,0,0,0.1) 100%),
+              rgba(10, 36, 62, 0.65);
+  border-radius: 12px;
+  padding: 14px 8px;
+  text-align: center;
+  border: 1px solid var(--glass-border);
+  box-shadow: inset 0 1px 0 rgba(255,255,255,0.3);
+}
+.stat-value {
+  font-size: 26px;
+  font-weight: 800;
+  color: #38bdf8;
+  text-shadow: 0 0 10px rgba(56, 189, 248, 0.4);
+}
+.stat-value.blue { color: #38bdf8; }
+.stat-value.green { color: #34d399; }
+.stat-value.purple { color: #c084fc; }
+.stat-label {
+  font-size: 10px;
+  color: var(--text-muted);
+  text-transform: uppercase;
+  margin-top: 4px;
+  letter-spacing: 0.5px;
+  font-weight: 700;
+}
+
+canvas { max-width: 100%; }
+
+.legend {
+  margin-top: 16px;
+  max-height: 300px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--border) transparent;
+}
+.legend-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  font-size: 13px;
+  cursor: default;
+  transition: background 0.2s ease;
+}
+.legend-item:hover {
+  background: rgba(56, 189, 248, 0.12);
+}
+.legend-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  box-shadow: 0 0 6px rgba(255,255,255,0.3);
+}
+.legend-label {
+  flex: 1;
+  color: #ffffff;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+}
+.legend-count {
+  color: var(--text-muted);
+  font-size: 12px;
+  font-weight: 700;
+  min-width: 40px;
+  text-align: right;
+}
+.legend-pct {
+  color: #38bdf8;
+  font-size: 12px;
+  min-width: 50px;
+  text-align: right;
+  font-weight: 700;
+}
+
+.search-box {
+  width: 100%;
+  padding: 12px 16px;
+  background: rgba(5, 20, 38, 0.65);
+  border: 1px solid var(--glass-border);
+  border-radius: 99px;
+  color: #ffffff;
+  font-size: 13px;
+  margin-bottom: 16px;
+  outline: none;
+  transition: all 0.25s ease;
+  box-shadow: inset 0 2px 4px rgba(0,0,0,0.3);
+}
+.search-box:focus {
+  border-color: var(--primary);
+  box-shadow: 0 0 0 3px rgba(56, 189, 248, 0.35);
+}
+
+.sg {
+  margin-bottom: 10px;
+  border: 1px solid var(--glass-border);
+  border-radius: 12px;
+  overflow: hidden;
+  background: rgba(8, 30, 54, 0.5);
+  backdrop-filter: blur(12px);
+}
+.sgh {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 16px;
+  background: rgba(12, 40, 70, 0.6);
+  cursor: pointer;
+  user-select: none;
+  transition: background 0.2s ease;
+}
+.sgh:hover {
+  background: rgba(20, 55, 90, 0.8);
+}
+.sgh.custom { border-left: 4px solid #38bdf8; }
+.sgh.standard { border-left: 4px solid #2dd4bf; }
+.sgh.onion { border-left: 4px solid #a78bfa; }
+
+.sn {
+  font-weight: 700;
+  font-size: 13px;
+  color: #ffffff;
+}
+.badge {
+  font-size: 9px;
+  padding: 3px 8px;
+  border-radius: 99px;
+  font-weight: 800;
+  letter-spacing: 0.5px;
+}
+.bc { background: rgba(56, 189, 248, 0.25); color: #38bdf8; border: 1px solid rgba(56, 189, 248, 0.4); }
+.bs { background: rgba(45, 212, 191, 0.25); color: #2dd4bf; border: 1px solid rgba(45, 212, 191, 0.4); }
+.bo { background: rgba(167, 139, 250, 0.25); color: #a78bfa; border: 1px solid rgba(167, 139, 250, 0.4); }
+
+.sc {
+  color: var(--text-muted);
+  font-size: 12px;
+  margin-left: auto;
+  font-weight: 600;
+}
+.ll {
+  display: none;
+  border-top: 1px solid var(--glass-border);
+}
+.ll.open { display: block; }
+.li {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 16px;
+  border-bottom: 1px solid rgba(120, 210, 255, 0.08);
+  font-size: 12px;
+  cursor: pointer;
+  transition: background 0.15s ease;
+  content-visibility: auto;
+  contain-intrinsic-size: 32px;
+}
+.li:hover { background: rgba(56, 189, 248, 0.15); }
+.li:last-child { border-bottom: none; }
+.ls {
+  padding: 2px 8px;
+  border-radius: 99px;
+  font-size: 10px;
+  font-weight: 700;
+  flex-shrink: 0;
+}
+.stj { background: rgba(52, 211, 153, 0.2); color: #34d399; }
+.stc { background: rgba(56, 189, 248, 0.2); color: #38bdf8; }
+.stp { background: rgba(251, 191, 36, 0.2); color: #fbbf24; }
+.ste { background: rgba(248, 113, 113, 0.2); color: #f87171; }
+.sto { background: rgba(167, 139, 250, 0.2); color: #a78bfa; }
+
+.lg {
+  color: #ffffff;
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex-shrink: 0;
+  font-weight: 600;
+}
+.lg.nogroup { color: #f87171; font-style: italic; opacity: 0.8; }
+.lu {
+  color: var(--text-muted);
+  font-family: ui-monospace, monospace;
+  font-size: 11px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 1;
+}
+.copy-hint {
+  color: #38bdf8;
+  font-size: 10px;
+  font-weight: 700;
+  flex-shrink: 0;
+  opacity: 0;
+  transition: opacity 0.2s ease;
+}
+.li:hover .copy-hint { opacity: 1; }
+.arr {
+  color: var(--text-muted);
+  transition: transform 0.2s ease;
+  font-size: 10px;
+  display: inline-block;
+}
+.empty {
+  color: var(--text-muted);
+  text-align: center;
+  padding: 40px;
+  font-size: 14px;
+}
+.toast {
+  position: fixed;
+  bottom: 24px;
+  right: 24px;
+  background: linear-gradient(180deg, #34d399 0%, #059669 100%);
+  color: #ffffff;
+  padding: 10px 22px;
+  border-radius: 99px;
+  font-size: 13px;
+  font-weight: 700;
+  transform: translateY(100px);
+  opacity: 0;
+  transition: all 0.3s ease;
+  z-index: 999;
+  box-shadow: 0 8px 24px rgba(52, 211, 153, 0.4), inset 0 1px 0 rgba(255,255,255,0.5);
+}
+.toast.show {
+  transform: translateY(0);
+  opacity: 1;
+}
+
+@media (max-width: 900px) {
+  .container { flex-direction: column; padding: 16px; }
+  .left { flex: auto; }
+  .header { padding: 16px; }
+}
+</style>
+<style>
+@media (max-width: 768px) {
+  .topnav { flex-wrap: nowrap !important; padding: 4px 8px !important; -webkit-overflow-scrolling: touch; scrollbar-width: none; }
+  .topnav::-webkit-scrollbar { display: none; }
+  .header { padding: 14px 16px !important; }
+  .header h1 { font-size: 1.1rem; }
+  .controls { flex-direction: column; gap: 8px; }
+  .controls select, .controls input { width: 100%; font-size: 16px !important; }
+  .chart-container { padding: 12px !important; }
+  canvas { max-height: 350px !important; }
+  .server-table-container { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+  table { min-width: 500px; font-size: 0.8rem; }
+  th, td { padding: 6px 8px; }
+  input, select { font-size: 16px !important; }
+}
+@media (max-width: 480px) {
+  .header h1 { font-size: 0.95rem; }
+  table { min-width: 400px; font-size: 0.72rem; }
+  th, td { padding: 4px 6px; }
+}
+</style>
+
+
+
+<style id="mobile-ux-tweaks">
+@media (max-width: 900px) {
+  .topnav, nav.topnav {
+    position: sticky !important; top: 0 !important; bottom: auto !important;
+    overflow-x: auto; -webkit-overflow-scrolling: touch; flex-wrap: nowrap;
+    padding: 6px 8px !important;
+  }
+  .nav-item { flex-shrink: 0; padding: 8px 12px !important; font-size: 0.78rem !important; min-height: 40px; }
+  input, textarea, select { font-size: 16px !important; }
+  button, .btn { min-height: 40px; }
+  table { display: block; overflow-x: auto; -webkit-overflow-scrolling: touch; }
+  .container, .wrap, main, .section { padding: 12px !important; max-width: 100% !important; }
+}
+</style>
+</head>
+<body>
+<div class="fa-bubbles-bg">
+  <div class="fa-bubble"></div>
+  <div class="fa-bubble"></div>
+  <div class="fa-bubble"></div>
+  <div class="fa-bubble"></div>
+  <div class="fa-bubble"></div>
+  <div class="fa-bubble"></div>
+  <div class="fa-bubble"></div>
+  <div class="fa-bubble"></div>
+</div>
+
+
+<nav class="topnav" id="mainTopNav">
+  <a href="#" id="nav-groups" class="nav-item">📍 Groups</a>
+  <a href="#" id="nav-queue" class="nav-item">🗺 Queue</a>
+  <a href="#" id="nav-graph" class="nav-item">📊 Graph</a>
+  <a href="#" id="nav-stats" class="nav-item">📈 Stats</a>
+</nav>
+<script>
+// Static navigation links: mark the active page and route Stats to the
+// dashboard toggle when already on the dashboard.
+(function(){
+  var p = String(window.location.port || "");
+  var on8000 = (p === "8000" || p === "");
+  var path = location.pathname || "/";
+  var el;
+  el = document.getElementById("nav-groups"); if (el) el.href = "/";
+  el = document.getElementById("nav-queue"); if (el) el.href = "/queue";
+  el = document.getElementById("nav-graph"); if (el) el.href = "/graph";
+
+  var st = document.getElementById("nav-stats");
+  if (st) {
+    if (on8000 && (path === "/" || path === "" || path === "/index.html")) {
+      st.href = "#";
+      st.onclick = function(e){ e.preventDefault(); if (window.toggleHeaderStats) toggleHeaderStats(); };
+    } else {
+      st.href = "/";
+    }
+  }
+  function active(id){ var e=document.getElementById(id); if(e) e.classList.add("active"); }
+  if (path.indexOf("queue") >= 0) active("nav-queue");
+  else if (path.indexOf("graph") >= 0) active("nav-graph");
+  else if (p === "8000" || p === "") active("nav-groups");
+})();
+</script>
+
+<div class="header">
+  <h1>SimpleX Crawler <span class="accent">/</span> SMP Server Distribution</h1>
+  <p>Click any link to copy it to clipboard — only verified groups shown, deduplicated by server</p>
+</div>
+<div class="container">
+  <div class="left">
+    <div class="card">
+      <h2>Overview</h2>
+      <div class="stats-row" id="statsRow"></div>
+    </div>
+    <div class="card">
+      <h2>Server Breakdown</h2>
+      <canvas id="chart" height="320"></canvas>
+      <div class="legend" id="legend"></div>
+    </div>
+  </div>
+  <div class="right">
+    <div class="card">
+      <input type="text" class="search-box" id="search" placeholder="Search server or group name..."/>
+      <div id="list"></div>
+    </div>
+  </div>
+</div>
+<div class="toast" id="toast">Copied!</div>
+
+<script>
+// Palette cycles per server; D caches the last /api/graph/data response so
+// search filtering can re-render without another network request.
+const C = ['#38bdf8','#2dd4bf','#34d399','#a78bfa','#f87171','#fbbf24','#22d3ee','#f472b6','#84cc16','#fb923c','#818cf8','#14b8a6'];
+let D = null;
+
+// Copy uses the async Clipboard API in secure contexts and a temporary
+// textarea/execCommand + prompt fallback otherwise.
+function copyLink(link){
+  const showMsg = (txt) => {
+    const t = document.getElementById('toast');
+    t.textContent = txt;
+    t.classList.add('show');
+    setTimeout(() => t.classList.remove('show'), 2000);
+  };
+  if (navigator.clipboard && navigator.clipboard.writeText && window.isSecureContext) {
+    navigator.clipboard.writeText(link)
+      .then(() => showMsg('Copied: ' + link.substring(0,50) + (link.length > 50 ? '...' : '')))
+      .catch(() => doFallbackCopy(link, showMsg));
+  } else {
+    doFallbackCopy(link, showMsg);
+  }
+}
+
+function doFallbackCopy(link, showMsg){
+  const ta = document.createElement('textarea');
+  ta.value = link;
+  ta.style.position = 'fixed'; ta.style.top = '0'; ta.style.left = '0';
+  ta.style.width = '2em'; ta.style.height = '2em'; ta.style.padding = '0';
+  ta.style.border = 'none'; ta.style.background = 'transparent'; ta.style.fontSize = '16px';
+  document.body.appendChild(ta);
+  ta.focus();
+  try { ta.select(); ta.setSelectionRange(0, link.length); } catch(e){}
+  var ok = false;
+  try { ok = document.execCommand('copy'); } catch(e){}
+  document.body.removeChild(ta);
+  if (ok) showMsg('Copied!');
+  else { try { window.prompt('Copy this link:', link); } catch(e) { showMsg('Copy failed'); } }
+}
+
+// Fetches all server distribution data once on load, skipping work while the
+// tab is hidden; visibilitychange below retries if no data has arrived yet.
+async function load(){
+  if (document.hidden) return;
+  document.getElementById('list').innerHTML = '<div class="empty">Loading...</div>';
+  try {
+    const r = await fetch('/api/graph/data');
+    D = await r.json();
+    render();
+  } catch(e) {
+    document.getElementById('list').innerHTML = '<div class="empty">Error: ' + escHtml(e.message) + '</div>';
+  }
+}
+
+// HTML escaping for interpolated strings. Onclick arguments are JSON-encoded
+// and then HTML-escaped (escHtml(JSON.stringify(...))) so quotes stay inside
+// the attribute; escJs returns a JSON string literal if needed separately.
+function escHtml(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
+function escJs(s){return JSON.stringify(String(s??''));}
+
+// Rebuilds overview stats, the doughnut chart, legend and grouped server list
+// from cached D. Search filters by server name or group name; each server's
+// expanded list renders at most 100 links. Chart options beyond type/data are
+// largely ignored by chart-lite.js, so the legend is rendered as HTML here.
+function render(){
+  if (!D) return;
+  const sv = D.servers, fl = document.getElementById('search').value.toLowerCase();
+  const cc = sv.filter(s => s.is_custom).reduce((a,s) => a + s.count, 0);
+  document.getElementById('statsRow').innerHTML =
+    '<div class="stat-card"><div class="stat-value">' + D.total + '</div><div class="stat-label">Active Groups</div></div>' +
+    '<div class="stat-card"><div class="stat-value blue">' + sv.length + '</div><div class="stat-label">Servers</div></div>' +
+    '<div class="stat-card"><div class="stat-value green">' + cc + '</div><div class="stat-label">Custom</div></div>';
+  
+  const labels = sv.map(s => s.server), vals = sv.map(s => s.count), colors = sv.map((_,i) => C[i % C.length]);
+  new Chart(document.getElementById('chart'), {
+    type: 'doughnut',
+    data: { labels, datasets: [{ data: vals, backgroundColor: colors, borderColor: '#06182c', borderWidth: 2 }] },
+    options: {
+      responsive: true,
+      cutout: '55%',
+      plugins: {
+        legend: { display: false },
+        tooltip: {
+          callbacks: {
+            label: c => {
+              const t = c.dataset.data.reduce((a,b) => a+b, 0);
+              return c.label + ': ' + c.raw + ' (' + ((c.raw/t)*100).toFixed(1) + '%)';
+            }
+          }
+        }
+      }
+    }
+  });
+
+  let lh = '';
+  for (let i = 0; i < labels.length; i++) {
+    const p = ((vals[i] / D.total) * 100).toFixed(1);
+    lh += '<div class="legend-item"><span class="legend-dot" style="background:' + colors[i] + '"></span><span class="legend-label">' + labels[i] + '</span><span class="legend-count">' + vals[i] + '</span><span class="legend-pct">' + p + '%</span></div>';
+  }
+  document.getElementById('legend').innerHTML = lh;
+
+  let h = '', shown = 0;
+  for (const s of sv) {
+    const links = fl ? s.links.filter(l => s.server.toLowerCase().includes(fl) || (l.group_name || '').toLowerCase().includes(fl)) : s.links;
+    if (fl && links.length === 0) continue;
+    shown += links.length;
+    const badge = s.is_custom ? '<span class="badge bc">CUSTOM</span>' : (s.server.endsWith('.onion') ? '<span class="badge bo">ONION</span>' : '<span class="badge bs">STD</span>');
+    const hc = s.is_custom ? 'custom' : (s.server.endsWith('.onion') ? 'onion' : 'standard');
+    const uid = s.server.replace(/[^a-z0-9]/gi, '_');
+    h += '<div class="sg"><div class="sgh ' + hc + '" onclick="tog(\'' + escHtml(uid) + '\')">';
+    h += '<span class="arr" id="a_' + escHtml(uid) + '">&#9654;</span><span class="sn">' + escHtml(s.server) + '</span>' + badge + '<span class="sc">' + links.length + ' links</span></div>';
+    h += '<div class="ll" id="l_' + escHtml(uid) + '">';
+    for (const l of links.slice(0, 100)) {
+      const sc2 = (l.status === 'joined' || l.status === 'connected') ? 'stj' : ((l.status === 'connecting' || l.status === 'sent') ? 'stc' : ((l.status === 'pending' || l.status === 'pending_review') ? 'stp' : ((l.status === 'error' || l.status === 'failed') ? 'ste' : 'sto')));
+      const gn = l.group_name || '';
+      const gnClass = gn ? 'lg' : 'lg nogroup';
+      const gnText = gn || 'NO GROUP';
+      const jsLink = escHtml(JSON.stringify(String(l.link || '')));
+      h += '<div class="li" onclick="copyLink(' + jsLink + ')" title="Click to copy">';
+      h += '<span class="ls ' + sc2 + '">' + escHtml(l.status) + '</span>';
+      h += '<span class="' + gnClass + '">' + escHtml(gnText) + '</span>';
+      h += '<span class="lu">' + escHtml(l.link) + '</span>';
+      h += '<span class="copy-hint">COPY</span>';
+      h += '</div>';
+    }
+    if (links.length > 100) h += '<div class="li" style="color:var(--text-muted)">...and ' + (links.length - 100) + ' more</div>';
+    h += '</div></div>';
+  }
+  document.getElementById('list').innerHTML = h || (fl ? '<div class="empty">No results</div>' : '<div class="empty">No data</div>');
+}
+
+// Expand/collapse one server group's link list.
+function tog(id){
+  const l = document.getElementById('l_' + id);
+  const a = document.getElementById('a_' + id);
+  l.classList.toggle('open');
+  a.style.transform = l.classList.contains('open') ? 'rotate(90deg)' : '';
+}
+
+// Search filters the in-memory dataset; no debounce is needed because render()
+// only touches the DOM and no network request is made.
+document.getElementById('search').addEventListener('input', function(){ if (D) render(); });
+
+// Retry the initial load if the page was opened in a background tab.
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden && !D) load();
+});
+
+load();
+</script>
+</body>
+</html>

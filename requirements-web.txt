@@ -1,0 +1,7 @@
+# Pinned direct runtime dependencies. Review and update deliberately.
+fastapi==0.110.0
+uvicorn[standard]==0.29.0
+python-multipart==0.0.9
+psycopg[binary]==3.3.10
+psycopg-pool==3.3.4
+qrcode==8.2

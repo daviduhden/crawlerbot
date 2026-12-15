@@ -1,0 +1,41 @@
+# Runtime image for the FastAPI dashboard. It serves only local static assets
+# and database-backed views; no SimpleX credentials, CLI binaries or CLI
+# databases are present in the image. Runs as non-root UID/GID 1000 with a
+# read-only root filesystem (writes are limited to mounted data and /tmp).
+FROM python:3.12-slim
+
+# Disable bytecode writes (read-only rootfs friendly) and force unbuffered logs.
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1
+
+WORKDIR /app
+
+# Install pinned web dependencies before copying source for layer caching.
+COPY requirements-web.txt .
+RUN pip install --no-cache-dir --disable-pip-version-check -r requirements-web.txt
+
+# Non-root UID/GID 1000 matches the compose userns keep-id mapping and mounted
+# bot-data ownership.
+RUN groupadd -g 1000 webui \
+    && useradd -u 1000 -g 1000 -M -s /usr/sbin/nologin webui \
+    && mkdir -p /app/data \
+    && chown -R 1000:1000 /app
+
+# Copy static dashboard assets, Python modules, migrations and catalogs owned
+# by the runtime user so no writable code directory is needed.
+COPY --chown=1000:1000 web_ui.py security_utils.py config.py db.py i18n.py managed_links.py index.html queue.html graph.html shared_styles.css chart-lite.js i18n.js ./
+COPY --chown=1000:1000 migrations ./migrations
+COPY --chown=1000:1000 locales ./locales
+
+# Defaults bind to loopback inside the container; compose overrides WEBUI_HOST
+# to 0.0.0.0 for the published port while binding the host side to 127.0.0.1.
+ENV WEBUI_HOST=127.0.0.1
+ENV WEBUI_PORT=8000
+ENV BOT_DB_PATH=/app/data/crawler.db
+
+# Documentation-only internal port; never publish directly to non-loopback hosts.
+EXPOSE 8000
+
+USER 1000:1000
+
+CMD ["python3", "-u", "web_ui.py"]

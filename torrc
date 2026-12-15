@@ -1,0 +1,16 @@
+# crawlerbot Tor client configuration (no exit relay, no control port).
+# Listen on all container interfaces so peers can reach Tor over its attached
+# networks. Compose attaches this container only to the internal
+# simplex_scraper/simplex_frontend networks and egress (only tor is on egress),
+# and never publishes these ports to the host. The CLI containers point their
+# DNS at this container's internal address so lookups use DNSPort via Tor.
+SocksPort 0.0.0.0:9050
+DNSPort 0.0.0.0:53
+# Persistent Tor state/cache on the named tor-data volume; AvoidDiskWrites
+# reduces state writes while compose keeps the root filesystem read-only.
+DataDirectory /var/lib/tor
+# ClientOnly 1 forbids relay/exit operation; no ControlPort is configured.
+ClientOnly 1
+AvoidDiskWrites 1
+# Log to container stdout (logs are visible via podman logs).
+Log notice stdout

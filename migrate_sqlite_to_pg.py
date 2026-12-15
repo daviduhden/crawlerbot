@@ -1,0 +1,332 @@
+#!/usr/bin/env python3
+"""Migrate crawlerbot's own SQLite database to PostgreSQL.
+
+The source SQLite file is opened read-only and is never modified or deleted.
+Only tables in MIGRATE_TABLES that exist in the source are considered; only
+columns common to source and target are copied (skipped columns are reported).
+Target writes are idempotent (ON CONFLICT DO NOTHING), batched, and verified.
+This tool intentionally does NOT migrate SimpleX Chat/SimpleXMQ SQLite files:
+no official SQLite->PostgreSQL identity migration exists upstream in the pinned
+snapshots, and converting internal cryptographic stores risks losing the bot
+identity.
+
+Known limitations:
+- Verification only checks target row count >= source row count; it does not
+  compare row contents/checksums.
+- Batches commit individually with LIMIT/OFFSET pagination, so quiesce the
+  source database for a consistent snapshot; the transaction advisory lock is
+  released by the first batch commit.
+- Existing rows with conflicting keys are skipped by ON CONFLICT DO NOTHING
+  and are not overwritten.
+- --dry-run still requires a --postgres argument syntactically but does not
+  connect to or modify the target.
+
+Usage:
+  ./migrate_sqlite_to_pg.py --sqlite bot-data/crawler.db \
+      --postgres postgresql://crawlerbot@127.0.0.1:5432/crawlerbot \
+      --dry-run
+  ./migrate_sqlite_to_pg.py --sqlite bot-data/crawler.db \
+      --postgres postgresql://crawlerbot@127.0.0.1:5432/crawlerbot \
+      --batch-size 500 --report migration-report.json
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import sqlite3
+import sys
+from pathlib import Path
+from typing import Any
+
+# Table order is deterministic; all crawlerbot tables have no cross-table FKs
+# in the legacy SQLite schema, but deterministic ordering aids diagnosis.
+MIGRATE_TABLES = [
+    "stats",
+    "groups",
+    "submitted_links",
+    "contacts",
+    "messages",
+    "outbox",
+    "notify_subscriptions",
+    "notify_sent",
+    "notify_outbox",
+    "group_activity",
+    "member_presence",
+    "member_name_history",
+    "group_alias_links",
+    "group_review_events",
+    "commands",
+    "group_votes",
+    "captcha_pending",
+    "scrape_contacts",
+    "directory_import_runs",
+    "export_rate_limits",
+    "user_reports",
+    "bot_state",
+    "read_state",
+    "broadcasts",
+    "osint_members",
+    "osint_index_state",
+    "managed_links",
+    "managed_link_actions",
+    "managed_group_publications",
+]
+
+
+def sqlite_tables(conn: sqlite3.Connection) -> set[str]:
+    """Return user table names from the SQLite source (internal ones excluded)."""
+    rows = conn.execute(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
+    ).fetchall()
+    return {r[0] for r in rows}
+
+
+def _safe_identifier(name: str) -> str:
+    """Validate an ASCII SQL identifier before quoting it into generated SQL."""
+    if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", str(name or "")):
+        raise ValueError(f"unsafe SQL identifier in migration: {name!r}")
+    return str(name)
+
+
+def sqlite_columns(conn: sqlite3.Connection, table: str) -> list[dict[str, Any]]:
+    """Return PRAGMA table_info rows as normalized column metadata dicts."""
+    table = _safe_identifier(table)
+    rows = conn.execute(f'PRAGMA table_info("{table}")').fetchall()
+    return [
+        {
+            "name": r[1],
+            "type": r[2],
+            "notnull": bool(r[3]),
+            "default": r[4],
+            "pk_order": int(r[5] or 0),
+        }
+        for r in rows
+    ]
+
+
+def parse_args() -> argparse.Namespace:
+    """Parse migration CLI arguments (validation happens in main)."""
+    ap = argparse.ArgumentParser(
+        description="Migrate crawlerbot SQLite data to PostgreSQL"
+    )
+    ap.add_argument(
+        "--sqlite",
+        required=True,
+        help="Path to legacy crawlerbot SQLite DB (read-only)",
+    )
+    ap.add_argument(
+        "--postgres",
+        required=True,
+        help="Target PostgreSQL DSN (crawlerbot role/database)",
+    )
+    ap.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Inspect and report only; do not connect/write target",
+    )
+    ap.add_argument("--batch-size", type=int, default=500)
+    ap.add_argument("--report", help="Write JSON migration report to this path")
+    ap.add_argument(
+        "--verify-only",
+        action="store_true",
+        help="Only compare source/target row counts",
+    )
+    return ap.parse_args()
+
+
+def main() -> int:
+    """Run migration/report and return process exit code (0/1/2).
+
+    Exit 2 for invalid arguments/source (including refused SimpleX data paths),
+    1 when verification finds fewer target rows than source, 0 otherwise.
+    Source is opened read-only; dry-run exits before importing the DB layer or
+    connecting to PostgreSQL. Copy mode applies migrations, copies common
+    columns in idempotent batches, advances serial sequences, then verifies
+    target row counts at least match source counts.
+    """
+    args = parse_args()
+    if not (1 <= args.batch_size <= 5000):
+        print("ERROR: --batch-size must be between 1 and 5000", file=sys.stderr)
+        return 2
+    src_path = Path(args.sqlite)
+    if not src_path.is_file():
+        print(f"ERROR: SQLite source not found: {src_path}", file=sys.stderr)
+        return 2
+    # Refuse accidental paths into SimpleX CLI data directories.
+    resolved = src_path.resolve()
+    parts = {p.lower() for p in resolved.parts}
+    if any("simplex-data" in p for p in parts):
+        print(
+            "ERROR: refusing to migrate a SimpleX CLI database; only crawlerbot's own DB is supported",
+            file=sys.stderr,
+        )
+        return 2
+
+    src = sqlite3.connect(f"file:{resolved}?mode=ro", uri=True, timeout=10)
+    src.row_factory = sqlite3.Row
+    existing = sqlite_tables(src)
+    if not existing:
+        print("ERROR: SQLite source contains no tables", file=sys.stderr)
+        return 2
+
+    report: dict[str, Any] = {
+        "source": str(resolved),
+        "dry_run": bool(args.dry_run),
+        "tables": {},
+        "warnings": [],
+        "errors": [],
+    }
+    for table in MIGRATE_TABLES:
+        if table not in existing:
+            continue
+        cols = sqlite_columns(src, table)
+        count = int(src.execute(f'SELECT COUNT(*) FROM "{table}"').fetchone()[0])
+        report["tables"][table] = {
+            "source_rows": count,
+            "source_columns": [c["name"] for c in cols],
+            "migrated_rows": 0,
+            "target_rows": None,
+            "columns_skipped": [],
+            "status": "planned",
+        }
+
+    if args.dry_run:
+        report["status"] = "dry_run_ok"
+        print(json.dumps(report, indent=2), flush=True)
+        if args.report:
+            Path(args.report).write_text(
+                json.dumps(report, indent=2) + "\n", encoding="utf-8"
+            )
+        src.close()
+        return 0
+
+    # Configure env before importing db: its backend/DSN constants are read at
+    # import time. Migrations create/verify the target schema.
+    os.environ["CRAWLER_DB_BACKEND"] = "postgres"
+    os.environ["CRAWLER_DATABASE_URL"] = args.postgres
+    os.environ.setdefault("BOT_DB_PATH", "/app/data/crawler.db")
+    import psycopg
+    from psycopg.rows import dict_row
+
+    import db as db_layer
+
+    db_layer.ensure_migrations()
+    pg = psycopg.connect(args.postgres, row_factory=dict_row, autocommit=False)
+    try:
+        if not args.verify_only:
+            # Advisory transaction lock only covers this initial transaction:
+            # each batch commits below, releasing it after the first batch.
+            with pg.cursor() as cur:
+                cur.execute(
+                    "SELECT pg_advisory_xact_lock(hashtext('crawlerbot_sqlite_migration'))"
+                )
+            for table in list(report["tables"].keys()):
+                info = report["tables"][table]
+                with pg.cursor() as cur:
+                    cur.execute(
+                        "SELECT column_name FROM information_schema.columns "
+                        "WHERE table_schema='public' AND table_name=%s",
+                        (table,),
+                    )
+                    target_cols = {r["column_name"] for r in cur.fetchall()}
+                src_cols = [c["name"] for c in sqlite_columns(src, table)]
+                src_cols = [_safe_identifier(c) for c in src_cols]
+                common = [c for c in src_cols if c in target_cols]
+                skipped = [c for c in src_cols if c not in target_cols]
+                info["columns_skipped"] = skipped
+                if not common:
+                    info["status"] = "skipped_no_common_columns"
+                    report["warnings"].append(f"{table}: no common columns")
+                    continue
+                quoted_cols = ", ".join(f'"{c}"' for c in common)
+                placeholders = ", ".join(["%s"] * len(common))
+                upsert = (
+                    f'INSERT INTO "{table}" ({quoted_cols}) VALUES ({placeholders}) '
+                    "ON CONFLICT DO NOTHING"
+                )
+                migrated = 0
+                order_col = "id" if "id" in common else common[0]
+                offset = 0
+                # LIMIT/OFFSET pagination with per-batch commit: a stable source
+                # ordering is required and concurrent source writes can shift
+                # rows between batches.
+                while True:
+                    batch = src.execute(
+                        f'SELECT {", ".join(chr(34) + c + chr(34) for c in common)} FROM "{table}" '
+                        f'ORDER BY "{order_col}" LIMIT ? OFFSET ?',
+                        (args.batch_size, offset),
+                    ).fetchall()
+                    if not batch:
+                        break
+                    rows = [tuple(r[c] for c in common) for r in batch]
+                    try:
+                        with pg.cursor() as cur:
+                            cur.executemany(upsert, rows)
+                            migrated += max(0, cur.rowcount or 0)
+                        pg.commit()
+                    except Exception as exc:
+                        pg.rollback()
+                        report["errors"].append(
+                            f"{table}: batch at offset {offset} failed: {exc}"
+                        )
+                        raise
+                    offset += len(batch)
+                info["migrated_rows"] = migrated
+                info["status"] = "copied"
+
+            # Advance serial sequences to the maximum id present in target
+            # tables that have an id column (includes pre-existing rows).
+            with pg.cursor() as cur:
+                for table in report["tables"]:
+                    cur.execute(
+                        "SELECT column_name FROM information_schema.columns "
+                        "WHERE table_schema='public' AND table_name=%s AND column_name='id'",
+                        (table,),
+                    )
+                    if not cur.fetchone():
+                        continue
+                    cur.execute(
+                        "SELECT pg_get_serial_sequence(%s, 'id') AS seq", (table,)
+                    )
+                    seq_row = cur.fetchone()
+                    seq = seq_row["seq"] if seq_row else None
+                    if not seq:
+                        continue
+                    cur.execute(f'SELECT COALESCE(MAX(id), 0) AS mx FROM "{table}"')
+                    mx = int(cur.fetchone()["mx"] or 0)
+                    if mx > 0:
+                        cur.execute("SELECT setval(%s, %s, true)", (seq, mx))
+            pg.commit()
+
+        # Verification: row counts in target must be at least source rows
+        # (counts only; row contents and checksums are not compared).
+        all_ok = True
+        with pg.cursor() as cur:
+            for table, info in report["tables"].items():
+                cur.execute(f'SELECT COUNT(*) AS c FROM "{table}"')
+                target_count = int(cur.fetchone()["c"])
+                info["target_rows"] = target_count
+                if target_count < info["source_rows"]:
+                    info["status"] = "count_mismatch"
+                    report["errors"].append(
+                        f"{table}: target rows {target_count} < source rows {info['source_rows']}"
+                    )
+                    all_ok = False
+        report["status"] = "ok" if all_ok else "verification_failed"
+        print(json.dumps(report, indent=2), flush=True)
+        if args.report:
+            Path(args.report).write_text(
+                json.dumps(report, indent=2) + "\n", encoding="utf-8"
+            )
+        return 0 if all_ok else 1
+    finally:
+        src.close()
+        pg.close()
+        db_layer.close_pool()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

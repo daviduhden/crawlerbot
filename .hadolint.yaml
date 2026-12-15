@@ -1,0 +1,17 @@
+# Shared Hadolint configuration for all Dockerfiles in CI.
+# Only error-severity findings fail the job; lower severities are reported by
+# hadolint but do not trip the failure threshold. The ignores below are
+# deliberate project-wide choices for minimal images and reviewed base tags:
+# - DL3008/DL3018: distro package versions are not pinned in apt/apk commands.
+# - DL3015: --no-install-recommends is not enforced globally by the linter.
+# - DL3059: multiple consecutive RUN instructions are kept for layer clarity
+#   and cache separation.
+# - DL4006: pipefail is not enabled globally in shell RUN snippets.
+# Dockerfile.simplex-cli adds a build-stage-specific ignore list in ci.yml.
+failure-threshold: error
+ignored:
+  - DL3008
+  - DL3018
+  - DL3015
+  - DL3059
+  - DL4006

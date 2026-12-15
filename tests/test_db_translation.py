@@ -1,0 +1,64 @@
+"""SQLite->PostgreSQL SQL translation tests (pure static translation, no DB)."""
+
+import os
+import unittest
+
+# Select the compatibility backend before importing db (read at import time).
+os.environ["CRAWLER_DB_BACKEND"] = "sqlite"
+
+import db
+
+
+class DbTranslationTests(unittest.TestCase):
+    def test_placeholders_and_percent_escape(self):
+        """Parameterized LIKE queries get %s placeholders and doubled literal %."""
+        sql = "SELECT * FROM groups WHERE name LIKE '%abc%' AND id=?"
+        out = db.translate_sql(sql, has_params=True)
+        self.assertIn("%s", out)
+        self.assertIn("'%%abc%%'", out)
+
+    def test_insert_or_ignore(self):
+        """INSERT OR IGNORE becomes ON CONFLICT DO NOTHING with serial id return."""
+        out = db.translate_sql(
+            "INSERT OR IGNORE INTO submitted_links (link) VALUES (?)", has_params=True
+        )
+        self.assertTrue(out.upper().startswith("INSERT INTO SUBMITTED_LINKS"))
+        self.assertIn("ON CONFLICT DO NOTHING", out.upper())
+        self.assertIn("RETURNING ID", out.upper())
+
+    def test_insert_or_replace_bot_state(self):
+        """Known-key INSERT OR REPLACE becomes an upsert of non-key columns."""
+        out = db.translate_sql(
+            "INSERT OR REPLACE INTO bot_state (key, value) VALUES (?, ?)",
+            has_params=True,
+        )
+        self.assertIn("ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value", out)
+        self.assertNotIn("OR REPLACE", out.upper())
+
+    def test_hybrid_row_supports_name_and_index(self):
+        """Rows support both sqlite3.Row-style indexing and dict conversion."""
+        row = db.HybridRow(["id", "name"], (7, "g"))
+        self.assertEqual(row["id"], 7)
+        self.assertEqual(row[0], 7)
+        self.assertEqual(row[1], "g")
+        self.assertEqual(dict(row), {"id": 7, "name": "g"})
+
+    def test_collate_nocase_is_rewritten(self):
+        """SQLite case-insensitive ordering syntax is rewritten for PostgreSQL."""
+        out = db.translate_sql(
+            "SELECT * FROM groups ORDER BY name COLLATE NOCASE ASC", has_params=False
+        )
+        self.assertIn("LOWER(name)", out)
+        self.assertNotIn("NOCASE", out.upper())
+
+    def test_identifies_ignorable_ddl(self):
+        """Legacy startup DDL/PRAGMA is ignored; DML is not."""
+        self.assertTrue(db._is_ignorable_pg_ddl("PRAGMA journal_mode=WAL"))
+        self.assertTrue(
+            db._is_ignorable_pg_ddl("ALTER TABLE contacts ADD COLUMN x TEXT")
+        )
+        self.assertFalse(db._is_ignorable_pg_ddl("INSERT INTO contacts VALUES (1)"))
+
+
+if __name__ == "__main__":
+    unittest.main()

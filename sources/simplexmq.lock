@@ -1,0 +1,19 @@
+{
+  "name": "simplexmq",
+  "url": "https://github.com/simplex-chat/simplexmq",
+  "branch": "master",
+  "commit": "81da81c90c2c6889937968bcce7d90b324b7d2f8",
+  "version": "7.2.0.0",
+  "snapshot_date": "2026-12-12T13:39:16Z",
+  "runtime_components": {
+    "client_library": {
+      "cabal_flags": ["+client_postgres"],
+      "notes": "Linked into simplex-chat as source-repository-package; crawlerbot uses the client store."
+    },
+    "smp_server": {
+      "cabal_flags": ["+server_postgres"],
+      "notes": "Upstream supports PostgreSQL queue/message stores; crawlerbot does not deploy SMP/XFTP servers itself, CI builds smp-server to verify upstream PostgreSQL support."
+    }
+  },
+  "notes": "Must match the exact simplexmq pin in simplex-chat cabal.project; update-simplex.sh verifies compatibility before updating manifests."
+}

@@ -1,0 +1,22 @@
+# Minimal non-root Tor client image. The only service attached to the external
+# egress network; CLIs reach its SOCKS/DNS ports over internal networks.
+FROM alpine:3.20
+
+# tor provides the proxy/DNS; netcat-openbsd supports the compose healthcheck.
+# UID/GID 1000 matches the rootless compose userns keep-id mapping. State lives
+# in the mounted /var/lib/tor volume; /tmp is tmpfs in compose.
+RUN apk add --no-cache tor netcat-openbsd \
+    && addgroup -g 1000 -S torrun \
+    && adduser -u 1000 -S -D -H -G torrun torrun \
+    && mkdir -p /var/lib/tor /etc/tor \
+    && chown -R torrun:torrun /var/lib/tor /etc/tor
+
+# torrc binds SOCKS 9050 and DNS 53 on container interfaces, ClientOnly,
+# no control port; DNS port 53 is reachable only on internal networks.
+COPY torrc /etc/tor/torrc
+
+USER 1000:1000
+# Documentation-only internal SOCKS port; never published to the host.
+EXPOSE 9050
+
+ENTRYPOINT ["tor", "-f", "/etc/tor/torrc"]

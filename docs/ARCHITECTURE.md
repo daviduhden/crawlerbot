@@ -1,0 +1,94 @@
+# Architecture
+
+## Components
+
+| Component | Role |
+|---|---|
+| `postgres` | PostgreSQL 17; separate databases `crawlerbot`, `simplex_scraper`, `simplex_frontend` and least-privilege roles; internal `db` network only |
+| `tor` | Tor SOCKS5 + DNSPort; only container on external `egress`; internal networks `simplex_scraper`/`simplex_frontend` |
+| `simplex-cli` | SimpleX Chat CLI scraper profile built from pinned source with `+client_postgres`, schema prefix `simplex_v1`, WS 5225 |
+| `crawler-bot` | `bot.py BOT_ROLE=scraper`; group metadata, link queue, managed group links, OSINT opt-in |
+| `simplex-cli-frontend` | SimpleX Chat CLI frontend profile with PostgreSQL, WS 5226 |
+| `crawler-bot-frontend` | `bot.py BOT_ROLE=frontend`; DMs, commands, i18n, permanent address worker, managed link address actions |
+| `web-ui` | FastAPI dashboard on `web` + `db` internal networks, published only `127.0.0.1:8000` |
+
+The two bot containers share the network namespace of their CLI
+(`network_mode: service:...`) to reach localhost WS ports. They share only
+`crawler.db` access through PostgreSQL; SimpleX identities and credentials are
+isolated in separate PostgreSQL databases and secret files.
+
+## Tor fail-closed networking
+
+1. SimpleX CLIs attach only to internal networks (`simplex_*`, `db`) with no
+   default route to clearnet.
+2. CLI DNS is the Tor container's `DNSPort`; Postgres uses the fixed internal
+   `db` IP `10.89.40.2` so Tor DNS does not break database connectivity and no
+   external DNS resolver is used.
+3. `entrypoint-cli.sh` waits for Tor and PostgreSQL before launching
+   `simplex-chat`; it stops the CLI if Tor or PostgreSQL becomes unreachable
+   and applies exponential restart backoff.
+4. CLI identity is preserved in PostgreSQL; transient DB/Tor failures never
+   create a new user or regenerate an address.
+5. Non-SimpleX directory import fetches use `net_utils.http_get_via_socks`
+   through Tor and fail closed. Host-side `ntfy` alerts are optional and
+   documented separately.
+
+**Guarantees/limits:** static topology plus runtime checks ensure no intended
+clearnet route from SimpleX CLIs; a compromised host/container runtime or
+operator modifying compose can bypass it. Runtime packet/traffic checks remain
+required.
+
+## Storage and data flow
+
+- `db.py` provides a PostgreSQL connection pool (psycopg 3, bounded size,
+  statement/lock timeouts, autocommit, hybrid dict/index rows) and a SQL
+  compatibility translator for legacy SQLite SQL. Migrations are versioned in
+  `migrations/postgres/` and applied under an advisory lock.
+- `migrations/postgres/001` defines crawlerbot tables; `002` managed links and
+  language preference; `003` SQLite-compatible UTC `datetime()/strftime()`
+  functions; `004` managed-link actions and group publication authorization.
+- SQLite is an explicit compatibility backend (`CRAWLER_DB_BACKEND=sqlite`) for
+  migration source/tests; new installations default to PostgreSQL.
+- SimpleX Chat/SimpleXMQ manage their own PostgreSQL schemas; crawlerbot never
+  modifies those internal tables. Direct SQLite reads of CLI databases are
+  disabled in PostgreSQL mode; recovery relies on official CLI APIs/events.
+
+## Search
+
+Group search keeps existing boolean semantics (`AND`, `OR`, `NOT`, exact
+phrases, bounded regex and filters) in Python over bounded candidate rows
+(`MAX_GROUP_SCAN_ROWS`), with static ReDoS screening. PostgreSQL stores UTF-8
+text; Unicode NFKD normalization is used for matching Latin/accented and
+case variants. CJK tokenization is intentionally substring-based unless a
+future FTS dictionary is justified and verified; original group names are never
+translated. All queries are parameterized and bounded.
+
+## Invitations and identity
+
+- Address operations: `/_show_address`, `/_address`, `/_delete_address`.
+  Existing addresses are recovered unchanged; creation occurs only on explicit
+  no-address response or explicit admin action. Address rows are persisted in
+  `managed_links` with audit state.
+- Group link operations: `/_get link`, `/_create link`, `/_delete link`.
+  Creation requires an operator `publication_authorized` flag and bot joined
+  admin/owner role; SimpleX CLI enforces role permissions itself.
+- Administrative web requests are persisted in `managed_link_actions` and
+  executed by the matching bot worker; results never include full private
+  links. Revocation marks links revoked and never auto-regenerates them.
+- Public export/API only includes active managed group links explicitly
+  authorized for publication.
+
+## Localization and UI
+
+Bot uses `i18n.t(locale, key, ...)` with catalogs in `locales/`; per-user
+language persists in `contacts.language` via `/language`. Web UI serves
+`/api/i18n/<locale>` catalogs and `i18n.js` provides a shared selector and
+contextual text/placeholder application; one HTML implementation per page, no
+CDN/fonts/tracking, local `chart-lite.js` for charts.
+
+## Recovery
+
+`entrypoint-cli.sh` owns CLI process restarts with backoff; `ws_check.sh` uses
+flock/cooldown and verifies recovery; bot reconnects with jittered backoff and
+bounded DM/event queues; managed-link and command workers recover stale claims.
+No recovery script deletes databases, keys, WAL/SHM/journals or identity data.

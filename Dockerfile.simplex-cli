@@ -1,0 +1,143 @@
+# Multi-stage source build of SimpleX Chat with PostgreSQL support.
+# Sources are fetched at immutable commits from sources/*.lock; no prebuilt
+# release binary is downloaded.
+#
+# Stage 1 (build) carries GHC/Cabal, git and upstream source trees. Stage 2
+# (runtime) contains only runtime shared libraries, the compiled binary,
+# version/license metadata and the entrypoint, so compilers and build tools
+# never ship in the running CLI image.
+
+FROM ubuntu:24.04 AS build
+
+# Toolchain versions, GHCUP download checksums per architecture, and the
+# immutable GHCUP metadata commit are pinned to keep builds reproducible.
+ARG DEBIAN_FRONTEND=noninteractive
+ARG GHC_VERSION=9.6.3
+ARG CABAL_VERSION=3.10.2.0
+ARG GHCUP_VERSION=0.2.6.2
+ARG GHCUP_SHA256_AMD64=9ed5da5449b48043a0d17e767c05d2ef585e25a639bb934329496c6d2fad9cf8
+ARG GHCUP_SHA256_ARM64=65a5f05120288ee4f1a81d28825374b6af317456a351a586adfce90c6dc29e3b
+ARG GHCUP_METADATA=https://raw.githubusercontent.com/haskell/ghcup-metadata/ff5a77f2ee34afd9c49b970a45abfb7dac01cb8a/ghcup-0.1.0.yaml
+
+ENV DEBIAN_FRONTEND=${DEBIAN_FRONTEND} \
+    TZ=Etc/UTC \
+    LANG=C.UTF-8 \
+    LC_ALL=C.UTF-8
+
+# Build-only toolchain and native libraries (including libpq for the
+# PostgreSQL client store); apt lists are removed in the same layer.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        bash ca-certificates curl git python3 \
+        build-essential libgmp-dev zlib1g-dev libssl-dev libffi-dev \
+        libpq-dev libnuma-dev llvm llvm-dev pkg-config \
+        libbz2-dev libncurses-dev autoconf automake libtool \
+        libsqlite3-dev sqlite3 \
+    && rm -rf /var/lib/apt/lists/*
+
+ENV HOME=/root
+ENV CABAL_DIR=/root/.cabal
+ENV PATH=/root/.cabal/bin:/root/.ghcup/bin:$PATH
+
+# Verify the downloaded GHCUP binary against the per-architecture SHA-256,
+# then install the exact GHC and Cabal versions from pinned metadata.
+RUN case "$(uname -m)" in \
+        x86_64) GHCUP_SHA="$GHCUP_SHA256_AMD64" ;; \
+        aarch64) GHCUP_SHA="$GHCUP_SHA256_ARM64" ;; \
+        *) echo "Unsupported architecture: $(uname -m)" >&2; exit 1 ;; \
+    esac \
+    && mkdir -p "$HOME/.ghcup/bin" \
+    && curl --proto '=https' --tlsv1.2 -fsSL \
+        "https://downloads.haskell.org/~ghcup/${GHCUP_VERSION}/$(uname -m)-linux-ghcup-${GHCUP_VERSION}" \
+        -o "$HOME/.ghcup/bin/ghcup" \
+    && echo "${GHCUP_SHA}  $HOME/.ghcup/bin/ghcup" | sha256sum -c - \
+    && chmod +x "$HOME/.ghcup/bin/ghcup" \
+    && ghcup config set url-source "${GHCUP_METADATA}" \
+    && ghcup install ghc "${GHC_VERSION}" --set \
+    && ghcup install cabal "${CABAL_VERSION}" --set
+
+# Only the lock manifests and verifier are copied into the build stage for
+# source validation; secrets and local state are excluded by .dockerignore.
+WORKDIR /src
+COPY sources ./sources
+COPY scripts/ci/verify-sources.py ./scripts/verify-sources.py
+
+# Fetch both repositories shallowly at the exact 40-hex commits, validate that
+# simplex-chat's cabal.project pins the same simplexmq commit, and record the
+# resolved commits as image metadata.
+RUN set -eu; \
+    CHAT_COMMIT=$(python3 -c 'import json; print(json.load(open("sources/simplex-chat.lock"))["commit"])'); \
+    MQ_COMMIT=$(python3 -c 'import json; print(json.load(open("sources/simplexmq.lock"))["commit"])'); \
+    echo "$CHAT_COMMIT" | grep -Eq '^[0-9a-f]{40}$'; \
+    echo "$MQ_COMMIT" | grep -Eq '^[0-9a-f]{40}$'; \
+    git init chat; cd chat; \
+    git remote add origin https://github.com/simplex-chat/simplex-chat.git; \
+    git fetch --depth 1 origin "$CHAT_COMMIT"; \
+    git checkout --detach FETCH_HEAD; \
+    cd ..; \
+    python3 scripts/verify-sources.py sources/simplex-chat.lock chat/cabal.project "$MQ_COMMIT"; \
+    git init mq; cd mq; \
+    git remote add origin https://github.com/simplex-chat/simplexmq.git; \
+    git fetch --depth 1 origin "$MQ_COMMIT"; \
+    git checkout --detach FETCH_HEAD; \
+    cd ..; \
+    git -C chat rev-parse HEAD > /src/simplex-chat.commit; \
+    git -C mq rev-parse HEAD > /src/simplexmq.commit
+
+# Build only simplex-chat with the PostgreSQL client store enabled for both
+# simplex-chat and its pinned simplexmq dependency; install into /out so the
+# runtime stage can copy a single binary and its version stamp.
+RUN cd /src/chat \
+    && cabal update \
+    && cabal build -j \
+        --constraint 'simplexmq +client_postgres' \
+        --constraint 'simplex-chat +client_postgres' \
+        exe:simplex-chat \
+    && BIN=$(cabal list-bin --constraint 'simplexmq +client_postgres' --constraint 'simplex-chat +client_postgres' exe:simplex-chat | tail -n 1) \
+    && install -D -m 0755 "$BIN" /out/simplex-chat \
+    && /out/simplex-chat --version | head -n 1 > /out/simplex-chat.version
+
+# Runtime stage: minimal shared libraries for the Haskell binary only (no
+# GHC/Cabal/gcc/git/upstream source). HOME=/tmp keeps runtime writes off the
+# read-only root filesystem; the CLI only needs mounted data dirs and /tmp.
+FROM ubuntu:24.04 AS runtime
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    LANG=C.UTF-8 \
+    LC_ALL=C.UTF-8 \
+    HOME=/tmp
+
+# Install runtime libraries only, create non-root UID/GID 1000 matching the
+# compose userns keep-id mapping, and prepare mount points owned by that user.
+# /root stays traversable so the legacy /root/.simplex-bot path is usable.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        bash ca-certificates libgmp10 libpq5 libssl3 zlib1g libnuma1 libffi8 libsqlite3-0 \
+    && rm -rf /var/lib/apt/lists/* \
+    && groupadd -g 1000 simplex \
+    && useradd -u 1000 -g 1000 -M -s /usr/sbin/nologin simplex \
+    && mkdir -p /root/.simplex-bot /bot-data /app/shared-exports \
+    && chmod 0755 /root \
+    && chown -R 1000:1000 /root/.simplex-bot /bot-data /app/shared-exports
+
+# Copy only build artifacts, commit/version metadata, upstream license files
+# and the entrypoint; runtime never contains a compiler or build sources.
+COPY --from=build --chown=1000:1000 /out/simplex-chat /usr/local/bin/simplex-chat
+COPY --from=build /out/simplex-chat.version /usr/local/share/simplex-chat.version
+COPY --from=build /src/simplex-chat.commit /usr/local/share/simplex-chat.commit
+COPY --from=build /src/simplexmq.commit /usr/local/share/simplexmq.commit
+COPY --from=build /src/chat/LICENSE /usr/local/share/simplex-chat.LICENSE
+COPY --from=build /src/mq/LICENSE /usr/local/share/simplexmq.LICENSE
+COPY --chown=1000:1000 entrypoint-cli.sh /entrypoint-cli.sh
+RUN chmod 0755 /entrypoint-cli.sh
+
+# Identity/files mount point (compose bind-mounts simplex-data* there) and the
+# internal WebSocket port (frontend profile overrides SIMPLEX_PORT to 5226).
+VOLUME ["/root/.simplex-bot"]
+EXPOSE 5225
+
+USER 1000:1000
+
+# Entrypoint waits fail-closed for Tor/PostgreSQL, supervises simplex-chat and
+# never modifies database files directly; simplex-chat owns its store.
+ENTRYPOINT ["/entrypoint-cli.sh"]

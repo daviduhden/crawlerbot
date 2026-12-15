@@ -1,0 +1,43 @@
+---
+name: static-analysis
+description: Run and triage project validators and static checks without accessing live data or running tests locally.
+---
+# Static analysis
+
+## When to use
+Before completing any code change, auditing dependencies/architecture or
+preparing validation for reviewers.
+
+## Procedure
+1. Inspect repository state and existing local changes first; do not overwrite
+   unrelated work.
+2. Run `validate-shell .` and `validate-python .` (or Ruff/ShellCheck
+   equivalents), `python -m py_compile`, YAML parsing, `i18n.validate_catalogs()`
+   and `scripts/ci/check-compose.py`.
+3. Review WARNING/ERROR output; fix root causes; do not add blanket ignores
+   without documenting why.
+4. For upstream checks use `mktemp -d`; never compile locally unless authorized,
+   never connect to real SimpleX servers/groups or inspect real DB/secrets.
+5. Report only verified static results; explicitly list runtime validations
+   left to CI.
+
+## Relevant files
+`ruff.toml`, `.hadolint.yaml`, `scripts/ci/`, `.github/workflows/ci.yml`,
+`tests/`, `docs/DEVELOPMENT.md`.
+
+## Mandatory requirements and common errors
+All test execution (unit, integration, regression, smoke and container tests)
+is delegated to future manually dispatched CI runs. Do not run test suites
+locally or execute dynamic migrations during a static-audit task; do not claim
+test execution results. Static validators may be run locally as described
+above. Avoid silencing real security findings, `except: pass` in new code, or
+disabling fail-closed checks.
+
+## Checks and acceptance
+Validators return exit 0, no syntax errors, catalogs valid, compose assertions
+pass. Acceptance: clean static report with residual risks documented.
+
+## Limitations
+Static analysis cannot prove SimpleX runtime/API compatibility, PostgreSQL
+semantics or container isolation; future manual CI runs must perform test and
+runtime validation.

@@ -1,0 +1,608 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<script>
+// Wrap fetch so every state-changing request carries the CSRF header required
+// by web_ui.py's middleware. GET/HEAD are left untouched.
+(function(){
+  var _fetch = window.fetch.bind(window);
+  window.fetch = function(input, init){
+    init = init || {};
+    var method = (init.method || (input && input.method) || 'GET').toUpperCase();
+    if (method !== 'GET' && method !== 'HEAD') {
+      init.headers = new Headers(init.headers || (input && input.headers) || {});
+      init.headers.set('X-Requested-With', 'XMLHttpRequest');
+    }
+    return _fetch(input, init);
+  };
+})();
+</script>
+<title>SimpleX Crawler — Link Queue Map</title>
+<link rel="stylesheet" href="/shared_styles.css">
+<script src="/i18n.js"></script>
+<style>
+:root {
+  --bg: #051829;
+  --surface: rgba(10, 36, 62, 0.65);
+  --border: rgba(120, 210, 255, 0.18);
+  --primary: #38bdf8;
+  --accent: #2dd4bf;
+  --success: #34d399;
+  --warning: #fbbf24;
+  --danger: #f87171;
+  --text: #e0f2fe;
+  --text-muted: #7dd3fc;
+  --glass: rgba(8, 30, 54, 0.62);
+  --glass-border: rgba(180, 230, 255, 0.22);
+  --shadow: 0 8px 32px rgba(0, 12, 30, 0.45);
+}
+* { margin: 0; padding: 0; box-sizing: border-box; }
+body {
+  font-family: 'Inter', system-ui, -apple-system, sans-serif;
+  background:
+    linear-gradient(180deg, rgba(4, 16, 30, 0.96) 0%, rgba(8, 34, 62, 0.97) 100%);
+  color: var(--text);
+  min-height: 100vh;
+  overflow-x: hidden;
+  padding-bottom: 40px;
+}
+
+/* ── Top Navigation Dock ── */
+.topnav {
+  display: flex !important;
+  align-items: center !important;
+  gap: 6px !important;
+  background: rgba(6, 24, 46, 0.92) !important;
+  backdrop-filter: blur(20px) saturate(180%) !important;
+  -webkit-backdrop-filter: blur(20px) saturate(180%) !important;
+  border-bottom: 1px solid rgba(180, 235, 255, 0.3) !important;
+  padding: 6px 16px !important;
+  position: sticky !important;
+  top: 0 !important;
+  z-index: 100000 !important;
+  overflow-x: auto !important;
+  white-space: nowrap !important;
+  width: 100% !important;
+  box-shadow: 0 4px 20px rgba(0, 8, 24, 0.5), inset 0 1px 0 rgba(255, 255, 255, 0.3) !important;
+}
+.topnav::-webkit-scrollbar { display: none; }
+
+.nav-item {
+  display: inline-flex !important;
+  align-items: center !important;
+  gap: 8px !important;
+  padding: 8px 16px !important;
+  color: #7dd3fc !important;
+  text-decoration: none !important;
+  font-size: 0.88rem !important;
+  font-weight: 700 !important;
+  border-radius: 99px !important;
+  border: 1px solid transparent !important;
+  transition: all 0.22s cubic-bezier(0.16, 1, 0.3, 1) !important;
+  white-space: nowrap !important;
+  flex-shrink: 0 !important;
+  user-select: none !important;
+  line-height: 1 !important;
+}
+.nav-item:hover {
+  color: #ffffff !important;
+  background: rgba(56, 189, 248, 0.2) !important;
+  border-color: rgba(180, 235, 255, 0.35) !important;
+  box-shadow: 0 0 16px rgba(56, 189, 248, 0.35) !important;
+}
+.nav-item.active {
+  color: #ffffff !important;
+  background:
+    linear-gradient(180deg,
+      rgba(255,255,255,0.45) 0%,
+      rgba(255,255,255,0.08) 48%,
+      rgba(0,0,0,0.12) 49%,
+      rgba(255,255,255,0.22) 100%),
+    linear-gradient(180deg, #0284c7 0%, #0369a1 100%) !important;
+  border: 1px solid rgba(255, 255, 255, 0.5) !important;
+  box-shadow: 0 4px 18px rgba(2, 132, 199, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.8) !important;
+  text-shadow: 0 1px 3px rgba(0,0,0,0.5) !important;
+}
+.nav-item svg {
+  width: 18px !important;
+  height: 18px !important;
+  min-width: 18px !important;
+  max-width: 18px !important;
+  display: inline-block !important;
+  vertical-align: middle !important;
+  fill: currentColor !important;
+  flex-shrink: 0 !important;
+}
+
+.queue-container { padding: 24px; max-width: 1400px; margin: 0 auto; }
+h1 { font-size: 1.6rem; font-weight: 800; margin-bottom: 20px; color: #fff; display: flex; align-items: center; gap: 10px; text-shadow: 0 2px 10px rgba(0,0,0,0.4); }
+
+.toolbar { display: flex; gap: 12px; flex-wrap: wrap; margin-bottom: 24px; align-items: center; }
+.toolbar select, .toolbar button {
+  background: linear-gradient(180deg, rgba(255,255,255,0.2) 0%, rgba(255,255,255,0.03) 50%, rgba(0,0,0,0.1) 100%),
+              rgba(10, 36, 62, 0.7);
+  backdrop-filter: blur(12px);
+  border: 1px solid var(--glass-border);
+  color: #fff; padding: 10px 16px; border-radius: 99px; font-size: 0.88rem; font-weight: 700; cursor: pointer;
+  transition: all 0.25s ease; box-shadow: inset 0 1px 0 rgba(255,255,255,0.3);
+}
+.toolbar button:hover, .toolbar select:hover { transform: translateY(-2px); border-color: var(--primary); box-shadow: 0 6px 20px rgba(56, 189, 248, 0.35); }
+.btn-retry { background: linear-gradient(180deg, #f97316 0%, #c2410c 100%) !important; border-color: rgba(255,255,255,0.3) !important; }
+
+.stats-bar { display: flex; gap: 12px; flex-wrap: wrap; margin-bottom: 24px; }
+.stat-card {
+  background: linear-gradient(180deg, rgba(255,255,255,0.15) 0%, rgba(255,255,255,0.02) 50%, rgba(0,0,0,0.1) 100%),
+              rgba(10, 36, 62, 0.62);
+  backdrop-filter: blur(16px);
+  border: 1px solid var(--glass-border);
+  border-radius: 16px; padding: 16px 20px; min-width: 140px; text-align: center;
+  box-shadow: var(--shadow), inset 0 1px 0 rgba(255,255,255,0.3);
+  transition: transform 0.25s ease;
+}
+.stat-card:hover { transform: translateY(-3px); border-color: rgba(56,189,248,0.4); }
+.stat-card .num { font-size: 2rem; font-weight: 800; line-height: 1.2; }
+.stat-card .lbl { font-size: 0.75rem; color: var(--text-muted); margin-top: 4px; text-transform: uppercase; letter-spacing: 1px; font-weight: 700; }
+
+.s-pending .num { color: #38bdf8; }
+.s-processing .num { color: #c084fc; }
+.s-connecting .num { color: #fbbf24; }
+.s-connected .num { color: #34d399; }
+.s-failed .num { color: #f87171; }
+.s-failed_server .num { color: #fb923c; }
+.s-failed_quota .num { color: #a78bfa; }
+.s-failed_channel .num { color: #22d3ee; }
+.s-requested .num { color: #f472b6; }
+
+.flow-map { display: flex; align-items: flex-start; justify-content: center; gap: 12px; padding: 20px 0; flex-wrap: wrap; position: relative; }
+.flow-node {
+  background: linear-gradient(180deg, rgba(255,255,255,0.15) 0%, rgba(255,255,255,0.02) 50%, rgba(0,0,0,0.1) 100%),
+              rgba(10, 36, 62, 0.65);
+  backdrop-filter: blur(16px);
+  border: 2px solid var(--glass-border); border-radius: 18px; padding: 20px; min-width: 150px; text-align: center; position: relative; transition: all 0.3s ease; z-index: 1; cursor: pointer;
+  box-shadow: var(--shadow), inset 0 1px 0 rgba(255,255,255,0.3);
+}
+.flow-node:hover { transform: translateY(-4px); border-color: var(--primary); box-shadow: 0 8px 24px rgba(56, 189, 248, 0.35); }
+.flow-node .icon { font-size: 2.2rem; margin-bottom: 8px; }
+.flow-node .name { font-size: 0.9rem; font-weight: 700; color: #fff; }
+.flow-node .count { font-size: 1.6rem; font-weight: 800; margin-top: 4px; }
+.flow-node .desc { font-size: 0.72rem; color: var(--text-muted); margin-top: 6px; }
+.flow-arrow { display: flex; align-items: center; padding: 0 5px; color: var(--primary); font-size: 1.6rem; align-self: center; margin-top: 20px; }
+
+.flow-node.pending { border-color: #38bdf8; }.flow-node.pending .count { color: #38bdf8; }
+.flow-node.processing { border-color: #c084fc; }.flow-node.processing .count { color: #c084fc; }
+.flow-node.connecting { border-color: #fbbf24; }.flow-node.connecting .count { color: #fbbf24; }
+.flow-node.connected { border-color: #34d399; }.flow-node.connected .count { color: #34d399; }
+.flow-node.requested { border-color: #f472b6; }.flow-node.requested .count { color: #f472b6; }
+.flow-node.failed { border-color: #f87171; }.flow-node.failed .count { color: #f87171; }
+.flow-node.failed_server { border-color: #fb923c; }.flow-node.failed_server .count { color: #fb923c; }
+.flow-node.failed_quota { border-color: #a78bfa; }.flow-node.failed_quota .count { color: #a78bfa; }
+.flow-node.failed_channel { border-color: #22d3ee; }.flow-node.failed_channel .count { color: #22d3ee; }
+
+.link-panel { margin-top: 24px; background: rgba(8, 30, 54, 0.75); backdrop-filter: blur(16px); border: 1px solid var(--glass-border); border-radius: 16px; overflow: hidden; box-shadow: var(--shadow); }
+.link-panel-header { background: rgba(14, 45, 76, 0.8); padding: 14px 20px; font-weight: 700; font-size: 0.95rem; display: flex; justify-content: space-between; align-items: center; cursor: pointer; color: #fff; }
+.link-panel-header:hover { background: rgba(20, 55, 90, 0.9); }
+.link-panel-body { max-height: 400px; overflow-y: auto; padding: 12px; }
+.link-item { background: rgba(12, 38, 66, 0.6); border: 1px solid var(--glass-border); border-radius: 10px; padding: 12px 14px; margin-bottom: 8px; cursor: pointer; transition: all 0.2s ease; content-visibility: auto; contain-intrinsic-size: 40px; }
+.link-item:hover { background: rgba(20, 55, 90, 0.8); border-color: var(--primary); transform: translateX(3px); }
+.link-item .li-status { display: inline-block; padding: 3px 10px; border-radius: 99px; font-size: 0.72rem; font-weight: 700; margin-right: 8px; }
+.link-item .li-link { font-family: ui-monospace, monospace; font-size: 0.78rem; color: var(--text-muted); word-break: break-all; margin-top: 4px; }
+.link-item .li-err { font-size: 0.72rem; color: #f87171; margin-top: 4px; font-weight: 700; }
+
+.badge { padding: 3px 10px; border-radius: 99px; font-size: 0.72rem; font-weight: 700; display: inline-block; }
+.b-pending { background: rgba(56, 189, 248, 0.2); color: #38bdf8; }
+.b-processing { background: rgba(192, 132, 252, 0.2); color: #c084fc; }
+.b-connecting { background: rgba(251, 191, 36, 0.2); color: #fbbf24; }
+.b-connected { background: rgba(52, 211, 153, 0.2); color: #34d399; }
+.b-requested { background: rgba(244, 114, 182, 0.2); color: #f472b6; }
+.b-failed { background: rgba(248, 113, 113, 0.2); color: #f87171; }
+.b-failed_server { background: rgba(251, 146, 60, 0.2); color: #fb923c; }
+.b-failed_quota { background: rgba(167, 139, 250, 0.2); color: #a78bfa; }
+.b-failed_channel { background: rgba(34, 211, 238, 0.2); color: #22d3ee; }
+
+.error-section { margin-top: 36px; }
+.error-section h2 { font-size: 1.15rem; font-weight: 800; margin-bottom: 16px; color: #fff; text-transform: uppercase; letter-spacing: 1px; }
+.error-list { display: flex; flex-direction: column; gap: 10px; }
+.error-item { background: rgba(10, 36, 62, 0.65); backdrop-filter: blur(12px); border: 1px solid var(--glass-border); border-radius: 12px; padding: 14px 18px; display: flex; align-items: center; gap: 14px; box-shadow: inset 0 1px 0 rgba(255,255,255,0.2); }
+.error-item .err-icon { font-size: 1.4rem; }
+.error-item .err-type { font-weight: 700; font-size: 0.9rem; min-width: 180px; color: #fff; }
+.error-item .err-count { font-size: 1.3rem; font-weight: 800; color: var(--primary); }
+.error-item .err-action { font-size: 0.75rem; padding: 4px 12px; border-radius: 99px; background: rgba(255,255,255,0.1); color: var(--text-muted); font-weight: 600; }
+
+.refresh-info { font-size: 0.78rem; color: var(--text-muted); margin-top: 16px; text-align: center; opacity: 0.8; }
+.toast { position: fixed; bottom: 24px; right: 24px; background: linear-gradient(180deg, #34d399, #059669); color: #fff; padding: 12px 22px; border-radius: 99px; font-weight: 800; font-size: 0.9rem; opacity: 0; transition: opacity 0.3s ease; z-index: 9999; box-shadow: 0 8px 24px rgba(52,211,153,0.4); }
+.toast.show { opacity: 1; }
+
+@media (max-width: 768px) {
+  .queue-container { padding: 14px; }
+  .flow-map { flex-direction: column; align-items: stretch; }
+  .flow-arrow { transform: rotate(90deg); margin: 6px auto; }
+  .flow-node { width: 100%; text-align: left; display: flex; flex-direction: column; gap: 4px; }
+  .stats-bar { grid-template-columns: repeat(2, 1fr); display: grid; }
+}
+</style>
+<style>
+@media (max-width: 768px) {
+  .topnav { flex-wrap: nowrap !important; padding: 4px 8px !important; -webkit-overflow-scrolling: touch; scrollbar-width: none; }
+  .topnav::-webkit-scrollbar { display: none; }
+  .queue-container { padding: 12px !important; }
+  h1 { font-size: 1.2rem; }
+  .toolbar { gap: 8px; }
+  .toolbar select, .toolbar button { padding: 8px 12px; font-size: 0.8rem; }
+  .stats-bar { gap: 8px; }
+  .stat-card { min-width: 100px; padding: 12px; }
+  .stat-card .num { font-size: 1.4rem; }
+  .flow-map { gap: 8px; padding: 10px 0; }
+  .flow-node { min-width: 110px; padding: 14px 10px; }
+  .flow-node .icon { font-size: 1.6rem; }
+  .flow-node .count { font-size: 1.2rem; }
+  .flow-arrow { font-size: 1.2rem; padding: 0 2px; }
+  .link-panel-body { max-height: 300px; }
+  .error-item { flex-direction: column; align-items: flex-start; gap: 8px; }
+  .error-item .err-type { min-width: auto; }
+  input, select { font-size: 16px !important; }
+}
+@media (max-width: 480px) {
+  .stat-card { min-width: 80px; padding: 10px 8px; }
+  .stat-card .num { font-size: 1.1rem; }
+  .stat-card .lbl { font-size: 0.65rem; }
+  .flow-node { min-width: 90px; padding: 10px 6px; }
+  .flow-node .icon { font-size: 1.3rem; margin-bottom: 4px; }
+  .flow-node .count { font-size: 1rem; }
+  .flow-node .name { font-size: 0.75rem; }
+  .flow-arrow { display: none; }
+  .flow-map { display: grid !important; grid-template-columns: repeat(3, 1fr); flex-direction: unset; }
+}
+</style>
+
+
+
+<style id="mobile-ux-tweaks">
+@media (max-width: 900px) {
+  .topnav, nav.topnav {
+    position: sticky !important; top: 0 !important; bottom: auto !important;
+    overflow-x: auto; -webkit-overflow-scrolling: touch; flex-wrap: nowrap;
+    padding: 6px 8px !important;
+  }
+  .nav-item { flex-shrink: 0; padding: 8px 12px !important; font-size: 0.78rem !important; min-height: 40px; }
+  input, textarea, select { font-size: 16px !important; }
+  button, .btn { min-height: 40px; }
+  table { display: block; overflow-x: auto; -webkit-overflow-scrolling: touch; }
+  .container, .wrap, main, .section { padding: 12px !important; max-width: 100% !important; }
+}
+</style>
+</head>
+<body>
+<div class="fa-bubbles-bg">
+  <div class="fa-bubble"></div>
+  <div class="fa-bubble"></div>
+  <div class="fa-bubble"></div>
+  <div class="fa-bubble"></div>
+  <div class="fa-bubble"></div>
+  <div class="fa-bubble"></div>
+  <div class="fa-bubble"></div>
+  <div class="fa-bubble"></div>
+</div>
+
+
+<nav class="topnav" id="mainTopNav">
+  <a href="#" id="nav-groups" class="nav-item">📍 Groups</a>
+  <a href="#" id="nav-queue" class="nav-item">🗺 Queue</a>
+  <a href="#" id="nav-graph" class="nav-item">📊 Graph</a>
+  <a href="#" id="nav-stats" class="nav-item">📈 Stats</a>
+</nav>
+<script>
+// Static navigation links: mark the current page active and route the Stats
+// pill to the dashboard toggle when already on the dashboard.
+(function(){
+  var p = String(window.location.port || "");
+  var on8000 = (p === "8000" || p === "");
+  var path = location.pathname || "/";
+  var el;
+  el = document.getElementById("nav-groups"); if (el) el.href = "/";
+  el = document.getElementById("nav-queue"); if (el) el.href = "/queue";
+  el = document.getElementById("nav-graph"); if (el) el.href = "/graph";
+
+  var st = document.getElementById("nav-stats");
+  if (st) {
+    if (on8000 && (path === "/" || path === "" || path === "/index.html")) {
+      st.href = "#";
+      st.onclick = function(e){ e.preventDefault(); if (window.toggleHeaderStats) toggleHeaderStats(); };
+    } else {
+      st.href = "/";
+    }
+  }
+  function active(id){ var e=document.getElementById(id); if(e) e.classList.add("active"); }
+  if (path.indexOf("queue") >= 0) active("nav-queue");
+  else if (path.indexOf("graph") >= 0) active("nav-graph");
+  else if (p === "8000" || p === "") active("nav-groups");
+})();
+</script>
+
+<div class="queue-container">
+  <h1>🗺 Link Queue Map</h1>
+  <div class="toolbar">
+    <select id="statusFilter">
+      <option value="">All Statuses</option>
+      <option value="pending">Pending</option>
+      <option value="processing">Processing</option>
+      <option value="requested">Requested</option>
+      <option value="connecting">Connecting</option>
+      <option value="connected">Connected</option>
+      <option value="failed">Failed</option>
+      <option value="failed_server">Failed Server</option>
+      <option value="failed_quota">Failed Quota</option>
+      <option value="failed_channel">Failed Channel</option>
+    </select>
+    <button class="btn-retry" onclick="retryServerErrors()">🔄 Retry Server Errors</button>
+    <button onclick="resetTransient()">♻️ Reset Transient</button>
+  </div>
+  <div class="stats-bar" id="statsBar"></div>
+  <div class="flow-map" id="flowMap"></div>
+
+  <div class="link-panel" id="linkPanel" style="display:none">
+    <div class="link-panel-header" onclick="toggleLinkPanel()">
+      <span id="linkPanelTitle">Link Details</span>
+      <span id="linkPanelToggle">&#9660;</span>
+    </div>
+    <div class="link-panel-body" id="linkPanelBody"></div>
+  </div>
+
+  <div class="error-section">
+    <h2>⚠️ Error Breakdown</h2>
+    <div class="error-list" id="errorList"></div>
+  </div>
+  <div class="refresh-info" id="refreshInfo">Loading...</div>
+</div>
+<div class="toast" id="toast"></div>
+
+<script>
+let _lastData = null;
+let _currentFilter = '';
+
+// Polls the aggregated queue stats only while the tab is visible. If a status
+// filter is open, its detail panel is refreshed in the same cycle.
+async function loadQueue() {
+  if (document.hidden) return;
+  try {
+    const r = await fetch('/api/queue?t=' + Date.now());
+    const d = await r.json();
+    _lastData = d;
+    renderStats(d);
+    renderFlow(d);
+    renderErrors(d);
+    document.getElementById('refreshInfo').textContent = 'Updated: ' + new Date().toLocaleTimeString() + ' · Auto-refresh 5s (when tab active)';
+    if(_currentFilter) loadLinkDetails(_currentFilter);
+  } catch(e) {
+    document.getElementById('refreshInfo').textContent = 'Error: ' + e.message;
+  }
+}
+
+// Fetch up to 50 links for a status bucket and render the slide-down panel.
+async function loadLinkDetails(status) {
+  try {
+    const r = await fetch('/api/queue/links?status=' + encodeURIComponent(status||'') + '&limit=50&t=' + Date.now());
+    const d = await r.json();
+    renderLinkPanel(status, d.links || []);
+  } catch(e) { console.error(e); }
+}
+
+function renderStats(d) {
+  const stats = [
+    {key:'pending',lbl:'Pending',cls:'s-pending',icon:'⏳'},
+    {key:'processing',lbl:'Processing',cls:'s-processing',icon:'⚙️'},
+    {key:'requested',lbl:'Requested',cls:'s-requested',icon:'📤'},
+    {key:'connecting',lbl:'Connecting',cls:'s-connecting',icon:'🔗'},
+    {key:'connected',lbl:'Connected',cls:'s-connected',icon:'✅'},
+    {key:'failed',lbl:'Failed',cls:'s-failed',icon:'❌'},
+    {key:'failed_server',lbl:'Server Offline',cls:'s-failed_server',icon:'🔌'},
+    {key:'failed_quota',lbl:'Quota Dead',cls:'s-failed_quota',icon:'📱'},
+    {key:'failed_channel',lbl:'Channels',cls:'s-failed_channel',icon:'📡'},
+  ];
+  document.getElementById('statsBar').innerHTML = stats.map(s =>
+    `<div class="stat-card ${s.cls}"><div class="num">${d[s.key]||0}</div><div class="lbl">${s.icon} ${s.lbl}</div></div>`
+  ).join('');
+}
+
+// Flow map keeps the happy-path stages on one line and appends a column of
+// error buckets that only render when their count is non-zero.
+function renderFlow(d) {
+  const nodes = [
+    {key:'pending',icon:'📥',name:'Discovered',desc:'New link found in messages',active:d.pending>0},
+    {key:'processing',icon:'⚙️',name:'Processing',desc:'/connect incognito sent',active:d.processing>0},
+    {key:'requested',icon:'📤',name:'Requested',desc:'Invitation sent, waiting',active:d.requested>0},
+    {key:'connecting',icon:'🔗',name:'Connecting',desc:'SMP handshake in progress',active:d.connecting>0},
+    {key:'connected',icon:'✅',name:'Connected',desc:'Joined! Extracting links',active:false},
+  ];
+  const errorNodes = [
+    {key:'failed',icon:'❌',name:'Failed',desc:'AUTH/BLOCKED/expired - never retry'},
+    {key:'failed_server',icon:'🔌',name:'Server Offline',desc:'Broker unreachable - manual retry only'},
+    {key:'failed_quota',icon:'📱',name:'Quota Dead',desc:'Profile abandoned - never retry'},
+    {key:'failed_channel',icon:'📡',name:'Channel',desc:'Need prepared-group command'},
+  ];
+  
+  let html = '';
+  nodes.forEach((n,i) => {
+    html += `<div class="flow-node ${n.key} ${n.active?'active':''}" onclick="filterByStatus('${n.key}')">
+      <div class="icon">${n.icon}</div><div class="name">${n.name}</div>
+      <div class="count">${d[n.key]||0}</div><div class="desc">${n.desc}</div></div>`;
+    if(i<nodes.length-1) html += '<div class="flow-arrow">&rarr;</div>';
+  });
+  
+  html += '<div class="flow-arrow" style="color:#ef4444">&#8627;</div>';
+  html += '<div style="display:flex;flex-direction:column;gap:8px">';
+  errorNodes.forEach(n => {
+    if((d[n.key]||0)>0) {
+      html += `<div class="flow-node ${n.key}" style="min-width:200px;text-align:left;padding:10px 15px" onclick="filterByStatus('${n.key}')">
+        <div style="display:flex;align-items:center;gap:8px">
+        <span style="font-size:1.2rem">${n.icon}</span>
+        <span class="name">${n.name}</span>
+        <span class="count" style="margin-left:auto">${d[n.key]||0}</span></div>
+        <div class="desc">${n.desc}</div></div>`;
+    }
+  });
+  html += '</div>';
+  document.getElementById('flowMap').innerHTML = html;
+}
+
+function filterByStatus(status) {
+  _currentFilter = status;
+  loadLinkDetails(status);
+}
+
+// Link rows come from server data: status/class and link text are escaped;
+// the link preview is truncated by CSS and clicking copies the full URL.
+function renderLinkPanel(status, links) {
+  const panel = document.getElementById('linkPanel');
+  const body = document.getElementById('linkPanelBody');
+  const title = document.getElementById('linkPanelTitle');
+  panel.style.display = 'block';
+  title.textContent = status.toUpperCase() + ' (' + links.length + ' links - tap to copy)';
+  if(!links.length) {
+    body.innerHTML = '<div style="color:var(--text-muted);text-align:center;padding:20px">No links available</div>';
+    return;
+  }
+  body.innerHTML = links.map(l => {
+    const statusClass = 'b-' + String(l.status||'pending').replace(/[^a-z0-9_-]/gi,'');
+    let errShort = '';
+    const failedStatuses = ['failed','failed_server','failed_quota','failed_channel','failed_bad_truncated'];
+    if(l.last_error && failedStatuses.includes(l.status)) {
+      const err = (l.last_error||'').toLowerCase();
+      if(err.includes('auth')) errShort = 'AUTH';
+      else if(err.includes('blocked') || err.includes('blockinfo')) errShort = 'BLOCKED';
+      else if(err.includes('quota')) errShort = 'QUOTA';
+      else if(err.includes('broker') || err.includes('sockserror') || err.includes('network')) errShort = 'NETWORK';
+      else if(err.includes('timeout')) errShort = 'TIMEOUT';
+      else if(err.includes('transaction')) errShort = 'TRANSACTION';
+      else if(err.includes('expired')) errShort = 'EXPIRED';
+      else if(err.includes('channel')) errShort = 'CHANNEL';
+      else if(err.includes('locked')) errShort = 'LOCKED';
+      else if(err.includes('group_left') || err.includes('left_or_removed')) errShort = 'GROUP LEFT';
+      else errShort = 'FAILED';
+    }
+    return `<div class="link-item" onclick="copyLink('${escapeJs(l.link||'')}')" title="Tap to copy">
+      <span class="badge ${escapeHtml(statusClass)}">${escapeHtml(l.status||'')}</span>
+      ${errShort ? '<span class="li-err">' + errShort + '</span>' : ''}
+      ${l.attempts ? '<span style="font-size:.7rem;color:var(--text-muted);margin-left:8px">attempts=' + l.attempts + '</span>' : ''}
+      <div class="li-link">${escapeHtml(l.link||'')}</div>
+    </div>`;
+  }).join('');
+}
+
+// HTML/JS escaping helpers for values interpolated into template strings and
+// inline onclick handlers. escapeJs is for single-quoted JS literals only.
+function escapeHtml(s){return String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
+function escapeJs(s){return String(s??'').replace(/\\/g,'\\\\').replace(/'/g,"\\'").replace(/\r?\n/g,' ');}
+
+// Prefer the async Clipboard API in secure contexts; fall back to a temporary
+// textarea + execCommand and finally a prompt for manual copy.
+function copyLink(link) {
+  if (navigator.clipboard && navigator.clipboard.writeText && window.isSecureContext) {
+    navigator.clipboard.writeText(link).then(() => showToast('Link copied!')).catch(() => fallbackCopyLink(link));
+  } else {
+    fallbackCopyLink(link);
+  }
+}
+function fallbackCopyLink(text) {
+  var ta = document.createElement('textarea');
+  ta.value = text;
+  ta.style.position = 'fixed'; ta.style.top = '0'; ta.style.left = '0';
+  ta.style.width = '2em'; ta.style.height = '2em'; ta.style.padding = '0';
+  ta.style.border = 'none'; ta.style.background = 'transparent'; ta.style.fontSize = '16px';
+  document.body.appendChild(ta);
+  ta.focus();
+  try { ta.select(); ta.setSelectionRange(0, text.length); } catch(e) {}
+  var ok = false;
+  try { ok = document.execCommand('copy'); } catch(e) {}
+  document.body.removeChild(ta);
+  if (ok) showToast('Link copied!');
+  else { try { window.prompt('Copy this link:', text); } catch(e) { showToast('Copy failed'); } }
+}
+
+function showToast(msg) {
+  const t = document.getElementById('toast');
+  t.textContent = msg;
+  t.classList.add('show');
+  setTimeout(() => t.classList.remove('show'), 1500);
+}
+
+function toggleLinkPanel() {
+  const body = document.getElementById('linkPanelBody');
+  const toggle = document.getElementById('linkPanelToggle');
+  if(body.style.display === 'none') {
+    body.style.display = 'block';
+    toggle.innerHTML = '&#9660;';
+  } else {
+    body.style.display = 'none';
+    toggle.innerHTML = '&#9654;';
+  }
+}
+
+function renderErrors(d) {
+  const errors = [
+    {type:'AUTH',count:d.errors?.auth||0,icon:'🔒',action:'Never retry'},
+    {type:'BLOCKED',count:d.errors?.blocked||0,icon:'🚫',action:'Never retry'},
+    {type:'BROKER NETWORK',count:d.failed_server||0,icon:'🔌',action:'Manual retry only'},
+    {type:'SMP QUOTA',count:d.failed_quota||0,icon:'📱',action:'Never retry'},
+    {type:'CHANNEL',count:d.failed_channel||0,icon:'📡',action:'Retry when implemented'},
+    {type:'EXPIRED',count:d.errors?.expired||0,icon:'⌛',action:'Never retry'},
+    {type:'TIMEOUT',count:d.errors?.timeout||0,icon:'⏱️',action:'Auto-retry'},
+    {type:'TRANSACTION',count:d.errors?.transaction||0,icon:'💥',action:'Auto-retry + zombie restart'},
+    {type:'NETWORK',count:d.errors?.network||0,icon:'🌐',action:'Auto-retry'},
+  ];
+  document.getElementById('errorList').innerHTML = errors
+    .filter(e=>e.count>0)
+    .map(e=>`<div class="error-item">
+      <span class="err-icon">${e.icon}</span>
+      <span class="err-type">${e.type}</span>
+      <span class="err-count">${e.count}</span>
+      <span class="err-action">${e.action}</span>
+    </div>`).join('') || '<div style="color:var(--text-muted);text-align:center;padding:20px">No errors 🎉</div>';
+}
+
+// Both action buttons POST /api/transient-reset; that endpoint re-queues
+// processing/error rows with timeout/network/socket/locked/transaction errors
+// (the dedicated /api/retry-server-errors endpoint for failed_server is not
+// used by this page).
+async function retryServerErrors() {
+  if(!confirm('Retry all failed_server links (1 attempt each)?')) return;
+  try {
+    const r = await fetch('/api/transient-reset', {method:'POST'});
+    const d = await r.json();
+    showToast('Reset ' + d.reset + ' links');
+    loadQueue();
+  } catch(e) { showToast('Error: ' + e.message); }
+}
+
+async function resetTransient() {
+  if(!confirm('Reset transient links (timeout/network/locked)?')) return;
+  try {
+    const r = await fetch('/api/transient-reset', {method:'POST'});
+    const d = await r.json();
+    showToast('Reset ' + d.reset + ' links');
+    loadQueue();
+  } catch(e) { showToast('Error: ' + e.message); }
+}
+
+document.getElementById('statusFilter').addEventListener('change', (e) => {
+  if(e.target.value) filterByStatus(e.target.value);
+  else { _currentFilter = ''; document.getElementById('linkPanel').style.display = 'none'; }
+});
+
+// 5s polling lifecycle: stop when the tab is hidden and resume immediately on
+// visibility return so background tabs do not generate requests.
+let _interval = null;
+function startPolling() {
+  if(!_interval) { loadQueue(); _interval = setInterval(loadQueue, 5000); }
+}
+function stopPolling() { if(_interval) { clearInterval(_interval); _interval = null; } }
+
+document.addEventListener('visibilitychange', () => {
+  document.hidden ? stopPolling() : startPolling();
+});
+
+startPolling();
+</script>
+</body>
+</html>

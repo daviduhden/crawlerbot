@@ -1,0 +1,521 @@
+version: "3.8"
+
+# crawlerbot — container topology
+#
+# Network isolation is part of the Tor fail-closed guarantee:
+#   egress          regular bridge — ONLY the tor container is attached
+#   simplex_scraper internal network — tor + simplex-cli (scraper profile)
+#   simplex_frontend internal network — tor + simplex-cli-frontend
+#   db              internal network — postgres + crawlerbot components only
+#   web             internal network — web-ui only (no external route)
+#
+# simplex-cli / simplex-cli-frontend have NO default route to clearnet:
+# their only network attachments are internal networks. All SimpleX traffic
+# therefore MUST traverse the tor SOCKS5 proxy; if Tor is down the CLI
+# cannot fall back to a direct connection. The bot containers share the
+# network namespace of their CLI (network_mode: service:...) and reach it
+# over loopback only.
+#
+# Storage: crawlerbot, SimpleX Chat scraper, and SimpleX Chat frontend each
+# have a separate PostgreSQL database and least-privilege role. PostgreSQL is
+# reachable only on the internal db network (no published port).
+# Named volumes persist Tor state and PostgreSQL data; host bind mounts under
+# ./simplex-data*, ./bot-data, ./logs* and ./secrets hold identity stores and
+# runtime state. Back up identity/DB data as secrets and never delete it to
+# force recovery.
+#
+# Secrets: ./secrets/* files (mode 0600, gitignored) are mounted read-only
+# into only the containers that need them; mounted this way they are not baked
+# into images or passed as plain environment values. Generate them with
+# ./setup.sh or see docs/POSTGRESQL.md.
+#
+# Explicit static IPs in 10.89.0.0/16 are referenced by environment variables
+# (TOR_HOST, DNS, DB hosts), so keep subnets and addresses aligned when editing.
+# All services run read-only with capabilities dropped (tor re-adds only
+# NET_BIND_SERVICE for DNS port 53), no-new-privileges, tmpfs /tmp (where
+# needed), non-root userns keep-id and resource limits.
+
+services:
+
+  # ─── PostgreSQL 17 (separate databases/roles per component) ──
+  # Official alpine image runs as UID/GID 70 (kept via userns_mode keep-id);
+  # read_only rootfs is backed by tmpfs for /tmp and the Unix socket dir.
+  # The command sets SCRAM password hashing/auth plus durable fsync/full-page-
+  # writes, UTC time and slow-statement logging. postgres-data is the database
+  # volume; ./postgres/init runs only on first initialization of an empty volume.
+  postgres:
+    image: postgres:17-alpine
+    container_name: crawlerbot-postgres
+    restart: unless-stopped
+    user: "70:70"
+    userns_mode: "keep-id:uid=70,gid=70"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    shm_size: 128mb
+    # Server tuning and security settings; password_encryption must match the
+    # SCRAM verifier check in postgres/init/01-databases.sh.
+    command:
+      - postgres
+      - -c
+      - shared_buffers=128MB
+      - -c
+      - max_connections=60
+      - -c
+      - fsync=on
+      - -c
+      - full_page_writes=on
+      - -c
+      - password_encryption=scram-sha-256
+      - -c
+      - log_min_duration_statement=1000
+      - -c
+      - timezone=UTC
+    networks:
+      db:
+        ipv4_address: 10.89.40.2
+    tmpfs:
+      - /tmp:size=32m,mode=1777
+      - /var/run/postgresql:size=16m,mode=1777
+    # Named data volume plus read-only init scripts and per-component secret
+    # files (mode 0600 on host, never logged). Init scripts create the roles
+    # and databases once; the host admin password initializes the superuser.
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+      - ./postgres/init:/docker-entrypoint-initdb.d:ro,Z
+      - ./secrets/postgres_admin_password:/run/secrets/postgres_admin_password:ro,Z
+      - ./secrets/crawlerbot_db_password:/run/secrets/crawlerbot_db_password:ro,Z
+      - ./secrets/simplex_scraper_db_password:/run/secrets/simplex_scraper_db_password:ro,Z
+      - ./secrets/simplex_frontend_db_password:/run/secrets/simplex_frontend_db_password:ro,Z
+    environment:
+      - POSTGRES_USER=postgres
+      - POSTGRES_DB=postgres
+      - POSTGRES_PASSWORD_FILE=/run/secrets/postgres_admin_password
+      - POSTGRES_INITDB_ARGS=--auth-host=scram-sha-256 --auth-local=trust
+    pids_limit: 256
+    mem_limit: 384m
+    cpus: 1.0
+    ulimits:
+      nofile:
+        soft: 2048
+        hard: 2048
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d postgres"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+
+  # ─── Tor SOCKS5 Proxy ───────────────────────────────────────
+  # The only service with an egress (clearnet) attachment. It also has a static
+  # address on each internal network so CLIs can use it for SOCKS and DNS.
+  # NET_BIND_SERVICE plus the unprivileged-port sysctl let the non-root tor
+  # process bind DNSPort 53; tor-data keeps Tor state across recreation.
+  # Healthcheck waits until local SOCKS 9050 accepts connections.
+  tor:
+    build:
+      context: .
+      dockerfile: Dockerfile.tor
+    container_name: crawlerbot-tor
+    restart: unless-stopped
+    networks:
+      simplex_scraper:
+        ipv4_address: 10.89.10.2
+      simplex_frontend:
+        ipv4_address: 10.89.20.2
+      egress: {}
+    userns_mode: "keep-id:uid=1000,gid=1000"
+    read_only: true
+    cap_drop:
+      - ALL
+    cap_add:
+      - NET_BIND_SERVICE
+    security_opt:
+      - no-new-privileges:true
+    sysctls:
+      - net.ipv4.ip_unprivileged_port_start=0
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+    volumes:
+      - tor-data:/var/lib/tor
+    pids_limit: 128
+    mem_limit: 256m
+    cpus: 0.5
+    ulimits:
+      nofile:
+        soft: 2048
+        hard: 2048
+    healthcheck:
+      test: ["CMD", "nc", "-z", "127.0.0.1", "9050"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+
+  # ─── SimpleX Chat CLI — scraper profile (built from pinned sources) ──
+  # Static internal IPs on simplex_scraper and db; dns points only to Tor's
+  # internal IP. depends_on only orders startup; entrypoint-cli.sh re-checks
+  # Tor and PostgreSQL fail-closed before starting simplex-chat.
+  # simplex-data is the scraper identity/files store (writable, back up);
+  # bot-data is shared read-write for bot outputs/zombie flags; the entrypoint
+  # script and DB password file are read-only mounts. The DSN omits the
+  # password; entrypoint loads it from SIMPLEX_DB_PASSWORD_FILE into PGPASSWORD.
+  simplex-cli:
+    build:
+      context: .
+      dockerfile: Dockerfile.simplex-cli
+    container_name: crawlerbot-cli
+    restart: unless-stopped
+    depends_on:
+      tor:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+    networks:
+      simplex_scraper:
+        ipv4_address: 10.89.10.3
+      db:
+        ipv4_address: 10.89.40.3
+    dns:
+      - 10.89.10.2
+    userns_mode: "keep-id:uid=1000,gid=1000"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+    volumes:
+      - ./simplex-data:/root/.simplex-bot:Z
+      - ./entrypoint-cli.sh:/entrypoint-cli.sh:ro,Z
+      - ./bot-data:/bot-data:Z
+      - ./secrets/simplex_scraper_db_password:/run/secrets/simplex_scraper_db_password:ro,Z
+    environment:
+      - LANG=C.UTF-8
+      - LC_ALL=C.UTF-8
+      - SIMPLEX_LOG_LEVEL=warn
+      - SIMPLEX_LOG_AGENT=0
+      - BOT_DISPLAY_NAME=crawlerbot
+      - TOR_HOST=10.89.10.2
+      - TOR_PORT=9050
+      - SIMPLEX_DB_BACKEND=postgres
+      - SIMPLEX_DATABASE_URL=postgresql://simplex_scraper@10.89.40.2:5432/simplex_scraper
+      - SIMPLEX_DB_HOST=10.89.40.2
+      - SIMPLEX_DB_PORT=5432
+      - SIMPLEX_DB_PASSWORD_FILE=/run/secrets/simplex_scraper_db_password
+      - SIMPLEX_SCHEMA_PREFIX=simplex_v1
+      - SIMPLEX_DB_POOL_SIZE=2
+      # Optional: custom SMP servers, e.g.
+      # - SMP_SERVERS=smp://<key>@smp.example.tld
+    pids_limit: 256
+    mem_limit: 512m
+    cpus: 1.0
+    ulimits:
+      nofile:
+        soft: 4096
+        hard: 4096
+    healthcheck:
+      test: ["CMD", "bash", "-c", "echo >/dev/tcp/127.0.0.1/5225"]
+      interval: 60s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+
+  # ─── Crawler Bot — scraper role (Python) ────────────────────
+  # Shares the scraper CLI's network namespace (loopback WS access, internal
+  # Tor/DB routes, no own clearnet interface). Code, migrations and locales are
+  # bind-mounted read-only over image copies; bot-data and logs are writable.
+  # Identity store is read-only to the bot. OSINT_ENABLED and REVIEW_INTRO_AUTO
+  # default off and require explicit operator opt-in.
+  crawler-bot:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: crawlerbot-scraper
+    restart: unless-stopped
+    depends_on:
+      simplex-cli:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+    network_mode: "service:simplex-cli"
+    userns_mode: "keep-id:uid=1000,gid=1000"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp:size=32m,mode=1777
+    volumes:
+      - ./bot-data:/app/data:Z
+      - ./logs:/app/logs:Z
+      - ./simplex-data:/app/simplex-data:ro,Z
+      - ./bot.py:/app/bot.py:ro,Z
+      - ./simplex_link_parser.py:/app/simplex_link_parser.py:ro,Z
+      - ./security_utils.py:/app/security_utils.py:ro,Z
+      - ./net_utils.py:/app/net_utils.py:ro,Z
+      - ./config.py:/app/config.py:ro,Z
+      - ./db.py:/app/db.py:ro,Z
+      - ./i18n.py:/app/i18n.py:ro,Z
+      - ./managed_links.py:/app/managed_links.py:ro,Z
+      - ./migrations:/app/migrations:ro,Z
+      - ./locales:/app/locales:ro,Z
+      - ./secrets/crawlerbot_db_password:/run/secrets/crawlerbot_db_password:ro,Z
+    environment:
+      - SIMPLEX_WS_URL=ws://127.0.0.1:5225
+      - BOT_ROLE=scraper
+      - BOT_DB_PATH=/app/data/crawler.db
+      - CRAWLER_DB_BACKEND=postgres
+      - CRAWLER_DATABASE_URL=postgresql://crawlerbot@10.89.40.2:5432/crawlerbot
+      - CRAWLER_DB_PASSWORD_FILE=/run/secrets/crawlerbot_db_password
+      - CRAWLER_DB_POOL_MAX=4
+      - OSINT_ENABLED=${OSINT_ENABLED:-0}
+      - REVIEW_INTRO_AUTO=${REVIEW_INTRO_AUTO:-0}
+      - BOT_LOG_LEVEL=INFO
+      - BOT_LOG_MAX_BYTES=26214400
+      - BOT_LOG_BACKUP_COUNT=2
+      - TOR_SOCKS_HOST=10.89.10.2
+      - TOR_SOCKS_PORT=9050
+    pids_limit: 128
+    mem_limit: 512m
+    cpus: 1.0
+    ulimits:
+      nofile:
+        soft: 4096
+        hard: 4096
+
+  # ─── SimpleX Chat CLI — public frontend profile ─────────────
+  # Mirrors the scraper CLI on its own internal network and WS port 5226, with
+  # a separate PostgreSQL database/role and frontend identity volume.
+  # bot-data/exports is shared read-write with the frontend bot for exports
+  # and zombie flags; identity data is bind-mounted from simplex-data-frontend.
+  simplex-cli-frontend:
+    build:
+      context: .
+      dockerfile: Dockerfile.simplex-cli
+    container_name: crawlerbot-cli-frontend
+    restart: unless-stopped
+    depends_on:
+      tor:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+    networks:
+      simplex_frontend:
+        ipv4_address: 10.89.20.3
+      db:
+        ipv4_address: 10.89.40.4
+    dns:
+      - 10.89.20.2
+    userns_mode: "keep-id:uid=1000,gid=1000"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+    volumes:
+      - ./simplex-data-frontend:/root/.simplex-bot:Z
+      - ./bot-data/exports:/app/shared-exports:Z
+      - ./entrypoint-cli.sh:/entrypoint-cli.sh:ro,Z
+      - ./secrets/simplex_frontend_db_password:/run/secrets/simplex_frontend_db_password:ro,Z
+    environment:
+      - LANG=C.UTF-8
+      - LC_ALL=C.UTF-8
+      - SIMPLEX_PORT=5226
+      - SIMPLEX_LOG_LEVEL=warn
+      - SIMPLEX_LOG_AGENT=0
+      - BOT_DISPLAY_NAME=crawlerbot
+      - TOR_HOST=10.89.20.2
+      - TOR_PORT=9050
+      - SIMPLEX_DB_BACKEND=postgres
+      - SIMPLEX_DATABASE_URL=postgresql://simplex_frontend@10.89.40.2:5432/simplex_frontend
+      - SIMPLEX_DB_HOST=10.89.40.2
+      - SIMPLEX_DB_PORT=5432
+      - SIMPLEX_DB_PASSWORD_FILE=/run/secrets/simplex_frontend_db_password
+      - SIMPLEX_SCHEMA_PREFIX=simplex_v1
+      - SIMPLEX_DB_POOL_SIZE=2
+    pids_limit: 256
+    mem_limit: 512m
+    cpus: 1.0
+    ulimits:
+      nofile:
+        soft: 4096
+        hard: 4096
+    healthcheck:
+      test: ["CMD", "bash", "-c", "echo >/dev/tcp/127.0.0.1/5226"]
+      interval: 60s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+
+  # ─── Crawler Bot — frontend role (Python) ───────────────────
+  # Shares the frontend CLI's network namespace; same read-only code/identity
+  # mounts as scraper, with its own log directory and shared-exports mount
+  # (EXPORT_DIR) for configured text exports.
+  crawler-bot-frontend:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: crawlerbot-frontend
+    restart: unless-stopped
+    depends_on:
+      simplex-cli-frontend:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+    network_mode: "service:simplex-cli-frontend"
+    userns_mode: "keep-id:uid=1000,gid=1000"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp:size=32m,mode=1777
+    volumes:
+      - ./bot-data:/app/data:Z
+      - ./logs-frontend:/app/logs:Z
+      - ./bot.py:/app/bot.py:ro,Z
+      - ./simplex_link_parser.py:/app/simplex_link_parser.py:ro,Z
+      - ./security_utils.py:/app/security_utils.py:ro,Z
+      - ./net_utils.py:/app/net_utils.py:ro,Z
+      - ./config.py:/app/config.py:ro,Z
+      - ./db.py:/app/db.py:ro,Z
+      - ./i18n.py:/app/i18n.py:ro,Z
+      - ./managed_links.py:/app/managed_links.py:ro,Z
+      - ./migrations:/app/migrations:ro,Z
+      - ./locales:/app/locales:ro,Z
+      - ./simplex-data-frontend:/app/simplex-data:ro,Z
+      - ./bot-data/exports:/app/shared-exports:Z
+      - ./secrets/crawlerbot_db_password:/run/secrets/crawlerbot_db_password:ro,Z
+    environment:
+      - SIMPLEX_WS_URL=ws://127.0.0.1:5226
+      - BOT_ROLE=frontend
+      - BOT_DB_PATH=/app/data/crawler.db
+      - CRAWLER_DB_BACKEND=postgres
+      - CRAWLER_DATABASE_URL=postgresql://crawlerbot@10.89.40.2:5432/crawlerbot
+      - CRAWLER_DB_PASSWORD_FILE=/run/secrets/crawlerbot_db_password
+      - CRAWLER_DB_POOL_MAX=4
+      - OSINT_ENABLED=${OSINT_ENABLED:-0}
+      - REVIEW_INTRO_AUTO=${REVIEW_INTRO_AUTO:-0}
+      - EXPORT_DIR=/app/shared-exports
+      - BOT_LOG_LEVEL=INFO
+      - BOT_LOG_MAX_BYTES=26214400
+      - BOT_LOG_BACKUP_COUNT=2
+    pids_limit: 128
+    mem_limit: 512m
+    cpus: 1.0
+    ulimits:
+      nofile:
+        soft: 4096
+        hard: 4096
+
+  # ─── Web Dashboard ──────────────────────────────────────────
+  # Internal web+db networks only; has no SimpleX CLI credentials or identity
+  # mounts, only crawlerbot's DB secret and bot-data. WEBUI_HOST=0.0.0.0 is
+  # internal to the container while the host port is bound to 127.0.0.1.
+  web-ui:
+    build:
+      context: .
+      dockerfile: Dockerfile.web
+    container_name: crawlerbot-web-ui
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      web:
+        ipv4_address: 10.89.30.2
+      db:
+        ipv4_address: 10.89.40.5
+    userns_mode: "keep-id:uid=1000,gid=1000"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp:size=32m,mode=1777
+    ports:
+      # Bound to host loopback only. Use an SSH tunnel or a TLS reverse proxy
+      # for remote access; configure WEBUI_PASSWORD or WEBUI_PASSWORD_FILE if
+      # non-loopback access is intentionally allowed.
+      - "127.0.0.1:8000:8000"
+    volumes:
+      - ./bot-data:/app/data:Z
+      - ./index.html:/app/index.html:ro,Z
+      - ./web_ui.py:/app/web_ui.py:ro,Z
+      - ./graph.html:/app/graph.html:ro,Z
+      - ./queue.html:/app/queue.html:ro,Z
+      - ./shared_styles.css:/app/shared_styles.css:ro,Z
+      - ./chart-lite.js:/app/chart-lite.js:ro,Z
+      - ./i18n.js:/app/i18n.js:ro,Z
+      - ./security_utils.py:/app/security_utils.py:ro,Z
+      - ./config.py:/app/config.py:ro,Z
+      - ./simplex_link_parser.py:/app/simplex_link_parser.py:ro,Z
+      - ./db.py:/app/db.py:ro,Z
+      - ./i18n.py:/app/i18n.py:ro,Z
+      - ./managed_links.py:/app/managed_links.py:ro,Z
+      - ./migrations:/app/migrations:ro,Z
+      - ./locales:/app/locales:ro,Z
+      - ./secrets/crawlerbot_db_password:/run/secrets/crawlerbot_db_password:ro,Z
+    environment:
+      - BOT_DB_PATH=/app/data/crawler.db
+      - CRAWLER_DB_BACKEND=postgres
+      - CRAWLER_DATABASE_URL=postgresql://crawlerbot@10.89.40.2:5432/crawlerbot
+      - CRAWLER_DB_PASSWORD_FILE=/run/secrets/crawlerbot_db_password
+      - CRAWLER_DB_POOL_MAX=4
+      - WEBUI_HOST=0.0.0.0
+      - WEBUI_PORT=8000
+      - OSINT_ENABLED=${OSINT_ENABLED:-0}
+      # Optional dashboard password for non-loopback clients (HTTP Basic auth).
+      # Without it, non-loopback requests are rejected (fail-closed).
+      # Prefer a secret file; using WEBUI_PASSWORD_FILE also requires adding a
+      # read-only volume mount for /run/secrets/webui_password in web-ui.
+      # - WEBUI_PASSWORD_FILE=/run/secrets/webui_password
+      # - WEBUI_PASSWORD=change-me
+    pids_limit: 128
+    mem_limit: 384m
+    cpus: 1.0
+    ulimits:
+      nofile:
+        soft: 2048
+        hard: 2048
+
+# Persistent named volumes: tor-data holds Tor client state/cache;
+# postgres-data holds all three PostgreSQL databases and must be backed up.
+volumes:
+  tor-data: {}
+  postgres-data: {}
+
+# Only egress has a clearnet default route and only tor joins it. All other
+# networks are internal (no external route); fixed subnets keep the static
+# container addresses referenced by service environment variables stable.
+networks:
+  egress: {}
+  simplex_scraper:
+    internal: true
+    ipam:
+      config:
+        - subnet: 10.89.10.0/24
+  simplex_frontend:
+    internal: true
+    ipam:
+      config:
+        - subnet: 10.89.20.0/24
+  web:
+    internal: true
+    ipam:
+      config:
+        - subnet: 10.89.30.0/24
+  db:
+    internal: true
+    ipam:
+      config:
+        - subnet: 10.89.40.0/24
