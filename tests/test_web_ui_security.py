@@ -64,6 +64,27 @@ class WebUiSecurityTests(unittest.TestCase):
         self.assertIsNone(web_ui._resolve_captcha_path("/app/data/../../etc/passwd"))
         self.assertIsNone(web_ui._resolve_captcha_path("/app/data/evil.svg"))
 
+    def test_avatar_path_traversal_and_symlink_rejected(self):
+        """Avatar helper stays inside AVATAR_DIR and rejects symlink escapes."""
+        import tempfile
+        from pathlib import Path
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "avatars"
+            outer = Path(tmp) / "outside.jpg"
+            root.mkdir()
+            outer.write_bytes(b"secret")
+            (root / "ok.jpg").write_bytes(b"image")
+            try:
+                (root / "link.jpg").symlink_to(outer)
+            except OSError:
+                pass
+            with mock.patch.object(web_ui, "AVATAR_DIR", str(root)):
+                self.assertIsNotNone(web_ui._safe_avatar_path("ok.jpg"))
+                self.assertIsNone(web_ui._safe_avatar_path("../outside.jpg"))
+                self.assertIsNone(web_ui._safe_avatar_path("link.jpg"))
+
     def test_export_has_explicit_fields(self):
         """Export contract is versioned/allowlisted and must not leak contact_id."""
         # Documented contract: public export format is versioned and only

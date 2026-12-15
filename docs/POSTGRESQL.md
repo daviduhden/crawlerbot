@@ -38,15 +38,20 @@ larger hosts.
 ## Python access layer
 
 When optional PostgreSQL is selected, `db.py` uses psycopg 3 + psycopg-pool
-with bounded pools (`CRAWLER_DB_POOL_MAX`,
-default 4), connection/statement/lock/idle-in-transaction timeouts,
-autocommit connections (the SQLite-compatible `commit()`/`rollback()` methods
-are no-ops), parameterized queries, hybrid rows (name and integer indexing),
-and SQL compatibility translation for legacy SQLite forms (`?` placeholders,
-`INSERT OR IGNORE`, `INSERT OR REPLACE`, `RETURNING id` for serial tables). Compatibility `datetime()`/`strftime()`
-functions are defined in migration 003 and store UTC text timestamps matching
-legacy semantics. Migrations are versioned, non-destructive and run under
-`pg_advisory_lock(hashtext('crawlerbot_migrations'))`.
+with bounded pools (`CRAWLER_DB_POOL_MAX`, default 4),
+connection/statement/lock/idle-in-transaction timeouts, autocommit connections
+by default (the SQLite-compatible `commit()`/`rollback()` methods are no-ops
+for single statements), parameterized queries, hybrid rows (name and integer
+indexing), and SQL compatibility translation for legacy SQLite forms (`?`
+placeholders, `INSERT OR IGNORE`, `INSERT OR REPLACE`, `RETURNING id` for serial
+tables; `executemany` omits `RETURNING id`). Multi-statement writes use
+`db.transaction(conn)` which opens an explicit psycopg transaction (`BEGIN`/
+`COMMIT`/rollback on error) while keeping ordinary reads autocommit. Migration
+003 defines UTC `datetime()`/`strftime()` compatibility functions. Migrations
+are versioned, non-destructive, applied per file atomically (file statements
+plus schema_migrations record) under `pg_advisory_lock(hashtext('crawlerbot_migrations'))`.
+Queries avoid SQLite-only `date()`/HAVING aliases and string-to-int CASTs;
+group-graph and rank queries use backend-neutral subqueries.
 
 ## Search and multilingual text
 
@@ -58,27 +63,35 @@ semantics and remain bounded/parameterized.
 
 ## Upstream SimpleX support
 
-At pinned snapshots:
-- SimpleX Chat commit `93d90fa1555a1a34fab40f4bd12aacbfe7a3a714` (v7.2.0.0) has
-  compile-time flag `client_postgres`. Default builds select SQLite/SQLCipher
-  (no flag); optional PostgreSQL builds use
+At pinned snapshots (GHC 9.14.2 / Cabal 3.16.1.0 line):
+- SimpleX Chat commit `abff4f5eae92cae39eaaca393a07462d74da7f12` (v7.2.0.0,
+  branch `master-914`) has compile-time flag `client_postgres`. Default builds
+  select SQLite/SQLCipher (no flag); optional PostgreSQL builds use
   `SIMPLEX_CLIENT_BACKEND=postgres` with
   `--constraint 'simplexmq +client_postgres' --constraint 'simplex-chat +client_postgres'`,
   CLI `-d postgresql://...`, `--schema-prefix`, `--pool-size`,
   `--create-schema`.
-- SimpleXMQ commit `81da81c90c2c6889937968bcce7d90b324b7d2f8` has
-  `client_postgres` (used by Chat) and `server_postgres` (smp-server/xftp).
+- SimpleXMQ commit `ab2e289de9d02ca229c26c05df2660c3075819e6` (v7.2.0.0,
+  GHC 9.14.2-only build) has `client_postgres` (used by Chat) and
+  `server_postgres` (smp-server/xftp). Its `cabal.project` pins
+  simplex-chat/postgresql-simple `b82b7742b052d6a8588e03552f35e6d32a6e6d5d`
+  so `postgresql-simple ==0.7.*` resolves with GHC 9.14 base 4.22 bounds.
   crawlerbot does not deploy SMP/XFTP; CI builds smp-server with
-  `+server_postgres` to verify upstream support. Default SimpleX builds use
-  the upstream SQLite/SQLCipher client store instead of `client_postgres`.
+  `+server_postgres` to verify upstream support. The manual CI matrix builds
+  both SQLite/SQLCipher and optional PostgreSQL client stores and smoke-tests
+  identity persistence for each (`simplex-integration` and
+  `simplex-integration-postgres`).
 - SimpleX Chat's `cabal.project` pins that exact simplexmq commit; do not
-  replace independently.
+  replace independently. Source builds require GHC 9.14.2 and Cabal 3.16.1.0
+  from the pinned GHCUP metadata commit; see `docs/BUILDING.md`.
 
 ## Migration and limits
 
 Use `migrate_sqlite_to_pg.py` for optional migration of crawlerbot's own
-SQLite DB (dry-run first; read-only source; idempotent ON CONFLICT DO NOTHING;
-verification; sequences).
+SQLite DB (dry-run first; percent-encoded read-only source URI; session
+advisory lock for the whole copy; idempotent ON CONFLICT DO NOTHING; per-batch
+transactions; sequences; count verification; optional password from
+`CRAWLER_DB_PASSWORD_FILE`; `--verify-only` is read-only).
 No official SQLite->PostgreSQL migration exists upstream for SimpleX Chat
 identity SQLite stores (upstream only provides pg2sqlite); do not convert them
 manually. PostgreSQL does not provide SQLCipher-equivalent application-level

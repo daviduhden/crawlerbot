@@ -13,10 +13,16 @@ Workflow:
    `./migrate_sqlite_to_pg.py --sqlite bot-data/crawler.db --postgres <DSN> --dry-run --report /tmp/migration-plan.json`
    Inspect tables, row counts, skipped columns and warnings.
 3. Apply to an empty/new PostgreSQL crawlerbot database (migrations run under
-   advisory lock; rows inserted transactionally per batch with
-   `ON CONFLICT DO NOTHING`; serial sequences advanced; target counts verified).
-4. Repeat the same command safely for resumption/idempotence; only counts lower
-   than source fail verification. Original SQLite file remains untouched.
+   advisory lock; a session advisory lock serializes the whole copy across
+   processes; rows inserted transactionally per batch with `ON CONFLICT DO
+   NOTHING`; serial sequences advanced; target row counts verified). The
+   source is opened via a percent-encoded `mode=ro` URI; optional
+   `CRAWLER_DB_PASSWORD_FILE` supplies the target password without putting it
+   in argv.
+4. Repeat the same command safely for resumption/idempotence; `--verify-only`
+   only compares counts and does not apply migrations. Only counts lower than
+   source fail verification (row contents/checksums are not compared). The
+   original SQLite file remains untouched; still back it up first.
 5. Keep the original SQLite backup until PostgreSQL operation is validated.
 
 The target role should own the optional crawlerbot PostgreSQL database. Do not

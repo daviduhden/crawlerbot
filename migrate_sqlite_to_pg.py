@@ -14,8 +14,8 @@ Known limitations:
 - Verification only checks target row count >= source row count; it does not
   compare row contents/checksums.
 - Batches commit individually with LIMIT/OFFSET pagination, so quiesce the
-  source database for a consistent snapshot; the transaction advisory lock is
-  released by the first batch commit.
+  source database for a consistent snapshot; a session-level advisory lock is
+  held for the whole copy and released in finally.
 - Existing rows with conflicting keys are skipped by ON CONFLICT DO NOTHING
   and are not overwritten.
 - --dry-run still requires a --postgres argument syntactically but does not
@@ -165,7 +165,14 @@ def main() -> int:
         )
         return 2
 
-    src = sqlite3.connect(f"file:{resolved}?mode=ro", uri=True, timeout=10)
+    # Build a percent-encoded read-only SQLite URI so unusual path characters
+    # cannot alter the URI query string.
+    try:
+        src_uri = resolved.as_uri()
+    except ValueError as exc:
+        print(f"ERROR: invalid SQLite source path: {exc}", file=sys.stderr)
+        return 2
+    src = sqlite3.connect(f"{src_uri}?mode=ro", uri=True, timeout=10)
     src.row_factory = sqlite3.Row
     existing = sqlite_tables(src)
     if not existing:
@@ -213,16 +220,41 @@ def main() -> int:
 
     import db as db_layer
 
-    db_layer.ensure_migrations()
-    pg = psycopg.connect(args.postgres, row_factory=dict_row, autocommit=False)
+    if args.verify_only:
+        # Verification must be strictly read-only; do not create/apply schema.
+        pass
+    else:
+        db_layer.ensure_migrations()
+    pg_kwargs: dict[str, Any] = {
+        "row_factory": dict_row,
+        "autocommit": False,
+        "application_name": "crawlerbot-migrate",
+    }
+    password_file = (os.environ.get("CRAWLER_DB_PASSWORD_FILE") or "").strip()
+    if password_file:
+        try:
+            pg_kwargs["password"] = (
+                Path(password_file).read_text(encoding="utf-8", errors="strict").strip()
+            )
+        except OSError as exc:
+            print(
+                f"ERROR: cannot read CRAWLER_DB_PASSWORD_FILE: {exc}",
+                file=sys.stderr,
+            )
+            src.close()
+            return 2
+    pg = psycopg.connect(args.postgres, **pg_kwargs)
+    migration_lock_held = False
     try:
         if not args.verify_only:
-            # Advisory transaction lock only covers this initial transaction:
-            # each batch commits below, releasing it after the first batch.
+            # Hold a session-level advisory lock for the whole copy so two
+            # migrations cannot run concurrently across batches/commits.
             with pg.cursor() as cur:
                 cur.execute(
-                    "SELECT pg_advisory_xact_lock(hashtext('crawlerbot_sqlite_migration'))"
+                    "SELECT pg_advisory_lock(hashtext('crawlerbot_sqlite_migration'))"
                 )
+            pg.commit()
+            migration_lock_held = True
             for table in list(report["tables"].keys()):
                 info = report["tables"][table]
                 with pg.cursor() as cur:
@@ -323,6 +355,18 @@ def main() -> int:
             )
         return 0 if all_ok else 1
     finally:
+        if migration_lock_held:
+            try:
+                with pg.cursor() as cur:
+                    cur.execute(
+                        "SELECT pg_advisory_unlock(hashtext('crawlerbot_sqlite_migration'))"
+                    )
+                pg.commit()
+            except (OSError, RuntimeError, sqlite3.Error, psycopg.Error):
+                try:
+                    pg.rollback()
+                except (OSError, RuntimeError, sqlite3.Error, psycopg.Error):
+                    pass
         src.close()
         pg.close()
         db_layer.close_pool()

@@ -17,8 +17,10 @@ or final diff review.
    non-destructive to persistent identities and cron-friendly.
 4. Keep dependencies pinned/justified; update manifests explicitly, never claim
    a version is latest without checking.
-5. Review the complete diff, run static validators, ensure no secrets/debug
-   placeholders/telemetry/TODO stubs remain.
+5. Review the complete diff (use whitespace-ignoring diff to separate formatting
+   from behavior), run static validators, ensure no secrets/debug placeholders/
+   telemetry/TODO stubs remain. Keep `sources/backups/` ignored and never
+   commit generated runtime/secret files.
 
 ## Relevant files
 All repository files; especially `docs/`, `README.md`, `AGENTS.md`,
@@ -33,8 +35,23 @@ report which jobs must validate the change.
 
 ## Checks and acceptance
 `validate-shell`, `validate-python`, `py_compile`, YAML/catalog checks,
-documentation consistency with implementation, clean diff review.
+`perl scripts/validate-agent-knowledge.pl --scope worktree` with
+`docs/agent-knowledge-validation.md`, documentation consistency with
+implementation, clean diff review.
 
 ## Limitations
 Documentation cannot substitute for dynamic/CI validation; mark unverified
 runtime behavior clearly. See `docs/DEVELOPMENT.md`, `docs/SECURITY.md`.
+
+## Maintenance & Continuous Learning
+
+Before completing a change in this scope, re-read this skill, the root
+`AGENTS.md` and any affected sibling skills. When repository layout, licensing, source-update tooling or validation commands change, update this skill and the relevant docs; keep changes small and review the full diff. Remove stale guidance and
+avoid duplicating rules owned by another skill. Report the reviewed and updated
+instruction files in the final **Agent & Skills Synchronization** summary.
+
+Run `perl scripts/validate-agent-knowledge.pl --scope worktree` for local
+changes or `--scope range --base <base-ref> --head HEAD` for committed ranges.
+The structural validator and its contract tests are shared across repositories;
+semantic relevance still requires review. See
+`docs/agent-knowledge-validation.md`.

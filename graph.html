@@ -627,7 +627,7 @@ function render(){
   let lh = '';
   for (let i = 0; i < labels.length; i++) {
     const p = ((vals[i] / D.total) * 100).toFixed(1);
-    lh += '<div class="legend-item"><span class="legend-dot" style="background:' + colors[i] + '"></span><span class="legend-label">' + labels[i] + '</span><span class="legend-count">' + vals[i] + '</span><span class="legend-pct">' + p + '%</span></div>';
+    lh += '<div class="legend-item"><span class="legend-dot" style="background:' + colors[i] + '"></span><span class="legend-label">' + escHtml(labels[i]) + '</span><span class="legend-count">' + vals[i] + '</span><span class="legend-pct">' + p + '%</span></div>';
   }
   document.getElementById('legend').innerHTML = lh;
 
@@ -647,8 +647,7 @@ function render(){
       const gn = l.group_name || '';
       const gnClass = gn ? 'lg' : 'lg nogroup';
       const gnText = gn || 'NO GROUP';
-      const jsLink = escHtml(JSON.stringify(String(l.link || '')));
-      h += '<div class="li" onclick="copyLink(' + jsLink + ')" title="Click to copy">';
+      h += '<div class="li" data-link="' + escHtml(l.link || '') + '" onclick="copyLink(this.dataset.link)" title="Click to copy">';
       h += '<span class="ls ' + sc2 + '">' + escHtml(l.status) + '</span>';
       h += '<span class="' + gnClass + '">' + escHtml(gnText) + '</span>';
       h += '<span class="lu">' + escHtml(l.link) + '</span>';

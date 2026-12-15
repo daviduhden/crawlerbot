@@ -1,9 +1,18 @@
 # Configuration
 
 Configuration is environment-driven in `podman-compose.yml` and validated at
-startup by `config.py`/`db.py`. Invalid security-critical values fail closed.
+startup by `config.py`/`db.py`. Invalid security-critical values fail closed
+(unknown booleans, NaN/infinite numbers, out-of-range limits, non-loopback WS
+URLs, contradictory backend selection). An empty integer/float value falls back
+to its default; an empty boolean falls back to its secure default rather than
+silently disabling a control. Out-of-range retention values are rejected.
 
 ## Core database (SQLite/SQLCipher default, PostgreSQL optional)
+
+crawlerbot's default store uses Python `sqlite3` (same SQLite format; not
+application-level SQLCipher-encrypted). SimpleX CLI profiles use the upstream
+SQLCipher-capable SQLite build by default. Protect database files with host or
+volume encryption and owner-only permissions.
 
 | Variable | Default | Description |
 |---|---|---|
@@ -27,7 +36,7 @@ and starting; the default stack does not require PostgreSQL.
 |---|---|---|
 | `SIMPLEX_CLIENT_BACKEND` | `sqlite` | Build arg: `sqlite` (SQLCipher-capable) or optional `postgres` (`+client_postgres`) |
 | `SIMPLEX_DB_BACKEND` | `sqlite` | Runtime store: `sqlite` (default) or optional `postgres` |
-| `SIMPLEX_DATABASE_URL` | required only for postgres | Per-profile database DSN, e.g. `postgresql://simplex_scraper@10.89.40.2:5432/simplex_scraper` |
+| `SIMPLEX_DATABASE_URL` | required only for postgres | Per-profile database DSN without an embedded password, e.g. `postgresql://simplex_scraper@10.89.40.2:5432/simplex_scraper`; passwords must use `SIMPLEX_DB_PASSWORD_FILE` |
 | `SIMPLEX_DB_PASSWORD_FILE` | unset | Optional PostgreSQL password file read by entrypoint into `PGPASSWORD` (never logged) |
 | `SIMPLEX_DB_HOST` / `SIMPLEX_DB_PORT` | from URL | Optional PostgreSQL readiness check target before starting CLI |
 | `SIMPLEX_SCHEMA_PREFIX` | `simplex_v1` | Upstream CLI PostgreSQL schema prefix (optional PostgreSQL mode) |
@@ -37,9 +46,13 @@ and starting; the default stack does not require PostgreSQL.
 
 SimpleX Chat is compiled from pinned sources with its default SQLite/SQLCipher
 store; building with `SIMPLEX_CLIENT_BACKEND=postgres` selects upstream
-`+client_postgres`. SimpleXMQ is pinned by its `cabal.project` commit.
-SimpleXMQ server components support `+server_postgres` (verified by CI build)
-but crawlerbot does not deploy SMP/XFTP servers.
+`+client_postgres`. SimpleXMQ is pinned by its `cabal.project` commit. The
+current pinned snapshots follow the upstream GHC 9.14.2 line
+(`simplex-chat` branch `master-914`, `simplexmq` commit `ab2e289...`) and
+require GHC 9.14.2 and Cabal 3.16.1.0 installed from pinned GHCUP metadata by
+`Dockerfile.simplex-cli`/CI. SimpleXMQ server components support
+`+server_postgres` (verified by CI build) but crawlerbot does not deploy
+SMP/XFTP servers.
 
 ## Bot, privacy and resources
 
@@ -52,10 +65,13 @@ but crawlerbot does not deploy SMP/XFTP servers.
 | `SOURCE_ARCHIVE_MAX_BYTES` | `8388608` | Optional cap for the `/source` GitHub archive download |
 | `SOURCE_ARCHIVE_CACHE_SECONDS` | `3600` | Cache lifetime for the fetched `/source` ZIP |
 | `SOURCE_COOLDOWN_SECONDS` | `3600` | Per-contact `/source` cooldown (0 disables) |
+| `SCRAPE_ONLY_CONTACT_IDS` | unset | Comma-separated contact IDs always treated as silent external crawlers |
 | `OSINT_ENABLED` | `0` | Opt-in member roster indexing and `/osint` + web member APIs |
 | `MEMBER_INDEX_ENABLED` | `1` | Secondary gate when OSINT enabled |
 | `OSINT_RETENTION_DAYS` | `90` | Retention for member data when enabled |
-| `DM_RETENTION_DAYS` | `30` | Retention for stored DMs |
+| `DM_RETENTION_DAYS` | `30` | Retention for stored DMs (0 keeps indefinitely) |
+| `MEDIA_RETENTION_DAYS` | `30` | Retention for received media copies in `/app/data/media-host` (0 disables pruning) |
+| `CAPTCHA_RETENTION_DAYS` | `7` | Retention for saved captcha capture images (0 disables pruning) |
 | `REVIEW_INTRO_AUTO` | `0` | Opt-in polite intro to pending groups |
 | `RATE_LIMITS_ENABLED` | `1` | Per-user rate limits |
 | `DM_WORKER_CONCURRENCY` / `DM_MAX_PENDING_TASKS` | `4` / `128` | Bounded direct-message processing |
@@ -78,7 +94,10 @@ but crawlerbot does not deploy SMP/XFTP servers.
 - Supported locales: `en-US` default, `es-ES`, `ru-RU`, `zh-Hans`. Web
   preference stored in `localStorage`; bot preference in `contacts.language`.
 - CSRF: mutating requests require `X-Requested-With: XMLHttpRequest` and
-  cross-origin `Origin` is rejected. CSP/security headers are enforced.
+  cross-origin `Origin` is rejected. CSP/security headers, `Cache-Control:
+  no-store` on API/HTML, request query/body limits (including chunked bodies)
+  and loopback-only binding are enforced; health/error responses avoid leaking
+  driver details.
 
 ## Optional PostgreSQL and secrets
 

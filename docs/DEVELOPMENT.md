@@ -20,10 +20,13 @@ python3 scripts/ci/check-compose.py podman-compose.yml
 The workflow is manual-only (`workflow_dispatch` is the sole trigger; no push,
 pull request, schedule or automatic execution). CI mirrors the static checks
 plus mypy/bandit/ShellCheck/Hadolint/YAML checks, PostgreSQL integration,
-source SimpleX build, isolated local SimpleX smoke and image build/isolation
-checks. Do not execute the workflow or test suites locally: all test execution
-is delegated to future manual CI runs. Prepare tests and report which manual CI
-jobs must validate them.
+matrix source builds for SimpleX SQLite/SQLCipher and PostgreSQL clients,
+isolated local SimpleX smoke tests for both backends and image
+build/isolation checks. Regression tests cover config bounds/NaN, CLI command
+builders, source ZIP validation, avatar traversal, transaction rollback and
+SQL translation. Do not execute the workflow or test suites locally: all test
+execution is delegated to future manual CI runs. Prepare tests and report which
+manual CI jobs must validate them.
 
 ## Database development
 

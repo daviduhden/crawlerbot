@@ -35,10 +35,23 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM
 mkdir -p "$WORK/files"
-# Hardcoded local test endpoint and non-production WebSocket port 55225; the
-# fixed port means concurrent local runs collide on the same host.
-DSN="postgresql://postgres:${PGPASSWORD:-postgres_test_password}@127.0.0.1:5432/simplex_test"
-PORT=55225
+# Ephemeral local test endpoint: choose a free loopback port so concurrent
+# runs on the same host do not collide. The test PostgreSQL password is passed
+# via PGPASSWORD, never embedded in the DSN/argv.
+DSN="postgresql://postgres@127.0.0.1:5432/simplex_test"
+export PGPASSWORD="${PGPASSWORD:-postgres_test_password}"
+PORT=$(python3 - <<'PYPORT'
+import socket
+s = socket.socket()
+s.bind(("127.0.0.1", 0))
+print(s.getsockname()[1])
+s.close()
+PYPORT
+)
+if ! [[ $PORT =~ ^[0-9]+$ ]]; then
+	echo "ERROR: could not allocate a local test port" >&2
+	exit 1
+fi
 SCHEMA="ci_$(date +%s)_$$"
 DB_PREFIX="$WORK/simplex"
 SQLCIPHER_KEY="ci-sqlcipher-test-key"
@@ -114,7 +127,7 @@ USER1=$(ws_cmd "/user")
 UID1=$(printf '%s' "$USER1" | python3 -c 'import json,sys; d=json.load(sys.stdin); print((d.get("user") or {}).get("userId", ""))')
 if [ -z "$UID1" ]; then
 	echo "No local user yet; creating profile on $BACKEND test store"
-	ws_cmd '/_create user {"displayName":"ci-bot"}' >/dev/null
+	ws_cmd '/_create user {"profile":{"displayName":"ci-bot","fullName":"","localAlias":""},"pastTimestamp":false,"userChatRelay":false}' >/dev/null
 	USER1=$(ws_cmd "/user")
 	UID1=$(printf '%s' "$USER1" | python3 -c 'import json,sys; d=json.load(sys.stdin); print((d.get("user") or {}).get("userId", ""))')
 fi

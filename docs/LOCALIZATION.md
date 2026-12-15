@@ -27,9 +27,13 @@ service is used and no user data is sent for translation.
 
 ## Validation and adding keys
 
-`i18n.validate_catalogs()` checks JSON validity, key parity and placeholder
-parity; CI runs it. Add the English key first, then translations with identical
-placeholder names; never put HTML/untrusted templating in catalog strings.
+`i18n.validate_catalogs()` checks JSON validity, key parity, exact placeholder
+multiplicities and format-string validity (without executing interpolation);
+CI runs it. Add the English key first, then translations with identical
+placeholder names and counts; never put HTML/untrusted templating in catalog
+strings. Bot command, search/browse, notification, OSINT and result-formatting
+responses use the per-contact locale; errors, logs and the WebUI's own
+dynamic labels remain English (static UI labels use `locales/*.json`).
 Search normalization uses Unicode NFKD and bounded substring/regex matching;
 CJK segmentation is not assumed from PostgreSQL dictionaries. Date/number
 formatting should use locale-aware client/API formatting when added; database

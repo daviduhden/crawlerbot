@@ -60,8 +60,20 @@ def socks5_connect(
     reply version/status, drains the bound-address bytes, and closes the
     socket on any failure before re-raising.
     """
+    try:
+        proxy_port_num = int(proxy_port)
+    except (TypeError, ValueError) as exc:
+        raise SocksError("invalid proxy port") from exc
+    if not (1 <= proxy_port_num <= 65535):
+        raise SocksError("invalid proxy port")
+    try:
+        target_port_num = int(target_port)
+    except (TypeError, ValueError) as exc:
+        raise SocksError("invalid target port") from exc
+    if not (1 <= target_port_num <= 65535):
+        raise SocksError("invalid target port")
     proxy_addr = host_resolver(proxy_host) if host_resolver else proxy_host
-    sock = socket.create_connection((proxy_addr, int(proxy_port)), timeout=timeout)
+    sock = socket.create_connection((proxy_addr, proxy_port_num), timeout=timeout)
     try:
         sock.settimeout(timeout)
         sock.sendall(b"\x05\x01\x00")  # version 5, 1 method, no auth
@@ -73,7 +85,7 @@ def socks5_connect(
         if len(host_bytes) > 255:
             raise SocksError("target hostname too long")
         request = struct.pack("!BB", 5, 1) + b"\x00\x03" + bytes([len(host_bytes)])
-        request += host_bytes + struct.pack("!H", int(target_port))
+        request += host_bytes + struct.pack("!H", target_port_num)
         sock.sendall(request)
         head = _recv_exact(sock, 4)
         if head[0] != 5:
@@ -148,11 +160,22 @@ def http_get_via_socks(
     parsed = urllib.parse.urlsplit(url)
     if parsed.scheme != "https" or not parsed.hostname:
         raise SocksError("only https URLs are allowed")
+    if parsed.username is not None or parsed.password is not None:
+        raise SocksError("credentials in URLs are not allowed")
     host = parsed.hostname
-    port = parsed.port or 443
+    if any(ch in host for ch in "\r\n\x00"):
+        raise SocksError("invalid characters in URL host")
+    try:
+        port = parsed.port or 443
+    except ValueError as exc:
+        raise SocksError("invalid URL port") from exc
+    if not (1 <= int(port) <= 65535):
+        raise SocksError("invalid URL port")
     path = parsed.path or "/"
     if parsed.query:
         path += "?" + parsed.query
+    if any(ch in path for ch in ("\r", "\n", "\x00")):
+        raise SocksError("invalid characters in URL path")
 
     raw = socks5_connect(proxy_host, int(proxy_port), host, port, timeout=timeout)
     try:
@@ -170,14 +193,15 @@ def http_get_via_socks(
             sock.sendall(req)
             chunks = []
             total = 0
+            # Leave bounded headroom for HTTP headers and chunk framing while
+            # still enforcing the decoded body limit below.
+            raw_limit = max_bytes + max(65536, max_bytes // 16)
             while True:
                 chunk = sock.recv(65536)
                 if not chunk:
                     break
                 total += len(chunk)
-                # Leave headroom for HTTP headers/chunk framing while still
-                # enforcing the decoded body limit below.
-                if total > max_bytes + 65536:
+                if total > raw_limit:
                     raise SocksError("response exceeds size limit")
                 chunks.append(chunk)
         finally:
@@ -207,6 +231,14 @@ def http_get_via_socks(
     transfer_encoding = headers.get(b"transfer-encoding", b"")
     if b"chunked" in transfer_encoding:
         return _decode_chunked_body(body, max_bytes)
+    content_length = headers.get(b"content-length")
+    if content_length:
+        try:
+            declared = int(content_length.decode("ascii"))
+        except (UnicodeDecodeError, ValueError) as exc:
+            raise SocksError("invalid Content-Length") from exc
+        if declared < 0 or declared > max_bytes:
+            raise SocksError("response exceeds size limit")
     if len(body) > max_bytes:
         raise SocksError("response exceeds size limit")
     return body

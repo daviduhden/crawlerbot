@@ -11,6 +11,11 @@ connection/secret/role configuration.
 ## Procedure
 1. Check `db.py` translation rules (`?` placeholders, `INSERT OR IGNORE/REPLACE`,
    compatibility `datetime`/`strftime` functions in `003_sqlite_compat_functions.sql`).
+   Use `db.transaction(conn)` for multi-statement writes; migrations apply each
+   versioned file and its schema_migrations record atomically under an advisory
+   lock; never use `SELECT` aliases in `HAVING` or SQLite-only `date()` functions.
+   `executemany` batches omit `RETURNING id`. Kill unused SQLite-only helpers
+   only when parity is preserved.
 2. Keep SQLite/SQLCipher as the default and test both bot backends in manual CI; add non-destructive versioned SQL under `migrations/postgres/`; never edit an
    applied migration. Use `BIGSERIAL` ids, explicit constraints/indexes and UTC
    text timestamps matching existing semantics.
@@ -42,3 +47,16 @@ schema/search/managed-link/bot tests passing on disposable PostgreSQL.
 ## Limitations
 Compatibility functions emulate UTC text timestamps; non-ASCII full-text
 segmentation needs PostgreSQL/user validation per language. See docs.
+
+## Maintenance & Continuous Learning
+
+Before completing a change in this scope, re-read this skill, the root
+`AGENTS.md` and any affected sibling skills. When SQL translation, migrations, roles, pools or optional PostgreSQL SimpleX flags change, update this skill and `docs/POSTGRESQL.md`/`docs/MIGRATION.md`. Remove stale guidance and
+avoid duplicating rules owned by another skill. Report the reviewed and updated
+instruction files in the final **Agent & Skills Synchronization** summary.
+
+Run `perl scripts/validate-agent-knowledge.pl --scope worktree` for local
+changes or `--scope range --base <base-ref> --head HEAD` for committed ranges.
+The structural validator and its contract tests are shared across repositories;
+semantic relevance still requires review. See
+`docs/agent-knowledge-validation.md`.

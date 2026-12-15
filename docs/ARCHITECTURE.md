@@ -42,11 +42,17 @@ required.
 
 ## Storage and data flow
 
-- `db.py` defaults to SQLite/SQLCipher-compatible embedded storage via Python
-  `sqlite3`. Optional PostgreSQL uses psycopg 3 pools (bounded size,
-  statement/lock timeouts, autocommit, hybrid dict/index rows) plus a SQL
-  compatibility translator for legacy SQLite SQL. PostgreSQL migrations are
-  versioned in `migrations/postgres/` and applied under an advisory lock.
+- `db.py` defaults to SQLite embedded storage via Python `sqlite3` (the
+  SimpleX CLI profiles use their SQLCipher-capable SQLite build by default;
+  crawlerbot itself does not inject a SQLCipher key, so protect its DB file via
+  host/volume encryption). Optional PostgreSQL uses psycopg 3 pools (bounded size,
+  statement/lock timeouts, autocommit by default, hybrid dict/index rows) plus
+  a SQL compatibility translator for legacy SQLite SQL. Multi-statement writes
+  use `db.transaction(conn)` (`BEGIN IMMEDIATE` on SQLite, explicit transaction
+  on PostgreSQL); migrations are versioned in `migrations/postgres/`, applied
+  atomically per file under a session advisory lock. `executemany` batches omit
+  `RETURNING id`. PostgreSQL queries avoid SQLite-only `date()`/`HAVING` aliases
+  and backend-specific CASTs.
 - `migrations/postgres/001` defines crawlerbot tables; `002` managed links and
   language preference; `003` SQLite-compatible UTC `datetime()/strftime()`
   functions; `004` managed-link actions and group publication authorization.
@@ -55,7 +61,10 @@ required.
 - SimpleX Chat/SimpleXMQ manage their own SQLite/SQLCipher files or optional
   PostgreSQL schemas; crawlerbot never modifies those internal stores. Direct
   SQLite reads of CLI databases are disabled when crawlerbot uses PostgreSQL;
-  recovery then relies on official CLI APIs/events.
+  recovery then relies on official CLI APIs/events. CLI commands follow pinned
+  snapshot syntax (`/_delete item ... internal`, `/_join #gid`, structured
+  `/_send` JSON); worker factories cover frontend catch-up and scraper
+  index/captcha/repair backfill without duplicate concurrent writers.
 
 ## Search
 
@@ -92,7 +101,10 @@ CDN/fonts/tracking, local `chart-lite.js` for charts.
 
 ## Recovery
 
-`entrypoint-cli.sh` owns CLI process restarts with backoff; `ws_check.sh` uses
-flock/cooldown and verifies recovery; bot reconnects with jittered backoff and
-bounded DM/event queues; managed-link and command workers recover stale claims.
-No recovery script deletes databases, keys, WAL/SHM/journals or identity data.
+`entrypoint-cli.sh` owns CLI process restarts with backoff and validates
+numeric/enums before launching; `ws_check.sh` uses flock/cooldown and verifies
+recovery; `sx_watchdog.sh` keeps bounded logs/atomic state; bot reconnects with
+jittered backoff, bounded DM/event queues and tracked auxiliary tasks;
+managed-link/command workers recover stale claims; supervisor restarts slow
+down briefly to avoid hot crash loops. No recovery script deletes databases,
+keys, WAL/SHM/journals or identity data.

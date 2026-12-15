@@ -13,7 +13,8 @@ visibility and control over the crawl.
 
 - **SQLite/SQLCipher default backend** for crawlerbot and both SimpleX Chat
   profiles, with **optional PostgreSQL** (separate databases/roles, Compose
-  profile `postgres`, and CI tests for both bot backends).
+  profile `postgres`, transaction helper, and manual CI tests/builds for both
+  bot and SimpleX client backends).
 - **SimpleX Chat built from pinned source snapshots** with SQLCipher-capable
   SQLite by default; optional PostgreSQL uses upstream `+client_postgres`.
   SimpleXMQ is pinned at the exact commit required by SimpleX Chat's
@@ -26,7 +27,8 @@ visibility and control over the crawl.
 - **Internationalization**: English (en-US), Spanish (es-ES), Russian
   (ru-RU), Simplified Chinese (zh-Hans) for bot and web UI.
 - **Privacy-first defaults**: OSINT member indexing disabled by default,
-  bounded retention, explicit public export allowlist, no telemetry/CDN.
+  bounded retention (DMs/media/captchas/exports), validated `/source` ZIP
+  contents, explicit public export allowlist, no telemetry/CDN.
 - **Hardened containers**: rootless Podman, non-root UIDs, read-only rootfs,
   capability drop, no-new-privileges, resource limits, internal networks.
 - **Explicit optional SQLite-to-PostgreSQL migration tool** for crawlerbot's

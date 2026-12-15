@@ -38,6 +38,71 @@ SIMPLEX_DB_POOL_SIZE="${SIMPLEX_DB_POOL_SIZE:-2}"
 ts() { date -u '+%Y-%m-%dT%H:%M:%SZ'; }
 log() { echo "[$(ts)] [watchdog] $*" >&2; }
 
+# Validate numeric/enum options before they are interpolated into commands.
+case "$SIMPLEX_PORT_INNER" in
+"" | *[!0-9]*)
+	log "ERROR: SIMPLEX_PORT must be numeric"
+	exit 2
+	;;
+esac
+if [ "$SIMPLEX_PORT_INNER" -lt 1 ] || [ "$SIMPLEX_PORT_INNER" -gt 65535 ]; then
+	log "ERROR: SIMPLEX_PORT out of range"
+	exit 2
+fi
+case "$SIMPLEX_DB_PORT" in
+"" | *[!0-9]*)
+	log "ERROR: SIMPLEX_DB_PORT must be numeric"
+	exit 2
+	;;
+esac
+if [ "$SIMPLEX_DB_PORT" -lt 1 ] || [ "$SIMPLEX_DB_PORT" -gt 65535 ]; then
+	log "ERROR: SIMPLEX_DB_PORT out of range"
+	exit 2
+fi
+case "$TOR_PORT" in
+"" | *[!0-9]*)
+	log "ERROR: TOR_PORT must be numeric"
+	exit 2
+	;;
+esac
+if [ "$TOR_PORT" -lt 1 ] || [ "$TOR_PORT" -gt 65535 ]; then
+	log "ERROR: TOR_PORT out of range"
+	exit 2
+fi
+case "$TOR_HOST" in
+"" | *[!A-Za-z0-9._:-]*)
+	log "ERROR: TOR_HOST contains unsupported characters"
+	exit 2
+	;;
+esac
+case "$SIMPLEX_DB_POOL_SIZE" in
+"" | *[!0-9]*)
+	log "ERROR: SIMPLEX_DB_POOL_SIZE must be numeric"
+	exit 2
+	;;
+esac
+if [ "$SIMPLEX_DB_POOL_SIZE" -lt 1 ] || [ "$SIMPLEX_DB_POOL_SIZE" -gt 20 ]; then
+	log "ERROR: SIMPLEX_DB_POOL_SIZE must be between 1 and 20"
+	exit 2
+fi
+case "$SIMPLEX_SCHEMA_PREFIX" in
+"" | *[!A-Za-z0-9_]*)
+	log "ERROR: SIMPLEX_SCHEMA_PREFIX must contain only letters, digits and underscores"
+	exit 2
+	;;
+esac
+
+# Fail closed if the runtime DB selection does not match the store compiled
+# into the image (the build backend marker is baked into the runtime image).
+BUILD_BACKEND_FILE="${SIMPLEX_CLIENT_BACKEND_FILE:-/usr/local/share/simplex-chat.backend}"
+if [ -r "$BUILD_BACKEND_FILE" ]; then
+	BUILD_BACKEND=$(tr -d '[:space:]' <"$BUILD_BACKEND_FILE" 2>/dev/null || true)
+	if [ -n "$BUILD_BACKEND" ] && [ "$BUILD_BACKEND" != "$SIMPLEX_DB_BACKEND" ]; then
+		log "ERROR: SIMPLEX_DB_BACKEND=${SIMPLEX_DB_BACKEND} does not match built SimpleX client backend ${BUILD_BACKEND}"
+		exit 1
+	fi
+fi
+
 log "SimpleX CLI entrypoint starting (database dir: $DB_DIR, ws port: $SIMPLEX_PORT_INNER)"
 
 if [ "${CLEAN_CLI_SENT_ON_START:-0}" = "1" ]; then
@@ -52,6 +117,12 @@ if [ "$SIMPLEX_DB_BACKEND" = "postgres" ]; then
 		log "ERROR: SIMPLEX_DATABASE_URL is required when SIMPLEX_DB_BACKEND=postgres"
 		exit 1
 	fi
+	# Never put a password in process arguments: the DSN is passed to the CLI
+	# via argv, so require SIMPLEX_DB_PASSWORD_FILE for the secret instead.
+	if printf '%s' "$SIMPLEX_DATABASE_URL" | grep -Eiq '^[a-z][a-z0-9+.-]*://[^/@]*:[^@/]*@|(^|[?&])password='; then
+		log "ERROR: SIMPLEX_DATABASE_URL must not embed a password; use SIMPLEX_DB_PASSWORD_FILE"
+		exit 1
+	fi
 	if [ -n "${SIMPLEX_DB_PASSWORD_FILE:-}" ]; then
 		if [ ! -r "$SIMPLEX_DB_PASSWORD_FILE" ]; then
 			log "ERROR: cannot read SIMPLEX_DB_PASSWORD_FILE"
@@ -64,6 +135,12 @@ if [ "$SIMPLEX_DB_BACKEND" = "postgres" ]; then
 		# Extract host from postgresql://user@host:port/db without logging credentials.
 		SIMPLEX_DB_HOST=$(printf '%s' "$SIMPLEX_DATABASE_URL" | sed -E 's#^postgresql://[^@/]*@([^:/]+).*#\1#')
 	fi
+	case "$SIMPLEX_DB_HOST" in
+	"" | *[!A-Za-z0-9._:-]*)
+		log "ERROR: SIMPLEX_DB_HOST must be a valid host name or address"
+		exit 1
+		;;
+	esac
 elif [ "$SIMPLEX_DB_BACKEND" != "sqlite" ]; then
 	log "ERROR: unsupported SIMPLEX_DB_BACKEND=$SIMPLEX_DB_BACKEND (use postgres or sqlite)"
 	exit 1
@@ -110,13 +187,13 @@ trap on_shutdown TERM INT
 # image); they do not query or modify any SimpleX or PostgreSQL state.
 tor_tcp_ok() {
 	local ip="$1"
-	timeout 4 bash -c "echo >/dev/tcp/${ip}/${TOR_PORT}" 2>/dev/null
+	timeout 4 bash -c 'echo >/dev/tcp/"$1"/"$2"' _ "$ip" "$TOR_PORT" 2>/dev/null
 }
 
 postgres_tcp_ok() {
 	[ "$SIMPLEX_DB_BACKEND" = "postgres" ] || return 0
 	[ -n "$SIMPLEX_DB_HOST" ] || return 1
-	timeout 4 bash -c "echo >/dev/tcp/${SIMPLEX_DB_HOST}/${SIMPLEX_DB_PORT}" 2>/dev/null
+	timeout 4 bash -c 'echo >/dev/tcp/"$1"/"$2"' _ "$SIMPLEX_DB_HOST" "$SIMPLEX_DB_PORT" 2>/dev/null
 }
 
 # Optional PostgreSQL mode: keep the CLI stopped until PostgreSQL answers so a
@@ -184,39 +261,45 @@ while [ "$SHUTTING_DOWN" = "0" ]; do
 	log "Starting simplex-chat (db backend: ${SIMPLEX_DB_BACKEND})..."
 	# Note: --chat-item-ttl is not a CLI flag. Do NOT modify the CLI settings
 	# table via SQL; processed items are pruned through the official WebSocket
-	# API (_delete_chat_item) by bot.py's delete_worker.
+	# API (/_delete item <ref> <id> internal) by bot.py's delete_worker.
+	# Build argv without unquoted word-splitting of environment values.
 	if [ "$SIMPLEX_DB_BACKEND" = "postgres" ]; then
-		simplex-chat \
-			-p "${SIMPLEX_PORT_INNER}" \
+		set -- simplex-chat \
+			-p "$SIMPLEX_PORT_INNER" \
 			--host-mode public \
 			-d "$SIMPLEX_DATABASE_URL" \
 			--schema-prefix "$SIMPLEX_SCHEMA_PREFIX" \
 			--pool-size "$SIMPLEX_DB_POOL_SIZE" \
 			--create-schema \
 			--socks-proxy "${TOR_IP}:${TOR_PORT}" \
+			--socks-mode always \
 			--smp-proxy unprotected \
+			--smp-proxy-fallback no \
 			-q 8192 \
 			-y \
 			--files-folder "$FILES_DIR" \
-			--mute \
-			${SMP_SERVERS:+-s "${SMP_SERVERS}"} \
-			${BOT_DISPLAY_NAME:+--create-bot-display-name "$BOT_DISPLAY_NAME"} \
-			&
+			--mute
 	else
-		simplex-chat \
-			-p "${SIMPLEX_PORT_INNER}" \
+		set -- simplex-chat \
+			-p "$SIMPLEX_PORT_INNER" \
 			--host-mode public \
 			-d "$DB_DIR/chat" \
 			--socks-proxy "${TOR_IP}:${TOR_PORT}" \
+			--socks-mode always \
 			--smp-proxy unprotected \
+			--smp-proxy-fallback no \
 			-q 8192 \
 			-y \
 			--files-folder "$FILES_DIR" \
-			--mute \
-			${SMP_SERVERS:+-s "${SMP_SERVERS}"} \
-			${BOT_DISPLAY_NAME:+--create-bot-display-name "$BOT_DISPLAY_NAME"} \
-			&
+			--mute
 	fi
+	if [ -n "${SMP_SERVERS:-}" ]; then
+		set -- "$@" -s "$SMP_SERVERS"
+	fi
+	if [ -n "${BOT_DISPLAY_NAME:-}" ]; then
+		set -- "$@" --create-bot-display-name "$BOT_DISPLAY_NAME"
+	fi
+	"$@" &
 	CHAT_PID=$!
 	log "simplex-chat running as PID=$CHAT_PID"
 

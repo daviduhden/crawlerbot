@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
+from collections import Counter
 from pathlib import Path
 from typing import Any
 
@@ -79,9 +80,9 @@ def validate_catalogs() -> list[str]:
     """Return validation errors for locale catalogs (used by tests/CI).
 
     Every supported locale must exist, parse as a JSON object with string
-    values, and have exactly the same key set and placeholder sets as en-US.
-    Placeholder comparison is set-based (not multiplicity-aware) and error
-    lists are truncated per key set for readability.
+    values, and have exactly the same key set and placeholder multiplicities
+    as en-US. Both default and translated templates are also checked for
+    malformed literal braces without executing interpolation.
     """
     errors: list[str] = []
     try:
@@ -112,12 +113,23 @@ def validate_catalogs() -> list[str]:
             if not isinstance(value, str):
                 errors.append(f"{locale}:{key}: value must be a string")
                 continue
-            base_ph = set(_PLACEHOLDER_RE.findall(base.get(key, "")))
-            loc_ph = set(_PLACEHOLDER_RE.findall(value))
+            base_value = base.get(key, "")
+            base_ph = Counter(_PLACEHOLDER_RE.findall(base_value))
+            loc_ph = Counter(_PLACEHOLDER_RE.findall(value))
             if base_ph != loc_ph:
                 errors.append(
                     f"{locale}:{key}: placeholders differ from {DEFAULT_LOCALE}"
                 )
+            # Validate format strings without executing interpolation; literal
+            # braces not escaped as {{...}} would raise at runtime.
+            for template in (base_value, value):
+                try:
+                    template.format_map({name: "" for name in base_ph})
+                except (KeyError, ValueError, IndexError) as exc:
+                    errors.append(
+                        f"{locale}:{key}: invalid format placeholders ({type(exc).__name__})"
+                    )
+                    break
     return errors
 
 
@@ -207,6 +219,10 @@ def set_user_locale(conn: Any, contact_id: int, locale: str) -> str:
             conn.execute(upsert_sql, (cid, normalized))
         conn.commit()
     except (sqlite3.Error, AttributeError, KeyError, TypeError, ValueError):
+        try:
+            conn.rollback()
+        except (sqlite3.Error, AttributeError):
+            pass
         conn.execute(upsert_sql, (cid, normalized))
         conn.commit()
     return normalized

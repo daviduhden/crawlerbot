@@ -41,3 +41,16 @@ pass. Acceptance: clean static report with residual risks documented.
 Static analysis cannot prove SimpleX runtime/API compatibility, PostgreSQL
 semantics or container isolation; future manual CI runs must perform test and
 runtime validation.
+
+## Maintenance & Continuous Learning
+
+Before completing a change in this scope, re-read this skill, the root
+`AGENTS.md` and any affected sibling skills. When validators, static-check commands, CI jobs or residual-risk reporting change, update this skill and `docs/DEVELOPMENT.md`; never substitute static checks for dynamic CI evidence. Remove stale guidance and
+avoid duplicating rules owned by another skill. Report the reviewed and updated
+instruction files in the final **Agent & Skills Synchronization** summary.
+
+Run `perl scripts/validate-agent-knowledge.pl --scope worktree` for local
+changes or `--scope range --base <base-ref> --head HEAD` for committed ranges.
+The structural validator and its contract tests are shared across repositories;
+semantic relevance still requires review. See
+`docs/agent-knowledge-validation.md`.

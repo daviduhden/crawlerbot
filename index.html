@@ -1071,7 +1071,7 @@ function renderRichText(text) {
   return safe.replace(simplexLinkRe, (m) => {
     let href = m.startsWith('http://') || m.startsWith('https://') || m.startsWith('simplex:/') ? m : `https://${m}`;
     if (!/^(https?:\/\/|simplex:\/)/i.test(href)) return m;
-    return `<a href="${esc(href)}" target="_blank" rel="noopener noreferrer" style="color:var(--accent); word-break:break-all; text-decoration:none;">${m}</a>`;
+    return `<a href="${href}" target="_blank" rel="noopener noreferrer" style="color:var(--accent); word-break:break-all; text-decoration:none;">${m}</a>`;
   });
 }
 // Page-level UI state: only one chat (group or contact) is active at a time.
@@ -1471,7 +1471,7 @@ async function loadGroups() {
       }
 
       return `
-      <div class="contact-item ${isActive ? 'active' : ''}" onclick="openGroupChat(${g.group_id}, ${jsStr(g.name || '')})"
+      <div class="contact-item ${isActive ? 'active' : ''}" onclick="openGroupChat(${Number(g.group_id)}, ${jsStr(g.name || '')})"
            style="${(isLeft || g.status === 'duplicate') ? 'opacity:0.5;' : ''}${(g.multi_profile_count || 0) > 1 ? 'border-left:3px solid #a855f7; background:rgba(168,85,247,0.08);' : ''}">
         <div class="contact-avatar" style="${g.image_file ? `background-image:url('/api/avatar/group/${g.group_id}'); background-size:cover; background-position:center; cursor:pointer; color:transparent;` : `background: linear-gradient(135deg, hsl(${(g.group_id*47)%360},70%,45%), hsl(${(g.group_id*83+120)%360},70%,35%));`}" ${g.image_file ? `onclick="event.stopPropagation(); openAvatarModal('/api/avatar/group/${g.group_id}')"` : ''}>
           ${g.image_file ? '' : `<span style="font-size:1.1rem; font-weight:700; opacity:0.85; text-shadow:0 1px 3px rgba(0,0,0,0.4);">${esc((g.name||'?')[0].toUpperCase())}</span>`}
@@ -1761,16 +1761,16 @@ async function toggleGroupInfoPane(show) {
           <div style="width:56px; height:56px; border-radius:14px; flex-shrink:0; ${g.image_file ? `background-image:url('/api/avatar/group/${g.group_id}'); background-size:cover; background-position:center; cursor:pointer; border:1px solid var(--border);` : `background: linear-gradient(135deg, hsl(${(g.group_id*47)%360},70%,45%), hsl(${(g.group_id*83+120)%360},70%,35%)); display:flex; align-items:center; justify-content:center; font-size:1.4rem; font-weight:700; color:#fff; text-shadow:0 1px 3px rgba(0,0,0,0.4);`}" ${g.image_file ? `onclick="openAvatarModal('/api/avatar/group/${g.group_id}')"` : ''}>${g.image_file ? '' : esc((g.name||'?')[0].toUpperCase())}</div>
           <div style="min-width:0; flex:1;">
             <div style="font-weight:600; font-size:0.95rem; word-break:break-word;">${esc(g.name || 'Unknown')}</div>
-            <div style="font-size:0.75rem; color:var(--text-muted);">#${g.group_id}</div>
+            <div style="font-size:0.75rem; color:var(--text-muted);">#${esc(g.group_id)}</div>
           </div>
         </div>
         <div><b>Group ID:</b> ${g.group_id}</div>
         <div><b>Members:</b> ${(g.status === 'pending_review' || g.status === 'pending_approval' || g.status === 'connecting' || g.link_status === 'connecting') ? 'N/A' : (g.member_count_display ?? g.member_count ?? 0)}</div>
         <div><b>Activity (42h):</b> ${(g.status === 'pending_review' || g.status === 'pending_approval' || g.status === 'connecting' || g.link_status === 'connecting') ? 'N/A' : ((g.msg_42h_display ?? g.msg_42h ?? 0) + ' msgs')}</div>
-        <div><b>Status:</b> <span class="${(g.status === 'left' || g.status === 'deleted_by_creator') ? 'status-left' : (g.status === 'pending_review' || g.status === 'pending_approval' || g.status === 'connecting' || g.link_status === 'connecting' ? 'status-left' : 'status-active')}">${g.review_label || g.link_status || g.status}</span></div>
+        <div><b>Status:</b> <span class="${(g.status === 'left' || g.status === 'deleted_by_creator') ? 'status-left' : (g.status === 'pending_review' || g.status === 'pending_approval' || g.status === 'connecting' || g.link_status === 'connecting' ? 'status-left' : 'status-active')}">${esc(g.review_label || g.link_status || g.status)}</span></div>
         ${(g.status === 'pending_review' || g.status === 'pending_approval') ? `<div style="background:rgba(217,119,6,.15); border:1px solid var(--warning); padding:.5rem; border-radius:6px;"><b>Review state:</b> bot is waiting for admin review/approval. Group users/messages are intentionally shown as N/A until accepted.</div>` : ((g.status === 'connecting' || g.link_status === 'connecting') ? `<div style="background:rgba(14,165,233,.12); border:1px solid var(--accent); padding:.5rem; border-radius:6px;"><b>Connecting:</b> invitation sent / connection is still pending. Members and messages are N/A until SimpleX confirms the join.</div>` : '')}
         ${(g.likes > 0 || g.dislikes > 0) ? `<div><b>Rating:</b> 👍 ${g.likes || 0}  👎 ${g.dislikes || 0}</div>` : ""}
-        <div><b>Discovered:</b> ${g.discovered_at || 'unknown'}</div>
+        <div><b>Discovered:</b> ${esc(g.discovered_at || 'unknown')}</div>
         ${g.short_descr ? `<div><b>Short Descr:</b> <div style="white-space:pre-wrap; color:var(--text-muted); margin-top:0.25rem;">${renderRichText(g.short_descr)}</div></div>` : ''}
         ${g.description ? `<div><b>Description:</b><div style="white-space:pre-wrap; color:var(--text-muted); margin-top:0.25rem;">${renderRichText(g.description)}</div></div>` : ''}
         <div id="groupInfoProfilesSection" style="margin-top:0.5rem; display:flex; flex-direction:column; gap:0.25rem;">
@@ -1781,7 +1781,6 @@ async function toggleGroupInfoPane(show) {
           <b>Links:</b>
           <div style="color:var(--text-muted); font-size:0.8rem; margin-top:0.25rem;">⏳ Loading links...</div>
         </div>
-        <div id="groupInfoProfilesSection" style="margin-top:0.5rem; display:flex; flex-direction:column; gap:0.25rem;"></div>
         <div id="groupInfoMembersSection" style="margin-top:0.5rem;">
           <b>Members:</b> ${(g.status === 'pending_review' || g.status === 'pending_approval' || g.status === 'connecting' || g.link_status === 'connecting') ? 'N/A' : (g.member_count_display ?? g.member_count ?? 0)}
         </div>
@@ -1829,13 +1828,13 @@ async function toggleGroupInfoPane(show) {
               const canonMark = isCanon ? ' <span style="background:#fbbf24; color:#000; font-size:0.55rem; padding:0.05rem 0.3rem; border-radius:6px; font-weight:bold;">★ CURRENT</span>' : '';
               const statusColor = ['left','leaving'].includes(p.status) ? '#6b7280' : '#10b981';
               return `
-                <div style="background:var(--surface2); border:1px solid ${isCanon ? '#fbbf24' : 'var(--border)'}; border-radius:6px; padding:0.4rem; margin-top:0.4rem; cursor:pointer;" onclick="openGroupChat(${p.group_id}, ${jsStr(p.name || 'Group')})">
+                <div style="background:var(--surface2); border:1px solid ${isCanon ? '#fbbf24' : 'var(--border)'}; border-radius:6px; padding:0.4rem; margin-top:0.4rem; cursor:pointer;" onclick="openGroupChat(${Number(p.group_id)}, ${jsStr(p.name || 'Group')})">
                   <div style="display:flex; justify-content:space-between; align-items:center; font-size:0.75rem;">
-                    <span><b style="color:${roleColor};">[${role}]</b> ${esc(name)}${canonMark}</span>
-                    <span style="color:${statusColor}; font-size:0.7rem;">${status}</span>
+                    <span><b style="color:${roleColor};">[${esc(role)}]</b> ${esc(name)}${canonMark}</span>
+                    <span style="color:${statusColor}; font-size:0.7rem;">${esc(status)}</span>
                   </div>
                   <div style="font-size:0.65rem; color:var(--text-muted); margin-top:2px;">
-                    Entered: ${entered} · #${p.group_id}${p.link ? ' · ' + (p.link.startsWith('http') ? 'short link' : 'long link') : ''}
+                    Entered: ${esc(entered)} · #${esc(p.group_id)}${p.link ? ' · ' + (p.link.startsWith('http') ? 'short link' : 'long link') : ''}
                   </div>
                 </div>
               `;
@@ -1900,7 +1899,7 @@ async function toggleGroupInfoPane(show) {
 
             const renderLinkItem = (l, isDead) => {
               const srcLabel = l.source === 'primary' ? '🔗 Link' : l.source === 'alias' ? '🔗 Link' : '🔗 Link';
-              const discText = l.discovered ? ` (Found: ${formatLocalTime(l.discovered).split(' ')[0]})` : '';
+              const discText = l.discovered ? esc(` (Found: ${formatLocalTime(l.discovered).split(' ')[0]})`) : '';
               const deadBadge = isDead ? ` <span style="color:var(--danger); font-size:0.65rem;">💀 ${esc(l.last_error || 'dead').substring(0, 30)}</span>` : '';
               return `
                 <div style="background:${isDead ? 'rgba(153,27,27,0.08)' : 'var(--surface2)'}; border:1px solid ${isDead ? 'var(--danger)' : 'var(--border)'}; border-radius:6px; padding:0.4rem; margin-top:0.4rem;">
@@ -1971,7 +1970,7 @@ function renderFileAttachment(fileUrl) {
   const safeUrl = '/media/' + encodeURIComponent(filename);
   const lower = filename.toLowerCase();
   if (lower.endsWith('.png') || lower.endsWith('.jpg') || lower.endsWith('.jpeg') || lower.endsWith('.gif') || lower.endsWith('.webp')) {
-    return `<div style="margin-top:0.75rem;"><img src="${safeUrl}" loading="eager" decoding="sync" style="max-width:100%; max-height:500px; border-radius:8px; border:1px solid var(--border); display:block; cursor:pointer;" onload="if(this.closest('[data-msg-id]') && this.closest('.chat-messages-area') && this.closest('.chat-messages-area').dataset.scrollPendingBottom === '1') { this.closest('.chat-messages-area').scrollTop = this.closest('.chat-messages-area').scrollHeight; }" onclick="window.open('${safeUrl}')"></div>`;
+    return `<div style="margin-top:0.75rem;"><img src="${safeUrl}" data-media-url="${safeUrl}" loading="eager" decoding="sync" style="max-width:100%; max-height:500px; border-radius:8px; border:1px solid var(--border); display:block; cursor:pointer;" onload="if(this.closest('[data-msg-id]') && this.closest('.chat-messages-area') && this.closest('.chat-messages-area').dataset.scrollPendingBottom === '1') { this.closest('.chat-messages-area').scrollTop = this.closest('.chat-messages-area').scrollHeight; }" onclick="window.open(this.dataset.mediaUrl)"></div>`;
   } else if (lower.endsWith('.mp4') || lower.endsWith('.webm') || lower.endsWith('.ogg')) {
     return `<div style="margin-top:0.75rem;"><video src="${safeUrl}" controls style="max-width:100%; max-height:500px; border-radius:8px; border:1px solid var(--border); display:block;"></video></div>`;
   } else {
@@ -2102,7 +2101,7 @@ function renderMessages(msgs, chatType = null, chatId = null) {
 
   const flushBotGroup = () => {
     if (botGroup.length === 0) return;
-    const ts = formatLocalTime(botGroup[0].timestamp);
+    const ts = esc(formatLocalTime(botGroup[0].timestamp));
     const body = botGroup.map(m => {
       const fileHtml = renderFileAttachment(m.file_url);
       return `<div style="margin-bottom:0.75rem; border-bottom:1px solid var(--border); padding-bottom:0.5rem;">${renderRichText(m.text||'')}${fileHtml}</div>`;
@@ -2145,7 +2144,7 @@ function renderMessages(msgs, chatType = null, chatId = null) {
       const unreadClass = isUnread ? 'unread' : '';
       html += `
       <div class="msg ${unreadClass}" data-msg-id="${m.id}">
-        <div class="hdr"><span class="src">${esc(m.sender||'?')}</span><span class="ts">${formatLocalTime(m.timestamp)}</span></div>
+        <div class="hdr"><span class="src">${esc(m.sender||'?')}</span><span class="ts">${esc(formatLocalTime(m.timestamp))}</span></div>
         <div class="body">${renderRichText(m.text||'')}</div>
         ${renderFileAttachment(m.file_url)}
       </div>`;
@@ -2288,7 +2287,7 @@ async function loadRecentCommandsPane(force=false) {
       const safeName = esc(it.display_name || '?');
       const initial = (it.display_name || '?')[0].toUpperCase();
       const avatar = it.image_file
-        ? '<img src="/api/avatar/contact/' + it.contact_id + '" style="width:32px;height:32px;border-radius:50%;object-fit:cover;flex-shrink:0;" onerror="this.style.display=&#39;none&#39;"/>'
+        ? '<img src="/api/avatar/contact/' + Number(it.contact_id) + '" style="width:32px;height:32px;border-radius:50%;object-fit:cover;flex-shrink:0;" onerror="this.style.display=&#39;none&#39;"/>'
         : '<div style="width:32px;height:32px;border-radius:50%;background:linear-gradient(135deg,var(--primary),var(--accent));display:flex;align-items:center;justify-content:center;font-size:0.85rem;font-weight:700;color:var(--bg);flex-shrink:0;">' + esc(initial) + '</div>';
 
       let argHtml = '';
@@ -2304,7 +2303,7 @@ async function loadRecentCommandsPane(force=false) {
         argHtml = '<span style="color:var(--text-muted); font-family:monospace; font-size:0.75rem;">' + esc(args.slice(0, 90)) + '</span>';
       }
 
-      const tsStr = (it.timestamp || '').slice(0, 19).replace('T', ' ');
+      const tsStr = esc((it.timestamp || '').slice(0, 19).replace('T', ' '));
       const msgIdAttr = (typeof it.msg_id === 'number') ? it.msg_id : '';
       const onclickStr = 'openContactChatAt(' + Number(it.contact_id) + ', ' + jsStr(it.display_name || '?') + ', ' + (msgIdAttr || 'null') + ')';
       return '<div style="display:flex; align-items:center; gap:0.6rem; padding:0.45rem 0.55rem; border:1px solid var(--border); border-radius:6px; margin-bottom:0.35rem; cursor:pointer; background:var(--surface);" onmouseover="this.style.background=&#39;var(--surface2)&#39;" onmouseout="this.style.background=&#39;var(--surface)&#39;" onclick="' + onclickStr + '">' +
@@ -2388,6 +2387,15 @@ function updateContactsNavBadge(n) {
   if (n > 0) { b.textContent = n; b.style.display = 'inline-block'; }
   else { b.style.display = 'none'; }
 }
+// Encode the localStorage baseline map while bounding the query string so a
+// large mailbox cannot exceed the server's 16 KiB query limit.
+function baselineParam(lsMap) {
+  const keys = Object.keys(lsMap);
+  if (keys.length <= 250) return encodeURIComponent(JSON.stringify(lsMap));
+  const kept = {};
+  for (const k of keys.slice(0, 250)) kept[k] = lsMap[k];
+  return encodeURIComponent(JSON.stringify(kept));
+}
 // Nav badge: polls /api/contacts with the localStorage last_seen baseline map
 // and sums unread counts for all contacts except the currently open chat.
 async function refreshBadge() {
@@ -2401,9 +2409,13 @@ async function refreshBadge() {
         const cid = k.substring('last_seen_msg_id_contact_'.length);
         const v = parseInt(localStorage.getItem(k) || '0') || 0;
         if (v > 0) lsMap[cid] = Math.max(lsMap[cid] || 0, v);
+      } else if (k.startsWith('polled_last_msg_id_contact_')) {
+        const cid = k.substring('polled_last_msg_id_contact_'.length);
+        const v = parseInt(localStorage.getItem(k) || '0') || 0;
+        if (v > 0) lsMap[cid] = Math.max(lsMap[cid] || 0, v);
       }
     }
-    const lsParam = encodeURIComponent(JSON.stringify(lsMap));
+    const lsParam = baselineParam(lsMap);
     const r = await fetch('/api/contacts?limit=500&last_seen=' + lsParam);
     if (!r.ok) return;
     const contacts = await r.json();
@@ -2443,7 +2455,7 @@ async function loadContacts() {
         if (v > 0) lsMap[cid] = Math.max(lsMap[cid] || 0, v);
       }
     }
-    const lsParam = encodeURIComponent(JSON.stringify(lsMap));
+    const lsParam = baselineParam(lsMap);
     const r = await fetch('/api/contacts?last_seen=' + lsParam);
     if (!r.ok) throw new Error('HTTP ' + r.status);
     const contacts = await r.json();
@@ -2514,14 +2526,14 @@ function renderContactList(contacts) {
         if (cur === 0 && ctLast > 0) localStorage.setItem(k, String(ctLast));
       }
       return `
-      <div class="contact-item ${ct.contact_id===activeContact?'active':''} ${ct.closed_at?'closed':''}" onclick="openContactChat(${ct.contact_id}, ${jsStr(ct.display_name)})"
-           id="ct-item-${ct.contact_id}">
-        <div class="contact-avatar" style="${ct.image_file ? `background-image:url('/api/avatar/contact/${ct.contact_id}'); background-size:cover; background-position:center; color:transparent; cursor:pointer;` : ''}" onclick="${ct.image_file ? `event.stopPropagation(); openAvatarModal('/api/avatar/contact/${ct.contact_id}')` : ''}">${esc((ct.display_name||'?')[0].toUpperCase())}</div>
+      <div class="contact-item ${ct.contact_id===activeContact?'active':''} ${ct.closed_at?'closed':''}" onclick="openContactChat(${Number(ct.contact_id)}, ${jsStr(ct.display_name)})"
+           id="ct-item-${Number(ct.contact_id)}">
+        <div class="contact-avatar" style="${ct.image_file ? `background-image:url('/api/avatar/contact/${Number(ct.contact_id)}'); background-size:cover; background-position:center; color:transparent; cursor:pointer;` : ''}" onclick="${ct.image_file ? `event.stopPropagation(); openAvatarModal('/api/avatar/contact/${Number(ct.contact_id)}')` : ''}">${esc((ct.display_name||'?')[0].toUpperCase())}</div>
         <div class="contact-info">
           <div style="display:flex; justify-content:space-between; align-items:center;">
              <div style="display:flex; align-items:baseline; gap:0.35rem; min-width:0; flex:1;">
                <div class="name" style="${ct.accept_rank === 1 ? 'color: var(--success);' : ''}; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${esc(ct.display_name)}${ct.closed_at?'<span class="closed-badge">CLOSED</span>':''}</div>
-               <div style="font-size:0.65rem; color:var(--text-muted); white-space:nowrap;">${ct.last_msg_at ? relativeTime(ct.last_msg_at) : ''}</div>
+               <div style="font-size:0.65rem; color:var(--text-muted); white-space:nowrap;">${ct.last_msg_at ? esc(relativeTime(ct.last_msg_at)) : ''}</div>
              </div>
              ${unread > 0 ? `<div style="background:var(--primary); color:var(--bg); font-size:0.7rem; padding:0.1rem 0.45rem; border-radius:12px; font-weight:bold;">${unread}</div>` : ''}
           </div>
@@ -2670,14 +2682,14 @@ async function loadContactOSINT(displayName, containerId) {
           const lastDate = g.last_seen ? formatLocalTime(g.last_seen).split(' ')[0] : '—';
           return `
             <div style="background:var(--surface2); padding:0.55rem 0.65rem; border-radius:8px; border:1px solid var(--border); font-size:0.75rem; cursor:pointer; line-height:1.35;"
-                 onclick="switchTab('groups'); openGroupChat(${g.group_id}, ${jsStr(g.group_name||'')})">
+                 onclick="switchTab('groups'); openGroupChat(${Number(g.group_id)}, ${jsStr(g.group_name||'')})">
               <div style="display:flex; justify-content:space-between; align-items:center; gap:0.5rem;">
                 <span style="font-weight:600; color:var(--accent); overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${esc(g.group_name || 'Group #'+g.group_id)}</span>
                 <span style="font-size:0.65rem; color:${statusColor}; font-weight:bold; flex-shrink:0;">${statusText}</span>
               </div>
               <div style="color:var(--text-muted); font-size:0.65rem; margin-top:0.15rem; display:flex; justify-content:space-between; flex-wrap:wrap; gap:0.2rem;">
                 ${g.profileLabel ? `<span style="color:var(--primary); font-style:italic;">${esc(g.profileLabel)}</span>` : ''}
-                <span>Last seen: ${lastDate}</span>
+                <span>Last seen: ${esc(lastDate)}</span>
               </div>
             </div>
           `;
@@ -2710,13 +2722,13 @@ function toggleContactInfoPane(show) {
         ${ct.description ? `<div><b>Description:</b><div style="white-space:pre-wrap; color:var(--text-muted); margin-top:0.25rem;">${renderRichText(ct.description)}</div></div>` : ''}
         <div><b>Links contributed:</b> ${ct.links_count || 0}</div>
         <div><b>Ranked:</b> ${ct.accept_rank ? '✅ Yes' : '❌ No'}</div>
-        <div><b>Status:</b> ${closedAt ? '<span style="color:var(--error); font-weight:600;">🔴 CONNECTION CLOSED</span>' : (ignoredStatus ? '<span style="color:var(--error); font-weight:600;">🔇 IGNORED</span>' : '<span style="color:var(--success); font-weight:600;">🟢 ACTIVE</span>')}</div>${closedAt ? '<div><b>Closed at:</b> ' + new Date(closedAt + 'Z').toLocaleString() + '</div>' : ''}
+        <div><b>Status:</b> ${closedAt ? '<span style="color:var(--error); font-weight:600;">🔴 CONNECTION CLOSED</span>' : (ignoredStatus ? '<span style="color:var(--error); font-weight:600;">🔇 IGNORED</span>' : '<span style="color:var(--success); font-weight:600;">🟢 ACTIVE</span>')}</div>${closedAt ? '<div><b>Closed at:</b> ' + esc(new Date(closedAt + 'Z').toLocaleString()) + '</div>' : ''}
         <hr style="border:none; border-top:1px solid var(--border); margin:0.75rem 0;">
         <div style="font-weight:600; margin-bottom:0.4rem; color:var(--accent);">🔍 OSINT Group Presences:</div>
         <div id="${osintContainerId}"></div>
         <div style="display:flex; flex-direction:column; gap:0.5rem; margin-top:0.75rem; border-top:1px solid var(--border); padding-top:0.75rem;">
-          <button class="btn ${ignoreBtnClass} sm" onclick="toggleContactIgnore(${ct.contact_id})">${ignoreBtnLabel}</button>
-          <button class="btn secondary sm" onclick="toggleRateLimitExempt(${ct.contact_id})">${ct.rate_limit_exempt ? '🚦 Remove Rate-Limit Exemption' : '🚦 Exempt from Rate Limit'}</button>
+          <button class="btn ${ignoreBtnClass} sm" onclick="toggleContactIgnore(${Number(ct.contact_id)})">${ignoreBtnLabel}</button>
+          <button class="btn secondary sm" onclick="toggleRateLimitExempt(${Number(ct.contact_id)})">${ct.rate_limit_exempt ? '🚦 Remove Rate-Limit Exemption' : '🚦 Exempt from Rate Limit'}</button>
           <button class="btn danger sm" onclick="hideContact()">🚫 Hide Contact</button>
         </div>
       `;
@@ -2857,7 +2869,7 @@ async function loadFeed() {
     c.dataset.msgCount = msgs.length; c.dataset.lastId = lastId;
     c.innerHTML = msgs.map(m => `
       <div class="msg">
-        <div class="hdr"><span class="src">${esc(m.group_name || (m.group_id ? 'Group #' + m.group_id : (m.contact_name || 'DM')))}</span><span class="ts">${formatLocalTime(m.timestamp)}</span></div>
+        <div class="hdr"><span class="src">${esc(m.group_name || (m.group_id ? 'Group #' + m.group_id : (m.contact_name || 'DM')))}</span><span class="ts">${esc(formatLocalTime(m.timestamp))}</span></div>
         <div style="font-size:0.8rem; font-weight:600; color:var(--text-muted); margin-bottom:4px;">${esc(m.sender || '?')}</div>
         <div class="body">${renderRichText(m.text || '')}</div>
       </div>
@@ -3025,9 +3037,12 @@ async function searchMembers() {
       return;
     }
     resDiv.innerHTML = data.map(p => {
-      const name = esc(p.name || '?');
+      const rawName = p.name || '?';
+      const name = esc(rawName);
+      const initial = esc(rawName[0].toUpperCase());
       const bio = p.bio ? `<div style="font-size:0.82rem; color:var(--text); padding:0.5rem; background:var(--surface2); border-radius:6px; border:1px solid var(--border); margin:0.4rem 0;">${renderRichText(p.bio)}</div>` : `<div style="font-size:0.78rem; color:var(--text-muted); font-style:italic; margin:0.3rem 0;">(no bio)</div>`;
-      const pfp = p.image_file ? `<img src="/api/avatar/member-file/${encodeURIComponent(p.image_file)}" style="width:48px; height:48px; border-radius:50%; object-fit:cover; border:2px solid var(--border); flex-shrink:0; cursor:pointer;" onclick="openAvatarModal('/api/avatar/member-file/${encodeURIComponent(p.image_file)}')" onerror="this.style.display='none'"/>` : `<div style="width:48px; height:48px; border-radius:50%; background:linear-gradient(135deg,var(--primary),var(--accent)); display:flex; align-items:center; justify-content:center; font-weight:700; font-size:1.2rem; color:var(--bg); flex-shrink:0;">${name[0].toUpperCase()}</div>`;
+      const pfpUrl = '/api/avatar/member-file/' + encodeURIComponent(p.image_file || '').replace(/'/g, '%27');
+      const pfp = p.image_file ? `<img src="${pfpUrl}" data-avatar-url="${pfpUrl}" style="width:48px; height:48px; border-radius:50%; object-fit:cover; border:2px solid var(--border); flex-shrink:0; cursor:pointer;" onclick="openAvatarModal(this.dataset.avatarUrl)" onerror="this.style.display='none'"/>` : `<div style="width:48px; height:48px; border-radius:50%; background:linear-gradient(135deg,var(--primary),var(--accent)); display:flex; align-items:center; justify-content:center; font-weight:700; font-size:1.2rem; color:var(--bg); flex-shrink:0;">${initial}</div>`;
       const pfpBadge = p.has_image ? `<span style="font-size:0.65rem; color:var(--success);">📷 PFP captured</span>` : `<span style="font-size:0.65rem; color:var(--text-muted);">📷 No PFP</span>`;
       const bioBadge = p.has_bio ? `<span style="font-size:0.65rem; color:var(--success);">📝 Has bio</span>` : `<span style="font-size:0.65rem; color:var(--text-muted);">📝 No bio</span>`;
       // Dedupe groups by normalized name: avoids "The Commons (intro-inv)" + "The Commons (connected)"
@@ -3048,7 +3063,7 @@ async function searchMembers() {
         }
       }
       const groups = Array.from(_gmap.values());
-      const groupLinks = groups.map(g => `<a href="#" onclick="event.preventDefault(); switchTab('groups'); openGroupChat(${g.group_id}, ${jsStr(g.group_name||'')})" style="color:var(--accent); text-decoration:none; font-size:0.82rem; display:block; margin:0.4rem 0; padding:0.55rem 0.7rem; background:rgba(255,255,255,0.035); border:1px solid var(--border); border-radius:8px; line-height:1.35; overflow-wrap:anywhere;">${esc(g.group_name || 'Group #'+g.group_id)}</a>`).join('');
+      const groupLinks = groups.map(g => `<a href="#" onclick="event.preventDefault(); switchTab('groups'); openGroupChat(${Number(g.group_id)}, ${jsStr(g.group_name||'')})" style="color:var(--accent); text-decoration:none; font-size:0.82rem; display:block; margin:0.4rem 0; padding:0.55rem 0.7rem; background:rgba(255,255,255,0.035); border:1px solid var(--border); border-radius:8px; line-height:1.35; overflow-wrap:anywhere;">${esc(g.group_name || 'Group #'+g.group_id)}</a>`).join('');
       return `
         <div class="card" style="padding:1.1rem; margin-bottom:0.75rem;">
           <div style="display:flex; gap:0.75rem; align-items:flex-start;">
@@ -3383,14 +3398,14 @@ async function saveDmMaintenanceMessage() {
     });
     const d = await r.json();
     if (d.status === 'ok') {
-      result.innerHTML = '<span style="color:var(--success);">✓ Message saved. Maintenance mode state: ' + (d.enabled ? 'ON' : 'OFF') + '</span>';
+      result.textContent = '✓ Message saved. Maintenance mode state: ' + (d.enabled ? 'ON' : 'OFF');
       document.getElementById('dmMaintenanceMessage').dataset.userEdited = '';
       refreshDmMaintenanceBtn();
     } else {
-      result.innerHTML = '<span style="color:var(--danger);">✗ ' + (d.message || 'Failed') + '</span>';
+      result.textContent = '✗ ' + (d.message || 'Failed');
     }
   } catch(e) {
-    result.innerHTML = '<span style="color:var(--danger);">✗ Error: ' + e + '</span>';
+    result.textContent = '✗ Error: ' + e;
   } finally {
     btn.disabled = false;
     btn.textContent = '💾 Save message';
@@ -3415,15 +3430,15 @@ async function saveAndToggleDmMaintenance(enable) {
     });
     const d = await r.json();
     if (d.status === 'ok') {
-      result.innerHTML = '<span style="color:var(--success);">✓ Maintenance mode is now ' + (d.enabled ? 'ON' : 'OFF') + '</span>';
+      result.textContent = '✓ Maintenance mode is now ' + (d.enabled ? 'ON' : 'OFF');
       document.getElementById('dmMaintenanceMessage').dataset.userEdited = '';
       refreshDmMaintenanceModalState();
       refreshDmMaintenanceBtn();
     } else {
-      result.innerHTML = '<span style="color:var(--danger);">✗ ' + (d.message || 'Failed') + '</span>';
+      result.textContent = '✗ ' + (d.message || 'Failed');
     }
   } catch(e) {
-    result.innerHTML = '<span style="color:var(--danger);">✗ Error: ' + e + '</span>';
+    result.textContent = '✗ Error: ' + e;
   } finally {
     btn.disabled = false;
     btn.textContent = enable ? '🔧 Disable & Save' : '🔧 Enable & Save';
@@ -3475,15 +3490,15 @@ async function sendBroadcastDM() {
     });
     const data = await r.json();
     if (data.ok) {
-      result.innerHTML = '<span style="color:var(--success);">✓ ' + data.message + '</span>';
+      result.textContent = '✓ ' + (data.message || 'Queued');
       document.getElementById('broadcastText').value = '';
       // Start polling progress
       startBroadcastPolling();
     } else {
-      result.innerHTML = '<span style="color:var(--danger);">✗ ' + (data.error || 'Failed') + '</span>';
+      result.textContent = '✗ ' + (data.error || 'Failed');
     }
   } catch(e) {
-    result.innerHTML = '<span style="color:var(--danger);">✗ Error: ' + e + '</span>';
+    result.textContent = '✗ Error: ' + e;
   } finally {
     btn.disabled = false;
     btn.textContent = 'Send to all';

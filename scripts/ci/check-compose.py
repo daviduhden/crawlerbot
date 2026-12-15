@@ -109,6 +109,19 @@ def main() -> int:
             any("SIMPLEX_DB_BACKEND=" in str(e) and "sqlite" in str(e) for e in env),
             f"{name}: default SimpleX DB backend must be SQLite/SQLCipher",
         )
+        volumes = [str(v) for v in (svc.get("volumes") or [])]
+        require(
+            any("bot-data/exports" in v for v in volumes),
+            f"{name}: must share only the bot-data/exports subdirectory",
+        )
+        require(
+            not any(v.split(":", 1)[0].rstrip("/") == "./bot-data" for v in volumes),
+            f"{name}: must not mount the full bot-data directory",
+        )
+        require(
+            not any(v.split(":", 1)[0].rstrip("/") == "bot-data" for v in volumes),
+            f"{name}: must not mount the full bot-data directory",
+        )
     tor_nets = services.get("tor", {}).get("networks") or {}
     require("egress" in tor_nets, "tor must own the egress network attachment")
     require(

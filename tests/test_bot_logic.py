@@ -174,9 +174,16 @@ class BotLogicTests(unittest.TestCase):
         cols = {
             r[1] for r in conn.execute("PRAGMA table_info(submitted_links)").fetchall()
         }
+        tables = {
+            r[0]
+            for r in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'"
+            ).fetchall()
+        }
         conn.close()
         self.assertIn("next_attempt_at", cols)
         self.assertIn("last_attempt_at", cols)
+        self.assertIn("read_state", tables)
 
     def test_search_groups_parameterized_and_bounded(self):
         """Injection-shaped input is treated as a literal query, not SQL."""
@@ -190,6 +197,78 @@ class BotLogicTests(unittest.TestCase):
         conn = bot._connect()
         self.assertEqual(conn.execute("SELECT COUNT(*) FROM messages").fetchone()[0], 0)
         conn.close()
+
+    def test_pinned_cli_command_builders(self):
+        """Official pinned CLI command syntax rejects unsafe arguments."""
+        self.assertEqual(bot.build_join_group_command(42), "/_join #42")
+        self.assertEqual(
+            bot.build_delete_item_command("#7(_support)", 12345),
+            "/_delete item #7(_support) 12345 internal",
+        )
+        with self.assertRaises(ValueError):
+            bot.build_join_group_command("7; rm -rf /")
+        with self.assertRaises(ValueError):
+            bot.build_delete_item_command("@1", "1; rm")
+        with self.assertRaises(ValueError):
+            bot.build_delete_item_command("garbage", 1)
+
+    def test_explicit_no_user_detection_pinned_shape(self):
+        """Newer CLI noActiveUser error is recognized as safe first-run signal."""
+        resp = {
+            "type": "chatCmdError",
+            "chatError": {
+                "type": "error",
+                "errorType": {"type": "noActiveUser"},
+            },
+        }
+        self.assertTrue(bot._is_explicit_no_user(resp))
+        self.assertFalse(bot._is_explicit_no_user({"type": "chatCmdError"}))
+
+    def test_bot_avatar_path_traversal_rejected(self):
+        """Bot-side avatar resolution rejects traversal, symlinks and non-images."""
+        import tempfile
+        from pathlib import Path
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "avatars"
+            outer = Path(tmp) / "outside.jpg"
+            root.mkdir()
+            outer.write_bytes(b"secret")
+            (root / "ok.jpg").write_bytes(b"image")
+            try:
+                (root / "link.jpg").symlink_to(outer)
+            except OSError:
+                pass
+            with mock.patch.object(bot, "AVATAR_DIR", str(root)):
+                self.assertIsNotNone(bot._safe_avatar_path("ok.jpg"))
+                self.assertIsNone(bot._safe_avatar_path("../outside.jpg"))
+                self.assertIsNone(bot._safe_avatar_path("link.jpg"))
+                self.assertIsNone(bot._safe_avatar_path("evil.svg"))
+
+    def test_source_archive_validation_rejects_unsafe_entries(self):
+        """Source ZIP validation rejects traversal and secret-looking entries."""
+        import io
+        import zipfile
+
+        def make_zip(name: str) -> bytes:
+            buf = io.BytesIO()
+            with zipfile.ZipFile(buf, "w") as zf:
+                zf.writestr(name, "x")
+            return buf.getvalue()
+
+        bot._validate_source_archive(make_zip("crawlerbot-main/README.md"))
+        for bad in (
+            "../escape.txt",
+            "/absolute",
+            "crawlerbot-main/.git/config",
+            "crawlerbot-main/.env",
+            "crawlerbot-main/secrets/token",
+            "crawlerbot-main/data.db",
+            "crawlerbot-main/id_rsa",
+        ):
+            with self.assertRaises(RuntimeError, msg=bad):
+                bot._validate_source_archive(make_zip(bad))
 
 
 if __name__ == "__main__":

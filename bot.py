@@ -13,6 +13,7 @@ import asyncio
 import hashlib
 import json
 import logging
+import math
 import os
 import random
 import re
@@ -49,7 +50,49 @@ from simplex_link_parser import extract_simplex_links as _parser_extract_links
 from simplex_link_parser import validate_group_link as _validate_group_link
 
 # ── Configuration ─────────────────────────────────────────────────
-WS_URL = os.getenv("SIMPLEX_WS_URL", "ws://127.0.0.1:5225")
+# Validate security-critical environment variables once, before any
+# module-level constant can act on them. Invalid values fail closed.
+try:
+    _STARTUP_CFG = load_security_config()
+except ConfigError as _cfg_err:
+    raise RuntimeError(f"Invalid configuration: {_cfg_err}") from _cfg_err
+
+
+def _env_bool(name: str, default: str = "0") -> bool:
+    """Parse a strict boolean environment value; empty falls back to default."""
+    raw = (os.getenv(name, "") or "").strip().lower()
+    if raw == "":
+        raw = (default or "").strip().lower()
+    if raw in ("1", "true", "yes", "on", "enabled"):
+        return True
+    if raw in ("0", "false", "no", "off", "disabled"):
+        return False
+    raise ConfigError(f"{name} must be a boolean, got {raw!r}")
+
+
+def _env_int(name: str, default: int, low: int, high: int) -> int:
+    raw = (os.getenv(name, str(default)) or str(default)).strip()
+    try:
+        value = int(raw)
+    except ValueError as exc:
+        raise ConfigError(f"{name} must be an integer, got {raw!r}") from exc
+    if value < low or value > high:
+        raise ConfigError(f"{name} must be between {low} and {high}, got {value}")
+    return value
+
+
+def _env_float(name: str, default: float, low: float, high: float) -> float:
+    raw = (os.getenv(name, str(default)) or str(default)).strip()
+    try:
+        value = float(raw)
+    except ValueError as exc:
+        raise ConfigError(f"{name} must be a number, got {raw!r}") from exc
+    if not math.isfinite(value) or value < low or value > high:
+        raise ConfigError(f"{name} must be a finite value in [{low}, {high}]")
+    return value
+
+
+WS_URL = _STARTUP_CFG.ws_url
 
 
 def _zombie_flag_paths():
@@ -84,18 +127,18 @@ def _write_zombie_flag(content):
     return _ok
 
 
-DB_PATH = os.getenv("BOT_DB_PATH", "/app/data/crawler.db")
+DB_PATH = _STARTUP_CFG.db_path
 LOG_DIR = os.getenv("BOT_LOG_DIR", "/app/logs")
-RECONNECT_DELAY = int(os.getenv("RECONNECT_DELAY", "5"))
-SEARCH_RESULTS_MAX = int(os.getenv("SEARCH_RESULTS_MAX", "10"))
+RECONNECT_DELAY = _env_float("RECONNECT_DELAY", 5.0, 1.0, 300.0)
+SEARCH_RESULTS_MAX = _env_int("SEARCH_RESULTS_MAX", 10, 1, 50)
 # Frontend DM result pages must be small. Large /all,/new,/fastview bursts create
 # thousands of pending SimpleX outbound deliveries and starve DM receiving.
-DM_PAGE_SIZE = int(os.getenv("DM_PAGE_SIZE", "50"))
+DM_PAGE_SIZE = _env_int("DM_PAGE_SIZE", 50, 1, 200)
 # Hard global throttle for SimpleX outbound sends. Without this, /all,/new,
 # catchup/replay and multiple users can queue hundreds of /_send commands in a
 # few seconds, filling simplex-chat's internal snd_messages backlog and starving
 # DM receive queues. This is architectural, not a watchdog.
-SEND_MESSAGE_MIN_INTERVAL = float(os.getenv("SEND_MESSAGE_MIN_INTERVAL", "0.85"))
+SEND_MESSAGE_MIN_INTERVAL = _STARTUP_CFG.send_message_min_interval
 # Per-user rate limit: protects the bot from users
 # spamming /all, /next, /hot and flooding the outbound CLI queue.
 # Admins can exempt a user via the WebUI (rate_limit_exempt column in contacts).
@@ -122,24 +165,22 @@ RATE_LIMITED_COMMANDS = {
 # in send_message. Not user rate limits (left untouched): the global
 # outbound throttle (_throttle_outbound_send, CLI reliability protection)
 # and the DM maintenance-message cooldown.
-RATE_LIMITS_ENABLED = os.getenv("RATE_LIMITS_ENABLED", "1") == "1"
+RATE_LIMITS_ENABLED = _STARTUP_CFG.rate_limits_enabled
 # DM browsing/search is enabled by default again, but bounded by DM_PAGE_SIZE
 # and SEND_MESSAGE_MIN_INTERVAL. Do not raise these unless the CLI queue remains low.
-HEAVY_DM_COMMANDS_ENABLED = os.getenv("HEAVY_DM_COMMANDS_ENABLED", "1") == "1"
+HEAVY_DM_COMMANDS_ENABLED = _env_bool("HEAVY_DM_COMMANDS_ENABLED", "1")
 MAX_MESSAGES_KEEP = 1000  # keep this many group messages TOTAL globally in crawler.db
 MSG_PRUNE_INTERVAL = 300  # seconds between prune runs
 LIVEFEED_KEEP = (
     0  # CLI is transport-only; delete everything after bot copies to crawler.db
 )
 DELETE_BATCH = 80  # messages deleted per delete_worker run (keep CLI pressure low)
-EVENT_QUEUE_MAXSIZE = int(
-    os.getenv("EVENT_QUEUE_MAXSIZE", "20000")
-)  # keep WS reader non-blocking
+EVENT_QUEUE_MAXSIZE = _STARTUP_CFG.event_queue_maxsize  # keep WS reader non-blocking
 # DMs are retained for DM_RETENTION_DAYS (configurable; 0 keeps them indefinitely).
 # But DMs ARE deleted from the SimpleX CLI to prevent DB bloat.
 MAX_TEXT_LEN = 4096  # truncate incoming text beyond this
-REVIEW_INTRO_AUTO = os.getenv("REVIEW_INTRO_AUTO", "0") == "1"
-REVIEW_INTRO_TEST_GROUP_ID = int(os.getenv("REVIEW_INTRO_TEST_GROUP_ID", "0") or "0")
+REVIEW_INTRO_AUTO = _env_bool("REVIEW_INTRO_AUTO", "0")
+REVIEW_INTRO_TEST_GROUP_ID = _env_int("REVIEW_INTRO_TEST_GROUP_ID", 0, 0, 2_147_483_647)
 REVIEW_INTRO_TEXT = os.getenv(
     "REVIEW_INTRO_TEXT",
     "Hello, I am crawlerbot, an automated SimpleX group crawler/indexer. "
@@ -199,82 +240,79 @@ OSINT_DB_PATH = os.getenv(
 
 # Privacy-sensitive member indexing is opt-in. OSINT_ENABLED is the master
 # switch (default off); MEMBER_INDEX_ENABLED must also be on.
-def _env_bool(name: str, default: str = "0") -> bool:
-    return os.getenv(name, default).strip().lower() in (
-        "1",
-        "true",
-        "yes",
-        "on",
-        "enabled",
-    )
-
-
-OSINT_ENABLED = _env_bool("OSINT_ENABLED", "0")
-MEMBER_INDEX_ENABLED = OSINT_ENABLED and _env_bool("MEMBER_INDEX_ENABLED", "1")
-MEMBER_INDEX_GROUPS_PER_PASS = int(os.getenv("MEMBER_INDEX_GROUPS_PER_PASS", "30"))
-MEMBER_INDEX_BATCH_INTERVAL = int(os.getenv("MEMBER_INDEX_BATCH_INTERVAL", "300"))
-MEMBER_INDEX_REINDEX_AFTER = int(
-    os.getenv("MEMBER_INDEX_REINDEX_AFTER", str(24 * 60 * 60))
+OSINT_ENABLED = _STARTUP_CFG.osint_enabled
+MEMBER_INDEX_ENABLED = _STARTUP_CFG.member_index_enabled
+MEMBER_INDEX_GROUPS_PER_PASS = _env_int("MEMBER_INDEX_GROUPS_PER_PASS", 30, 1, 1000)
+MEMBER_INDEX_BATCH_INTERVAL = _env_int("MEMBER_INDEX_BATCH_INTERVAL", 300, 5, 86400)
+MEMBER_INDEX_REINDEX_AFTER = _env_int(
+    "MEMBER_INDEX_REINDEX_AFTER", 24 * 60 * 60, 60, 90 * 24 * 60 * 60
 )
-MEMBER_INDEX_GROUP_SLEEP_SECONDS = float(
-    os.getenv("MEMBER_INDEX_GROUP_SLEEP_SECONDS", "3")
+MEMBER_INDEX_GROUP_SLEEP_SECONDS = _env_float(
+    "MEMBER_INDEX_GROUP_SLEEP_SECONDS", 3.0, 0.0, 600.0
 )
-OSINT_RETENTION_DAYS = int(os.getenv("OSINT_RETENTION_DAYS", "90"))
+OSINT_RETENTION_DAYS = _env_int("OSINT_RETENTION_DAYS", 90, 0, 3650)
 
 # Join queue handling: requested links older than this are shown as
 # "connecting" (N/A metrics) instead of blocking the active queue forever.
-REQUESTED_STALE_MINUTES = int(os.getenv("REQUESTED_STALE_MINUTES", "15"))
-JOIN_MAX_ATTEMPTS = int(os.getenv("JOIN_MAX_ATTEMPTS", "5"))
-JOIN_BACKOFF_BASE_SECONDS = float(os.getenv("JOIN_BACKOFF_BASE_SECONDS", "30"))
-JOIN_BACKOFF_MAX_SECONDS = float(os.getenv("JOIN_BACKOFF_MAX_SECONDS", "3600"))
-MAX_GROUP_SCAN_ROWS = int(os.getenv("MAX_GROUP_SCAN_ROWS", "20000"))
-NOTIFY_MAX_SUBSCRIPTIONS = int(os.getenv("NOTIFY_MAX_SUBSCRIPTIONS", "10"))
-NOTIFY_MAX_PER_CONTACT_PER_HOUR = int(
-    os.getenv("NOTIFY_MAX_PER_CONTACT_PER_HOUR", "20")
+REQUESTED_STALE_MINUTES = _env_int("REQUESTED_STALE_MINUTES", 15, 1, 1440)
+JOIN_MAX_ATTEMPTS = _STARTUP_CFG.join_max_attempts
+JOIN_BACKOFF_BASE_SECONDS = _env_float("JOIN_BACKOFF_BASE_SECONDS", 30.0, 1.0, 3600.0)
+JOIN_BACKOFF_MAX_SECONDS = _env_float("JOIN_BACKOFF_MAX_SECONDS", 3600.0, 1.0, 86400.0)
+MAX_GROUP_SCAN_ROWS = _env_int("MAX_GROUP_SCAN_ROWS", 20000, 100, 200000)
+NOTIFY_MAX_SUBSCRIPTIONS = _env_int("NOTIFY_MAX_SUBSCRIPTIONS", 10, 1, 100)
+NOTIFY_MAX_PER_CONTACT_PER_HOUR = _env_int(
+    "NOTIFY_MAX_PER_CONTACT_PER_HOUR", 20, 1, 1000
 )
-DM_RETENTION_DAYS = int(os.getenv("DM_RETENTION_DAYS", "30"))
-MAX_INCOMING_FILE_BYTES = int(
-    os.getenv("MAX_INCOMING_FILE_BYTES", str(10 * 1024 * 1024))
+DM_RETENTION_DAYS = _env_int("DM_RETENTION_DAYS", 30, 0, 3650)
+MAX_INCOMING_FILE_BYTES = _env_int(
+    "MAX_INCOMING_FILE_BYTES", 10 * 1024 * 1024, 1024, 100 * 1024 * 1024
 )
-EXPORT_MAX_AGE_HOURS = int(os.getenv("EXPORT_MAX_AGE_HOURS", "24"))
-EXPORT_MAX_GROUPS = int(os.getenv("EXPORT_MAX_GROUPS", "5000"))
-MAX_PENDING_LINKS = int(os.getenv("MAX_PENDING_LINKS", "5000"))
-DM_WORKER_CONCURRENCY = max(1, min(16, int(os.getenv("DM_WORKER_CONCURRENCY", "4"))))
-DM_MAX_PENDING_TASKS = max(16, min(2000, int(os.getenv("DM_MAX_PENDING_TASKS", "128"))))
+EXPORT_MAX_AGE_HOURS = _env_int("EXPORT_MAX_AGE_HOURS", 24, 1, 24 * 365)
+EXPORT_MAX_GROUPS = _env_int("EXPORT_MAX_GROUPS", 5000, 1, 100000)
+MAX_PENDING_LINKS = _env_int("MAX_PENDING_LINKS", 5000, 1, 100000)
+DM_WORKER_CONCURRENCY = _env_int("DM_WORKER_CONCURRENCY", 4, 1, 16)
+DM_MAX_PENDING_TASKS = _env_int("DM_MAX_PENDING_TASKS", 128, 16, 2000)
 
 # Public export settings. /exportdatabase sends a privacy-minimal file and is rate-limited per contact.
-EXPORT_RATE_LIMIT_DAYS = int(os.getenv("EXPORT_RATE_LIMIT_DAYS", "7"))
+EXPORT_RATE_LIMIT_DAYS = _env_int("EXPORT_RATE_LIMIT_DAYS", 7, 0, 365)
 EXPORT_DIR = os.getenv("EXPORT_DIR", "/app/shared-exports")
 # /source downloads the public GitHub repository archive through Tor on demand.
 SOURCE_ARCHIVE_URL = (
     "https://codeload.github.com/daviduhden/crawlerbot/zip/refs/heads/main"
 )
-SOURCE_ARCHIVE_MAX_BYTES = max(
-    1024 * 1024,
-    min(
-        16 * 1024 * 1024,
-        int(os.getenv("SOURCE_ARCHIVE_MAX_BYTES", str(8 * 1024 * 1024)) or "8388608"),
-    ),
+SOURCE_ARCHIVE_MAX_BYTES = _env_int(
+    "SOURCE_ARCHIVE_MAX_BYTES", 8 * 1024 * 1024, 1024 * 1024, 16 * 1024 * 1024
 )
-SOURCE_ARCHIVE_CACHE_SECONDS = max(
-    0, int(os.getenv("SOURCE_ARCHIVE_CACHE_SECONDS", "3600") or "3600")
+SOURCE_ARCHIVE_CACHE_SECONDS = _env_int(
+    "SOURCE_ARCHIVE_CACHE_SECONDS", 3600, 0, 30 * 86400
 )
-SOURCE_COOLDOWN_SECONDS = max(
-    0, int(os.getenv("SOURCE_COOLDOWN_SECONDS", "3600") or "3600")
-)
+SOURCE_COOLDOWN_SECONDS = _env_int("SOURCE_COOLDOWN_SECONDS", 3600, 0, 30 * 86400)
+TOR_SOCKS_HOST = _STARTUP_CFG.tor_socks_host
+TOR_SOCKS_PORT = _STARTUP_CFG.tor_socks_port
 SIMPLEX_CHAT_DB_PATH = os.getenv(
     "SIMPLEX_CHAT_DB_PATH", "/app/simplex-data/chat_chat.db"
 )
-LEAVE_COMMAND_INTERVAL_SECONDS = float(os.getenv("LEAVE_COMMAND_INTERVAL_SECONDS", "1"))
+MEDIA_RETENTION_DAYS = _env_int("MEDIA_RETENTION_DAYS", 30, 0, 3650)
+CAPTCHA_RETENTION_DAYS = _env_int("CAPTCHA_RETENTION_DAYS", 7, 0, 365)
+SCRAPE_ONLY_CONTACT_IDS = {
+    int(x)
+    for x in os.getenv("SCRAPE_ONLY_CONTACT_IDS", "").replace(" ", "").split(",")
+    if x.strip().isdigit()
+}
+LEAVE_COMMAND_INTERVAL_SECONDS = _env_float(
+    "LEAVE_COMMAND_INTERVAL_SECONDS", 1.0, 0.0, 60.0
+)
 
 
 os.makedirs(LOG_DIR, exist_ok=True)
 
 # SSD-friendly logging: stdout remains available via podman logs, file logging is bounded.
 BOT_LOG_LEVEL = os.getenv("BOT_LOG_LEVEL", "INFO").upper()
-BOT_LOG_TO_FILE = os.getenv("BOT_LOG_TO_FILE", "1") == "1"
-BOT_LOG_MAX_BYTES = int(os.getenv("BOT_LOG_MAX_BYTES", str(25 * 1024 * 1024)))
-BOT_LOG_BACKUP_COUNT = int(os.getenv("BOT_LOG_BACKUP_COUNT", "2"))
+BOT_LOG_TO_FILE = _env_bool("BOT_LOG_TO_FILE", "1")
+BOT_LOG_MAX_BYTES = _env_int(
+    "BOT_LOG_MAX_BYTES", 25 * 1024 * 1024, 1024 * 1024, 512 * 1024 * 1024
+)
+BOT_LOG_BACKUP_COUNT = _env_int("BOT_LOG_BACKUP_COUNT", 2, 0, 20)
 _log_handlers = [logging.StreamHandler(sys.stdout)]
 if BOT_LOG_TO_FILE:
     _log_handlers.append(
@@ -431,9 +469,11 @@ def _read_file_bytes(path: str, max_bytes: int = 4_000_000) -> bytes:
         return b""
 
 
-def _write_file_bytes(path: str, data: bytes) -> None:
+def _write_file_bytes(path: str, data: bytes, mode: int = 0o600) -> None:
     """Write a small binary file synchronously (call via asyncio.to_thread)."""
-    Path(path).write_bytes(data)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode)
+    with os.fdopen(fd, "wb") as fh:
+        fh.write(data)
 
 
 def _find_bot_profile_image() -> str:
@@ -472,6 +512,15 @@ def _response_text(resp: Any) -> str:
         return str(resp).lower()
 
 
+def _is_error_response(resp: Any) -> bool:
+    """True for CLI command error responses (structured error wrappers)."""
+    return isinstance(resp, dict) and resp.get("type") in (
+        "chatCmdError",
+        "chatError",
+        "userError",
+    )
+
+
 def _is_explicit_no_user(resp: Any) -> bool:
     if not isinstance(resp, dict):
         return False
@@ -481,6 +530,8 @@ def _is_explicit_no_user(resp: Any) -> bool:
     return any(
         token in text
         for token in (
+            "noactiveuser",
+            "no active user",
             "nouser",
             "no users",
             "user not found",
@@ -526,7 +577,36 @@ def _is_explicit_no_group_link(resp: Any) -> bool:
     )
 
 
-_URL_REDACT_RE = re.compile(r'(?:https?://|simplex:/)[^\s"\'<>]+', re.IGNORECASE)
+_URL_REDACT_RE = re.compile(
+    r'(?:https?://|simplex:/|postgres(?:ql)?://)[^\s"\'<>]+', re.IGNORECASE
+)
+
+
+def build_join_group_command(group_id: Any) -> str:
+    """Build the pinned CLI /_join command for a numeric group id."""
+    try:
+        gid = int(group_id)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("invalid group id") from exc
+    if gid <= 0:
+        raise ValueError("invalid group id")
+    return f"/_join #{gid}"
+
+
+def build_delete_item_command(chat_ref: str, item_id: Any) -> str:
+    """Build the pinned CLI local-delete command for one chat item.
+
+    The pinned SimpleX Chat 7.2 CLI replaced the old /_delete_chat_item with
+    ``/_delete item <chatRef> <itemIds> internal``. Both arguments are
+    strictly validated because they become CLI tokens.
+    """
+    ref = str(chat_ref or "").strip()
+    if not re.fullmatch(r"[@#][0-9]{1,20}(?:\(_support(?::[0-9]{1,20})?\))?", ref):
+        raise ValueError("invalid chat reference")
+    item = str(item_id or "").strip()
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", item):
+        raise ValueError("invalid chat item id")
+    return f"/_delete item {ref} {item} internal"
 
 
 def redact_sensitive_text(text: str, max_len: int = 500) -> str:
@@ -542,6 +622,62 @@ def redact_sensitive_text(text: str, max_len: int = 500) -> str:
 
 # ── Avatar storage ────────────────────────────────────────────────
 AVATAR_DIR = os.getenv("AVATAR_DIR", str(Path(DB_PATH).parent / "avatars"))
+
+
+def _safe_avatar_path(filename: str) -> Path | None:
+    """Resolve a stored avatar basename strictly inside AVATAR_DIR."""
+    raw = str(filename or "").strip()
+    if (
+        not raw
+        or raw in (".", "..")
+        or raw.startswith(".")
+        or not re.fullmatch(r"[A-Za-z0-9._-]{1,200}", raw)
+    ):
+        return None
+    ext = raw.rsplit(".", 1)[-1].lower() if "." in raw else ""
+    if ext not in ("png", "jpg", "jpeg", "gif", "webp", "bmp"):
+        return None
+    root = Path(AVATAR_DIR).resolve()
+    try:
+        candidate = (root / raw).resolve()
+    except OSError:
+        return None
+    if not candidate.is_relative_to(root) or candidate == root:
+        return None
+    return candidate if candidate.is_file() else None
+
+
+def _write_avatar_if_changed(fname: str, raw: bytes) -> bool:
+    """Atomically persist an avatar only when its bytes changed."""
+    root = Path(AVATAR_DIR)
+    try:
+        root.mkdir(parents=True, exist_ok=True)
+        target = root / fname
+        try:
+            if (
+                target.is_file()
+                and not target.is_symlink()
+                and target.stat().st_size == len(raw)
+                and target.read_bytes() == raw
+            ):
+                return True
+        except OSError:
+            pass
+        tmp = root / f".{fname}.{os.urandom(4).hex()}.tmp"
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        try:
+            with os.fdopen(fd, "wb") as fh:
+                fh.write(raw)
+            os.replace(tmp, target)
+        except Exception:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
+        return True
+    except OSError:
+        return False
 
 
 def save_contact_avatar(contact_id: int, image_data_uri: str) -> str:
@@ -577,11 +713,9 @@ def save_contact_avatar(contact_id: int, image_data_uri: str) -> str:
         if len(raw) > 2_000_000:  # 2 MB cap
             return ""
 
-        os.makedirs(AVATAR_DIR, exist_ok=True)
         fname = f"contact_{int(contact_id)}.{ext}"
-        path = os.path.join(AVATAR_DIR, fname)
-        with open(path, "wb") as f:
-            f.write(raw)
+        if not _write_avatar_if_changed(fname, raw):
+            return ""
         return fname
     except Exception as e:
         log.warning("save_contact_avatar failed for contact %s: %s", contact_id, e)
@@ -613,6 +747,9 @@ def make_simplex_image_preview(
         from PIL import Image
 
         with Image.open(file_path) as img:
+            if img.width <= 0 or img.height <= 0 or img.width * img.height > 25_000_000:
+                log.warning("make_simplex_image_preview: image dimensions too large")
+                return ""
             img = img.convert("RGB")
             # Iterative resize: start with max_dim, reduce if too big
             cur_dim = max_dim
@@ -633,7 +770,11 @@ def make_simplex_image_preview(
             # Last resort: return smallest version
             return "data:image/jpg;base64," + _b64.b64encode(jpeg).decode("ascii")
     except Exception as e:
-        log.warning("make_simplex_image_preview failed for %s: %s", file_path, e)
+        log.warning(
+            "make_simplex_image_preview failed for %s: %s",
+            os.path.basename(file_path),
+            type(e).__name__,
+        )
         return ""
 
 
@@ -686,13 +827,12 @@ def save_member_avatar(member_id, image_data_uri: str) -> tuple[str, str]:
         if len(raw) > 2_000_000:
             return "", ""
         safe = hashlib.sha1(str(member_id).encode("utf-8", "ignore")).hexdigest()[:24]
-        os.makedirs(AVATAR_DIR, exist_ok=True)
         fname = f"member_{safe}.{ext}"
-        with open(os.path.join(AVATAR_DIR, fname), "wb") as f:
-            f.write(raw)
+        if not _write_avatar_if_changed(fname, raw):
+            return "", ""
         return fname, _hash_avatar_bytes(raw)
     except Exception as e:
-        log.warning("save_member_avatar failed for %s: %s", str(member_id)[:30], e)
+        log.warning("save_member_avatar failed: %s", type(e).__name__)
         return "", ""
 
 
@@ -719,10 +859,9 @@ def save_group_avatar(group_id: int, image_data_uri: str) -> str:
             return ""
         elif ext not in ("png", "gif", "webp", "bmp"):
             ext = "jpg"
-        fname = f"group_{group_id}.{ext}"
-        fpath = os.path.join(AVATAR_DIR, fname)
-        with open(fpath, "wb") as f:
-            f.write(raw)
+        fname = f"group_{int(group_id)}.{ext}"
+        if not _write_avatar_if_changed(fname, raw):
+            return ""
         return fname
     except Exception as e:
         log.warning("save_group_avatar failed for group %s: %s", group_id, e)
@@ -817,6 +956,17 @@ def init_db():
     """
     if db_layer.is_postgres():
         db_layer.ensure_migrations()
+        try:
+            _cleanup_conn = _connect()
+            try:
+                _cleanup_conn.execute(
+                    "UPDATE contacts SET image='' WHERE image LIKE 'data:%'"
+                )
+                _cleanup_conn.commit()
+            finally:
+                _cleanup_conn.close()
+        except Exception as exc:
+            log.warning("Legacy contact image cleanup skipped: %s", type(exc).__name__)
         log.info("Database migrations applied on PostgreSQL")
         return
     conn = _connect()
@@ -948,6 +1098,7 @@ def init_db():
             full_name   TEXT DEFAULT '',
             bio         TEXT DEFAULT '',
             image_file  TEXT DEFAULT '',
+            image_hash  TEXT DEFAULT '',
             first_seen  TEXT DEFAULT (datetime('now')),
             last_seen   TEXT DEFAULT (datetime('now')),
             last_status TEXT DEFAULT '',
@@ -1088,6 +1239,7 @@ def init_db():
         "ALTER TABLE groups ADD COLUMN image_file TEXT DEFAULT ''",
         "ALTER TABLE contacts ADD COLUMN rate_limit_exempt INTEGER DEFAULT 0",
         "ALTER TABLE groups ADD COLUMN banned INTEGER DEFAULT 0",
+        "ALTER TABLE member_presence ADD COLUMN image_hash TEXT DEFAULT ''",
     ]:
         try:
             conn.execute(stmt)
@@ -1154,75 +1306,38 @@ def init_db():
     except Exception:
         pass
 
-    # Indexes for fast queries
+    # Indexes for fast queries. Each statement is attempted independently so
+    # one legacy duplicate/unsupported index cannot skip all remaining ones.
+    index_statements = [
+        "CREATE INDEX IF NOT EXISTS idx_messages_group_ts ON messages(group_id, timestamp)",
+        "CREATE INDEX IF NOT EXISTS idx_messages_cli_del ON messages(deleted_from_cli, chat_item_id)",
+        "CREATE INDEX IF NOT EXISTS idx_group_activity_group_ts ON group_activity(group_id, ts)",
+        "CREATE INDEX IF NOT EXISTS idx_member_presence_member ON member_presence(member_id, display_name)",
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_group_alias_links_unique_link ON group_alias_links(link)",
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_review_events_unique_state ON group_review_events(group_id, status, member_count, note)",
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_pending_intro_cmd ON commands(command) WHERE status IN ('pending','in_progress') AND command LIKE '/_send #%'",
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_commands_pending_unique ON commands(command) WHERE status IN ('pending','in_progress')",
+        "CREATE INDEX IF NOT EXISTS idx_groups_glid ON groups(group_link_id)",
+        "CREATE INDEX IF NOT EXISTS idx_groups_link ON groups(link)",
+        "CREATE INDEX IF NOT EXISTS idx_group_alias_links_group_id ON group_alias_links(group_id)",
+        "CREATE INDEX IF NOT EXISTS idx_group_alias_links_canonical ON group_alias_links(canonical_group_id)",
+        "CREATE INDEX IF NOT EXISTS idx_group_alias_links_glid ON group_alias_links(group_link_id)",
+        "CREATE INDEX IF NOT EXISTS idx_submitted_links_group_id ON submitted_links(group_id)",
+        "CREATE INDEX IF NOT EXISTS idx_submitted_links_glid ON submitted_links(group_link_id)",
+        "CREATE INDEX IF NOT EXISTS idx_submitted_links_status ON submitted_links(status)",
+        "CREATE INDEX IF NOT EXISTS idx_submitted_links_next_attempt ON submitted_links(status, next_attempt_at)",
+        "CREATE INDEX IF NOT EXISTS idx_messages_timestamp ON messages(timestamp)",
+        "CREATE INDEX IF NOT EXISTS idx_group_activity_ts ON group_activity(ts)",
+        "CREATE INDEX IF NOT EXISTS idx_notify_outbox_status ON notify_outbox(status, id)",
+        "CREATE INDEX IF NOT EXISTS idx_outbox_status ON outbox(status, target_ref, id)",
+        "CREATE INDEX IF NOT EXISTS idx_commands_status ON commands(status, id)",
+    ]
+    for stmt in index_statements:
+        try:
+            conn.execute(stmt)
+        except sqlite3.Error as exc:
+            log.warning("SQLite index setup skipped (%s): %s", stmt.split()[5], exc)
     try:
-        conn.execute(
-            "CREATE INDEX IF NOT EXISTS idx_messages_group_ts ON messages(group_id, timestamp)"
-        )
-        conn.execute(
-            "CREATE INDEX IF NOT EXISTS idx_messages_cli_del ON messages(deleted_from_cli, chat_item_id)"
-        )
-        conn.execute(
-            "CREATE INDEX IF NOT EXISTS idx_group_activity_group_ts ON group_activity(group_id, ts)"
-        )
-        conn.execute(
-            "CREATE INDEX IF NOT EXISTS idx_member_presence_member ON member_presence(member_id, display_name)"
-        )
-        conn.execute(
-            "CREATE UNIQUE INDEX IF NOT EXISTS idx_group_alias_links_unique_link ON group_alias_links(link)"
-        )
-        conn.execute(
-            "CREATE UNIQUE INDEX IF NOT EXISTS idx_review_events_unique_state ON group_review_events(group_id, status, member_count, note)"
-        )
-        conn.execute(
-            "CREATE UNIQUE INDEX IF NOT EXISTS idx_pending_intro_cmd ON commands(command) WHERE status IN ('pending','in_progress') AND command LIKE '/_send #%'"
-        )
-        conn.execute(
-            "CREATE UNIQUE INDEX IF NOT EXISTS idx_commands_pending_unique ON commands(command) WHERE status IN ('pending','in_progress')"
-        )
-
-        # New optimized indexes for web UI queries
-        conn.execute(
-            "CREATE INDEX IF NOT EXISTS idx_groups_glid ON groups(group_link_id)"
-        )
-        conn.execute("CREATE INDEX IF NOT EXISTS idx_groups_link ON groups(link)")
-        conn.execute(
-            "CREATE INDEX IF NOT EXISTS idx_group_alias_links_group_id ON group_alias_links(group_id)"
-        )
-        conn.execute(
-            "CREATE INDEX IF NOT EXISTS idx_group_alias_links_canonical ON group_alias_links(canonical_group_id)"
-        )
-        conn.execute(
-            "CREATE INDEX IF NOT EXISTS idx_group_alias_links_glid ON group_alias_links(group_link_id)"
-        )
-        conn.execute(
-            "CREATE INDEX IF NOT EXISTS idx_submitted_links_group_id ON submitted_links(group_id)"
-        )
-        conn.execute(
-            "CREATE INDEX IF NOT EXISTS idx_submitted_links_glid ON submitted_links(group_link_id)"
-        )
-        conn.execute(
-            "CREATE INDEX IF NOT EXISTS idx_submitted_links_status ON submitted_links(status)"
-        )
-        conn.execute(
-            "CREATE INDEX IF NOT EXISTS idx_submitted_links_next_attempt ON submitted_links(status, next_attempt_at)"
-        )
-        conn.execute(
-            "CREATE INDEX IF NOT EXISTS idx_messages_timestamp ON messages(timestamp)"
-        )
-        conn.execute(
-            "CREATE INDEX IF NOT EXISTS idx_group_activity_ts ON group_activity(ts)"
-        )
-        conn.execute(
-            "CREATE INDEX IF NOT EXISTS idx_notify_outbox_status ON notify_outbox(status, id)"
-        )
-        conn.execute(
-            "CREATE INDEX IF NOT EXISTS idx_outbox_status ON outbox(status, target_ref, id)"
-        )
-        conn.execute(
-            "CREATE INDEX IF NOT EXISTS idx_commands_status ON commands(status, id)"
-        )
-
         conn.commit()
     except Exception:
         pass
@@ -1350,6 +1465,13 @@ def init_db():
             updated_at TEXT DEFAULT (datetime('now')),
             PRIMARY KEY(component, group_id)
         )""",
+        """CREATE TABLE IF NOT EXISTS read_state (
+            chat_type TEXT NOT NULL,
+            chat_id INTEGER NOT NULL,
+            last_seen_msg_id INTEGER NOT NULL DEFAULT 0,
+            updated_at TEXT DEFAULT (datetime('now')),
+            PRIMARY KEY (chat_type, chat_id)
+        )""",
     ]:
         try:
             conn.execute(stmt)
@@ -1357,6 +1479,25 @@ def init_db():
         except sqlite3.OperationalError:
             pass
 
+    # Managed-link indexes are created after the managed_* tables exist.
+    for stmt in (
+        "CREATE INDEX IF NOT EXISTS idx_managed_links_owner ON managed_links(link_type, component, owner_id)",
+        "CREATE INDEX IF NOT EXISTS idx_managed_links_state ON managed_links(state)",
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_managed_links_active_address ON managed_links(link_type, component) WHERE link_type='address' AND state='active'",
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_managed_links_active_group ON managed_links(component, group_id) WHERE link_type='group' AND state='active'",
+        "CREATE INDEX IF NOT EXISTS idx_managed_link_actions_pending ON managed_link_actions(component, status, id)",
+    ):
+        try:
+            conn.execute(stmt)
+        except sqlite3.Error as exc:
+            log.warning("SQLite managed-link index skipped: %s", exc)
+
+    try:
+        # Remove legacy profile image data URIs from contacts.image (avatar
+        # files are stored separately under AVATAR_DIR image_file basenames).
+        conn.execute("UPDATE contacts SET image='' WHERE image LIKE 'data:%'")
+    except sqlite3.Error as exc:
+        log.warning("Legacy contact image cleanup skipped: %s", type(exc).__name__)
     conn.commit()
     conn.close()
     log.info("Database initialised at %s", DB_PATH)
@@ -2237,12 +2378,14 @@ def store_my_member_id(group_id, my_member_id):
         return
     try:
         conn = _connect()
-        conn.execute(
-            "UPDATE groups SET my_member_id=? WHERE group_id=? AND (my_member_id IS NULL OR my_member_id=0)",
-            (int(my_member_id), int(group_id)),
-        )
-        conn.commit()
-        conn.close()
+        try:
+            conn.execute(
+                "UPDATE groups SET my_member_id=? WHERE group_id=? AND (my_member_id IS NULL OR my_member_id=0)",
+                (str(int(my_member_id)), int(group_id)),
+            )
+            conn.commit()
+        finally:
+            conn.close()
     except Exception as e:
         log.debug("store_my_member_id failed for #%s: %s", group_id, e)
 
@@ -2645,6 +2788,7 @@ def upsert_group(
                 duplicate_of_group_id=CASE WHEN groups.duplicate_of_group_id IS NOT NULL THEN groups.duplicate_of_group_id ELSE excluded.duplicate_of_group_id END,
                 status=CASE WHEN groups.status IN ('deleted', 'deleted_by_creator') AND excluded.status IN ('left','leaving','deleted','deleted_by_creator') THEN groups.status WHEN groups.status IN ('deleted', 'deleted_by_creator') THEN excluded.status WHEN groups.status='leaving' AND excluded.status NOT IN ('left','deleted','deleted_by_creator') THEN groups.status WHEN groups.status='left' AND groups.duplicate_of_group_id IS NOT NULL AND excluded.status IN ('pending_review','pending_approval') THEN groups.status ELSE excluded.status END,
                 image_file=CASE WHEN excluded.image_file != '' THEN excluded.image_file ELSE groups.image_file END,
+                member_role=CASE WHEN excluded.member_role != '' THEN excluded.member_role ELSE groups.member_role END,
                 last_updated=datetime('now')
         """,
             (
@@ -2667,8 +2811,8 @@ def upsert_group(
     else:
         conn.execute(
             """
-            INSERT INTO groups (group_id, name, full_name, description, short_descr, member_count, status, membership_status, public_group_id, group_link_id, duplicate_of_group_id)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO groups (group_id, name, full_name, description, short_descr, member_count, status, membership_status, public_group_id, group_link_id, duplicate_of_group_id, image_file, member_role)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(group_id) DO UPDATE SET
                 name=excluded.name, full_name=excluded.full_name,
                 description=excluded.description, short_descr=excluded.short_descr,
@@ -2677,6 +2821,8 @@ def upsert_group(
                 public_group_id=CASE WHEN excluded.public_group_id != '' THEN excluded.public_group_id ELSE groups.public_group_id END,
                 group_link_id=CASE WHEN excluded.group_link_id != '' THEN excluded.group_link_id ELSE groups.group_link_id END,
                 duplicate_of_group_id=CASE WHEN groups.duplicate_of_group_id IS NOT NULL THEN groups.duplicate_of_group_id ELSE excluded.duplicate_of_group_id END,
+                image_file=CASE WHEN excluded.image_file != '' THEN excluded.image_file ELSE groups.image_file END,
+                member_role=CASE WHEN excluded.member_role != '' THEN excluded.member_role ELSE groups.member_role END,
                 status=CASE WHEN groups.status IN ('deleted', 'deleted_by_creator') AND excluded.status IN ('left','leaving','deleted','deleted_by_creator') THEN groups.status WHEN groups.status IN ('deleted', 'deleted_by_creator') THEN excluded.status WHEN groups.status='leaving' AND excluded.status NOT IN ('left','deleted','deleted_by_creator') THEN groups.status WHEN groups.status='left' AND groups.duplicate_of_group_id IS NOT NULL AND excluded.status IN ('pending_review','pending_approval') THEN groups.status ELSE excluded.status END,
                 last_updated=datetime('now')
         """,
@@ -2692,6 +2838,8 @@ def upsert_group(
                 clean_public_group_id,
                 clean_group_link_id,
                 duplicate_of_group_id,
+                image_file,
+                member_role,
             ),
         )
 
@@ -2956,23 +3104,25 @@ def update_group_metadata(
     params = []
     if member_count is not None:
         sets.append("member_count = ?")
-        params.append(member_count)
+        params.append(int(member_count))
     if name:
         sets.append("name = ?")
-        params.append(name)
+        params.append(sanitize(name))
     if description:
         sets.append("description = ?")
-        params.append(description)
-    if sets:
-        # Never touch deleted/leaving/left groups — prevents resurrection via member events
-        params.append(group_id)
-        conn.execute(
-            f"UPDATE groups SET {', '.join(sets)}, last_updated=datetime('now') "
-            f"WHERE group_id = ? AND status NOT IN ('deleted','leaving','left')",
-            params,
-        )
-        conn.commit()
-    conn.close()
+        params.append(sanitize(description))
+    try:
+        if sets:
+            # Never touch deleted/leaving/left groups — prevents resurrection via member events
+            params.append(group_id)
+            conn.execute(
+                f"UPDATE groups SET {', '.join(sets)}, last_updated=datetime('now') "
+                f"WHERE group_id = ? AND status NOT IN ('deleted','leaving','left')",
+                params,
+            )
+            conn.commit()
+    finally:
+        conn.close()
 
 
 def record_group_activity(group_id, event_type="msg"):
@@ -3285,7 +3435,7 @@ def log_message(
                  AND COALESCE(group_id, -1)   = COALESCE(?, group_id, -1)""",
             (
                 sanitize(text),
-                msg_type,
+                sanitize(msg_type, 50),
                 file_path,
                 1 if is_captcha else 0,
                 group_id,
@@ -3315,7 +3465,7 @@ def log_message(
             contact_id,
             clean_sender,
             sanitize(text),
-            msg_type,
+            sanitize(msg_type, 50),
             file_path,
             1 if is_captcha else 0,
             chat_item_id,
@@ -3364,54 +3514,52 @@ def log_outgoing_bot_message_from_ref(
             return
 
         conn = _connect()
-
-        if ref.startswith("@"):
-            m = re.match(r"^@(\d+)$", ref)
-            if not m:
-                conn.close()
+        try:
+            if ref.startswith("@"):
+                m = re.match(r"^@(\d+)$", ref)
+                if not m:
+                    return
+                contact_id = int(m.group(1))
+                dup = conn.execute(
+                    """
+                    SELECT 1 FROM messages
+                    WHERE contact_id=? AND sender='Bot' AND text=?
+                      AND timestamp >= datetime('now','-5 seconds')
+                    LIMIT 1
+                    """,
+                    (contact_id, clean),
+                ).fetchone()
+                if not dup:
+                    conn.execute(
+                        "INSERT INTO messages (group_id, contact_id, sender, text, msg_type, is_captcha, chat_item_id) VALUES (NULL, ?, 'Bot', ?, ?, 0, ?)",
+                        (contact_id, clean, msg_type, chat_item_id),
+                    )
+            elif ref.startswith("#"):
+                # Group message: extract group_id (strip support scope like (_support))
+                g_ref = ref.split("(")[0]  # #3102(_support) -> #3102
+                m = re.match(r"^#(\d+)", g_ref)
+                if not m:
+                    return
+                group_id = int(m.group(1))
+                dup = conn.execute(
+                    """
+                    SELECT 1 FROM messages
+                    WHERE group_id=? AND sender='Bot' AND text=?
+                      AND timestamp >= datetime('now','-5 seconds')
+                    LIMIT 1
+                    """,
+                    (group_id, clean),
+                ).fetchone()
+                if not dup:
+                    conn.execute(
+                        "INSERT INTO messages (group_id, contact_id, sender, text, msg_type, is_captcha, chat_item_id, deleted_from_cli) VALUES (?, NULL, 'Bot', ?, ?, 0, ?, 1)",
+                        (group_id, clean, msg_type, chat_item_id),
+                    )
+            else:
                 return
-            contact_id = int(m.group(1))
-            dup = conn.execute(
-                """
-                SELECT 1 FROM messages
-                WHERE contact_id=? AND sender='Bot' AND text=?
-                  AND timestamp >= datetime('now','-5 seconds')
-                LIMIT 1
-                """,
-                (contact_id, clean),
-            ).fetchone()
-            if not dup:
-                conn.execute(
-                    "INSERT INTO messages (group_id, contact_id, sender, text, msg_type, is_captcha, chat_item_id) VALUES (NULL, ?, 'Bot', ?, ?, 0, ?)",
-                    (contact_id, clean, msg_type, chat_item_id),
-                )
-        elif ref.startswith("#"):
-            # Group message: extract group_id (strip support scope like (_support))
-            g_ref = ref.split("(")[0]  # #3102(_support) -> #3102
-            m = re.match(r"^#(\d+)", g_ref)
-            if not m:
-                conn.close()
-                return
-            group_id = int(m.group(1))
-            dup = conn.execute(
-                """
-                SELECT 1 FROM messages
-                WHERE group_id=? AND sender='Bot' AND text=?
-                  AND timestamp >= datetime('now','-5 seconds')
-                LIMIT 1
-                """,
-                (group_id, clean),
-            ).fetchone()
-            if not dup:
-                conn.execute(
-                    "INSERT INTO messages (group_id, contact_id, sender, text, msg_type, is_captcha, chat_item_id, deleted_from_cli) VALUES (?, NULL, 'Bot', ?, ?, 0, ?, 1)",
-                    (group_id, clean, msg_type, chat_item_id),
-                )
-        else:
+            conn.commit()
+        finally:
             conn.close()
-            return
-
-        conn.close()
     except Exception as e:
         log.warning("log_outgoing_bot_message_from_ref failed ref=%s: %s", chat_ref, e)
 
@@ -3421,37 +3569,30 @@ def upsert_contact(
 ):
     """Store contact metadata. image_file is the relative avatar filename (if any)."""
     conn = _connect()
-    # Migrate-safe: try to ensure image_file column exists.
     try:
-        conn.execute("ALTER TABLE contacts ADD COLUMN image_file TEXT DEFAULT ''")
+        conn.execute(
+            """
+            INSERT INTO contacts (contact_id, display_name, full_name, image, description, image_file, connected_at)
+            VALUES (?, ?, ?, ?, ?, ?, datetime('now'))
+            ON CONFLICT(contact_id) DO UPDATE SET
+                display_name=excluded.display_name,
+                full_name=excluded.full_name,
+                image=CASE WHEN excluded.image LIKE 'data:%' THEN '' ELSE excluded.image END,
+                description=excluded.description,
+                image_file=CASE WHEN excluded.image_file != '' THEN excluded.image_file ELSE contacts.image_file END
+        """,
+            (
+                int(contact_id),
+                sanitize(display_name),
+                sanitize(full_name),
+                sanitize(image),
+                sanitize(description),
+                sanitize(image_file, 256),
+            ),
+        )
         conn.commit()
-    except sqlite3.OperationalError:
-        pass
-    conn.execute(
-        """
-        INSERT INTO contacts (contact_id, display_name, full_name, image, description, image_file, connected_at)
-        VALUES (?, ?, ?, ?, ?, ?, datetime('now'))
-        ON CONFLICT(contact_id) DO UPDATE SET
-            display_name=excluded.display_name,
-            full_name=excluded.full_name,
-            image=excluded.image,
-            description=excluded.description,
-            image_file=CASE WHEN excluded.image_file != '' THEN excluded.image_file ELSE contacts.image_file END
-            -- NOTE: do NOT update connected_at on UPDATE — only on INSERT.
-            -- Previously, every _sync_all_contacts (every 5 min) updated connected_at to NOW(),
-            -- causing contacts with 0 messages to appear at top of WebUI.
-    """,
-        (
-            contact_id,
-            sanitize(display_name),
-            sanitize(full_name),
-            sanitize(image),
-            sanitize(description),
-            sanitize(image_file, 256),
-        ),
-    )
-    conn.commit()
-    conn.close()
+    finally:
+        conn.close()
 
 
 def is_scrape_like_profile(*parts: str) -> bool:
@@ -3524,20 +3665,24 @@ def find_contact_id_by_link_token(token: str):
         ext_db = Path(DB_PATH).parent.parent / "simplex-data-frontend" / "chat_chat.db"
         if not ext_db.exists():
             return None
-        con = sqlite3.connect(f"file:{ext_db}?mode=ro", uri=True, timeout=5)
-        con.row_factory = sqlite3.Row
-        row = con.execute(
-            """
-            SELECT c.contact_id
-            FROM contacts c
-            LEFT JOIN contact_profiles cp ON c.contact_profile_id=cp.contact_profile_id
-            WHERE CAST(cp.contact_link AS TEXT) LIKE ?
-               OR CAST(c.custom_data AS TEXT) LIKE ?
-            ORDER BY c.contact_id DESC LIMIT 1
-        """,
-            (f"%{token}%", f"%{token}%"),
-        ).fetchone()
-        con.close()
+        con = sqlite3.connect(
+            ext_db.resolve().as_uri() + "?mode=ro", uri=True, timeout=5
+        )
+        try:
+            con.row_factory = sqlite3.Row
+            row = con.execute(
+                """
+                SELECT c.contact_id
+                FROM contacts c
+                LEFT JOIN contact_profiles cp ON c.contact_profile_id=cp.contact_profile_id
+                WHERE CAST(cp.contact_link AS TEXT) LIKE ?
+                   OR CAST(c.custom_data AS TEXT) LIKE ?
+                ORDER BY c.contact_id DESC LIMIT 1
+            """,
+                (f"%{token}%", f"%{token}%"),
+            ).fetchone()
+        finally:
+            con.close()
         return int(row["contact_id"]) if row else None
     except Exception:
         return None
@@ -3943,46 +4088,95 @@ def build_public_export_file(contact_id: int | None = None) -> str:
         conn.close()
 
 
-def build_source_archive_file() -> str:
-    """Download the public crawlerbot GitHub source ZIP via Tor and save a copy.
+def _validate_source_archive(raw: bytes) -> None:
+    """Validate the downloaded GitHub ZIP is a sane public-source archive.
 
-    The download is bounded and validated as a ZIP before a unique 0600 file is
-    placed in EXPORT_DIR for the frontend SimpleX CLI to send. A short-lived
-    cache avoids downloading the same archive on every /source request.
+    Rejects traversal/absolute entry names, excessive entry counts, zip bombs
+    (bounded declared uncompressed size) and obvious secret/internal-name
+    patterns (VCS metadata, env files, databases, private keys, local secrets).
     """
     import io
     import zipfile
 
+    if not raw or len(raw) > SOURCE_ARCHIVE_MAX_BYTES:
+        raise RuntimeError("source archive is empty or exceeds size limit")
+    try:
+        with zipfile.ZipFile(io.BytesIO(raw)) as zf:
+            infos = zf.infolist()
+            if not infos or len(infos) > 20000:
+                raise RuntimeError("source archive entry count out of bounds")
+            total_uncompressed = 0
+            forbidden_parts = (
+                ".git/",
+                "secrets/",
+            )
+            forbidden_suffixes = (
+                ".db",
+                ".db-wal",
+                ".db-shm",
+                ".sqlite",
+                ".sqlite3",
+                ".pem",
+                ".key",
+                ".p12",
+                ".pfx",
+            )
+            for info in infos:
+                name = info.filename.replace("\\", "/")
+                if not name or name.startswith("/") or ".." in name.split("/"):
+                    raise RuntimeError("source archive contains unsafe path")
+                low = name.lower()
+                base = low.rsplit("/", 1)[-1]
+                if (
+                    any(part in low for part in forbidden_parts)
+                    or base == ".env"
+                    or (base.startswith(".env.") and not base.endswith(".example"))
+                ):
+                    raise RuntimeError("source archive contains private/secret paths")
+                if low.endswith(forbidden_suffixes) or base.startswith("id_rsa"):
+                    raise RuntimeError("source archive contains key/database files")
+                total_uncompressed += int(info.file_size or 0)
+                if total_uncompressed > 64 * 1024 * 1024:
+                    raise RuntimeError("source archive uncompressed size too large")
+    except zipfile.BadZipFile as exc:
+        raise RuntimeError("downloaded source archive is not a valid zip") from exc
+
+
+def build_source_archive_file() -> str:
+    """Download the public crawlerbot GitHub source ZIP via Tor and save a copy.
+
+    The download is bounded and validated as a public-source ZIP before a
+    unique 0600 file is placed in EXPORT_DIR for the frontend SimpleX CLI to
+    send. A short-lived cache avoids downloading the same archive on every
+    /source request.
+    """
     os.makedirs(EXPORT_DIR, exist_ok=True)
     cache_path = os.path.join(EXPORT_DIR, "crawlerbot-source-cache.zip")
     data = b""
     if SOURCE_ARCHIVE_CACHE_SECONDS > 0 and os.path.isfile(cache_path):
         try:
+            if os.path.islink(cache_path):
+                raise OSError("cache path is a symlink")
             age = time.time() - os.path.getmtime(cache_path)
             if 0 <= age < SOURCE_ARCHIVE_CACHE_SECONDS:
                 cached = _read_file_bytes(cache_path, SOURCE_ARCHIVE_MAX_BYTES + 1)
-                if (
-                    cached
-                    and len(cached) <= SOURCE_ARCHIVE_MAX_BYTES
-                    and zipfile.is_zipfile(io.BytesIO(cached))
-                ):
-                    data = cached
+                if cached and len(cached) <= SOURCE_ARCHIVE_MAX_BYTES:
+                    try:
+                        _validate_source_archive(cached)
+                        data = cached
+                    except RuntimeError:
+                        data = b""
         except OSError:
             data = b""
     if not data:
-        tor_host = os.getenv("TOR_SOCKS_HOST", "tor")
-        tor_port = int(os.getenv("TOR_SOCKS_PORT", "9050"))
         raw = http_get_via_socks(
             SOURCE_ARCHIVE_URL,
-            tor_host,
-            tor_port,
+            TOR_SOCKS_HOST,
+            TOR_SOCKS_PORT,
             timeout=45,
             max_bytes=SOURCE_ARCHIVE_MAX_BYTES,
         )
-        if not raw or len(raw) > SOURCE_ARCHIVE_MAX_BYTES:
-            raise RuntimeError("source archive is empty or exceeds size limit")
-        if not zipfile.is_zipfile(io.BytesIO(raw)):
-            raise RuntimeError("downloaded source archive is not a valid zip")
+        _validate_source_archive(raw)
         tmp_cache = f"{cache_path}.{os.urandom(4).hex()}.tmp"
         fd = os.open(tmp_cache, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         try:
@@ -4082,20 +4276,21 @@ def reconcile_leaving_from_simplex_db_sync() -> int:
         # inspecting or modifying SimpleX-managed tables directly.
         return 0
     try:
-        sdb = sqlite3.connect(
-            f"file:{SIMPLEX_CHAT_DB_PATH}?mode=ro", uri=True, timeout=10
-        )
-        sdb.row_factory = sqlite3.Row
-        rows = sdb.execute("""
-            SELECT group_id, member_status
-            FROM group_members
-            WHERE member_category='user'
-              AND user_id=1
-              AND contact_id=1
-        """).fetchall()
-        sdb.close()
+        _sdb_uri = Path(SIMPLEX_CHAT_DB_PATH).resolve().as_uri()
+        sdb = sqlite3.connect(f"{_sdb_uri}?mode=ro", uri=True, timeout=10)
+        try:
+            sdb.row_factory = sqlite3.Row
+            rows = sdb.execute("""
+                SELECT group_id, member_status
+                FROM group_members
+                WHERE member_category='user'
+                  AND user_id=1
+                  AND contact_id=1
+            """).fetchall()
+        finally:
+            sdb.close()
     except Exception as e:
-        log.warning("simplex-db reconcile read failed: %s", e)
+        log.warning("simplex-db reconcile read failed: %s", type(e).__name__)
         return 0
     conn = _connect()
     changed = 0
@@ -4157,7 +4352,7 @@ def reconcile_leaving_from_simplex_db_sync() -> int:
             SET status='executed', last_error='already_left_or_deleted'
             WHERE status IN ('pending','in_progress')
               AND command LIKE '/_leave #%'
-              AND CAST(substr(command, instr(command, '#') + 1) AS INTEGER) IN (
+              AND CAST(REPLACE(command, '/_leave #', '') AS INTEGER) IN (
                   SELECT group_id FROM groups WHERE status IN ('left','deleted')
               )
         """)
@@ -4357,21 +4552,6 @@ def _term_matches(
 
 NOTIFY_ZWSP_CHARS = "\u200b\u200c\u200d\u2060\ufeff"
 
-NOTIFY_SYNTAX_MESSAGE = (
-    "🔔 /notify — save a search, get notified\n\n"
-    "Send /notify followed by your search. Some examples:\n\n"
-    "/notify linux\n"
-    "/notify linux OR arch\n"
-    "/notify linux AND arch NOT bsd\n"
-    '/notify "exact phrase"\n'
-    "/notify linu. -regex\n\n"
-    'It uses the bot\'s search: AND / OR / NOT operators and "exact phrases" always work, in any combination. Regex is only used when you add -regex.\n\n'
-    "You get a message when a new group matching your search is discovered, or when an existing group changes its name or description and starts matching it. Each group is only ever sent to you once.\n\n"
-    "/notify list — show your saved searches\n"
-    "/notify off N — remove saved search number N\n"
-    "/notify off all — remove all saved searches"
-)
-
 
 def _notify_clean_arg(arg: str) -> str:
     """Strip zero-width characters (the ZWSP in the SimpleX menu button
@@ -4441,9 +4621,9 @@ def _notify_cluster_key(conn, group_id: int) -> int:
     return (row["m"] if row and row["m"] is not None else 0) or 0
 
 
-def _notify_format_entry(r: dict) -> str:
+def _notify_format_entry(r: dict, lang: str = i18n.DEFAULT_LOCALE) -> str:
     # _format_result does not use self (verified): callable from module-level hooks.
-    return CrawlerBot._format_result(None, r)
+    return CrawlerBot._format_result(None, r, lang)
 
 
 def notify_group_event(group_id: int, is_new: bool, old_row=None):
@@ -4460,7 +4640,12 @@ def notify_group_event(group_id: int, is_new: bool, old_row=None):
             return
         new_d = dict(row)
         subs = conn.execute(
-            "SELECT contact_id, query FROM notify_subscriptions ORDER BY id LIMIT 5000"
+            "SELECT s.contact_id, s.query, COALESCE(c.language, '') AS language "
+            "FROM notify_subscriptions s "
+            "LEFT JOIN contacts c ON c.contact_id = s.contact_id "
+            "WHERE COALESCE(c.ignored,0)=0 AND COALESCE(c.hidden,0)=0 "
+            "AND COALESCE(c.closed_at,'')='' "
+            "ORDER BY s.id LIMIT 5000"
         ).fetchall()
         if not subs:
             return
@@ -4488,14 +4673,15 @@ def notify_group_event(group_id: int, is_new: bool, old_row=None):
             )
             if cur.rowcount != 1:
                 continue
-            _hdr = (
-                f'🔔 New group matching "{sub["query"]}":'
-                if is_new
-                else f'🔔 Group updated, now matching "{sub["query"]}":'
+            _lang = i18n.normalize_locale(sub["language"])
+            _hdr = i18n.t(
+                _lang,
+                "bot.notify_new_header" if is_new else "bot.notify_update_header",
+                query=sub["query"],
             )
             conn.execute(
                 "INSERT INTO notify_outbox (contact_id, text) VALUES (?, ?)",
-                (cid, _hdr + "\n\n" + _notify_format_entry(new_d)),
+                (cid, _hdr + "\n\n" + _notify_format_entry(new_d, _lang)),
             )
         conn.commit()
     except Exception as e:
@@ -4643,14 +4829,13 @@ def _dedupe_short_links_for_display(conn, links):
     best = {}
     for m in meta:
         t = m["tok"]
-        if (
-            t not in best
-            or m["score"] > best[t]["score"]
-            or (
-                m["is_conn"]
-                and not best[t]["is_conn"]
-                or (m["disc"] or "") > (best[t]["disc"] or "")
-            )
+        if t not in best:
+            best[t] = m
+            continue
+        cur = best[t]
+        # Working score wins first; newer discovery only breaks ties.
+        if m["score"] > cur["score"] or (
+            m["score"] == cur["score"] and (m["disc"] or "") > (cur["disc"] or "")
         ):
             best[t] = m
 
@@ -4793,7 +4978,7 @@ def _is_bot_no_retry_link(status: str, last_error: str) -> bool:
     err = (last_error or "").lower()
     if "quota" in err:
         return True
-    return bool("connecting_timeout_21d" in err or "connecting_timeout_21d" in err)
+    return "connecting_timeout_21d" in err
 
 
 def _group_has_only_dead_links(group_id, group_link_id, conn) -> bool:
@@ -5107,9 +5292,6 @@ def _run_directory_import() -> int:
     import json
 
     LISTING_URL = "https://directory.simplex.chat/data/listing.json"
-    tor_host = os.getenv("TOR_SOCKS_HOST", "tor")
-    tor_port = int(os.getenv("TOR_SOCKS_PORT", "9050"))
-
     run_id = None
     try:
         conn_run = _connect()
@@ -5130,7 +5312,9 @@ def _run_directory_import() -> int:
         # Fail closed: all outbound HTTP goes through Tor's SOCKS5 proxy.
         # If Tor is unavailable the import fails instead of falling back to
         # a direct clearnet connection.
-        body = http_get_via_socks(LISTING_URL, tor_host, tor_port, timeout=30)
+        body = http_get_via_socks(
+            LISTING_URL, TOR_SOCKS_HOST, TOR_SOCKS_PORT, timeout=30
+        )
         data = json.loads(body.decode("utf-8", errors="strict"))
         if not isinstance(data, dict):
             raise TypeError("unexpected directory listing format")
@@ -5215,6 +5399,15 @@ def prune_messages():
     except Exception:
         keep = 1000
     keep = max(keep, 1000)
+    try:
+        _prune_messages_conn(conn, keep)
+        conn.commit()
+    finally:
+        conn.close()
+    _prune_export_files()
+
+
+def _prune_messages_conn(conn: Any, keep: int) -> None:
     conn.execute(
         """
         DELETE FROM messages
@@ -5235,7 +5428,7 @@ def prune_messages():
                   WHERE (has_directory_captcha=1 AND status NOT IN ('joined','deleted','deleted_by_creator'))
                      OR status IN ('pending_review','pending_approval')
                 )
-            ) WHERE rn <= ?
+            ) AS ranked WHERE rn <= ?
           )
     """,
         (keep,),
@@ -5273,37 +5466,97 @@ def prune_messages():
             pass
         try:
             oc = _osint_connect()
-            oc.execute(
-                "DELETE FROM osint_members WHERE datetime(last_seen) < datetime('now', ?)",
-                (f"-{int(OSINT_RETENTION_DAYS)} days",),
-            )
-            oc.commit()
-            oc.close()
-        except sqlite3.Error as e:
-            log.warning("OSINT retention cleanup failed: %s", e)
-    conn.commit()
-    conn.close()
-    _prune_export_files()
+            try:
+                oc.execute(
+                    "DELETE FROM osint_members WHERE datetime(last_seen) < datetime('now', ?)",
+                    (f"-{int(OSINT_RETENTION_DAYS)} days",),
+                )
+                oc.commit()
+            finally:
+                oc.close()
+        except Exception as e:
+            log.warning("OSINT retention cleanup failed: %s", type(e).__name__)
 
 
 def _prune_export_files() -> None:
-    """Remove stale temporary export files older than EXPORT_MAX_AGE_HOURS."""
+    """Remove stale temporary export/source/avatar/media/captcha files."""
+    now = time.time()
     try:
         export_dir = Path(EXPORT_DIR)
-        if not export_dir.is_dir():
-            return
-        cutoff = time.time() - max(1, EXPORT_MAX_AGE_HOURS) * 3600
-        for pattern in (
-            "groups-export-*.json",
-            "crawlerbot-source-*.zip",
-            "crawlerbot-source-cache.zip",
-        ):
-            for path in export_dir.glob(pattern):
-                try:
-                    if path.is_file() and path.stat().st_mtime < cutoff:
-                        path.unlink()
-                except OSError:
-                    pass
+        if export_dir.is_dir():
+            cutoff = now - max(1, EXPORT_MAX_AGE_HOURS) * 3600
+            for pattern in (
+                "groups-export-*.json",
+                "crawlerbot-source-*.zip",
+                "crawlerbot-source-cache.zip",
+            ):
+                for path in export_dir.glob(pattern):
+                    try:
+                        if (
+                            path.is_file()
+                            and not path.is_symlink()
+                            and path.stat().st_mtime < cutoff
+                        ):
+                            path.unlink()
+                    except OSError:
+                        pass
+            for root in (export_dir / "osint-send", Path(AVATAR_DIR) / "osint-send"):
+                if root.is_dir():
+                    for path in root.glob("pfp_*"):
+                        try:
+                            if (
+                                path.is_file()
+                                and not path.is_symlink()
+                                and path.stat().st_mtime < cutoff
+                            ):
+                                path.unlink()
+                        except OSError:
+                            pass
+        if MEDIA_RETENTION_DAYS > 0:
+            media_cutoff = now - MEDIA_RETENTION_DAYS * 86400
+            media_root = Path("/app/data/media-host")
+            if media_root.is_dir():
+                for path in media_root.iterdir():
+                    try:
+                        if (
+                            path.is_file()
+                            and not path.is_symlink()
+                            and path.stat().st_mtime < media_cutoff
+                        ):
+                            path.unlink()
+                    except OSError:
+                        pass
+        if OSINT_ENABLED and OSINT_RETENTION_DAYS > 0:
+            osint_cutoff = now - OSINT_RETENTION_DAYS * 86400
+            avatar_root = Path(AVATAR_DIR)
+            if avatar_root.is_dir():
+                for path in avatar_root.glob("member_*"):
+                    try:
+                        if (
+                            path.is_file()
+                            and not path.is_symlink()
+                            and path.stat().st_mtime < osint_cutoff
+                        ):
+                            path.unlink()
+                    except OSError:
+                        pass
+        if CAPTCHA_RETENTION_DAYS > 0:
+            cap_cutoff = now - CAPTCHA_RETENTION_DAYS * 86400
+            for cap_root in (
+                Path("/app/data/captcha_captures"),
+                Path(DB_PATH).parent / "captcha_captures",
+            ):
+                if cap_root.is_dir():
+                    for path in cap_root.iterdir():
+                        try:
+                            if (
+                                path.is_file()
+                                and not path.is_symlink()
+                                and path.stat().st_mtime < cap_cutoff
+                            ):
+                                path.unlink()
+                        except OSError:
+                            pass
     except Exception as e:
         log.warning("export cleanup failed: %s", e)
 
@@ -5362,15 +5615,23 @@ async def send_cmd(ws, cmd: str, *, hold_until_wait: bool = True) -> str:
             "send_cmd: CLI lock stuck %ss — force-releasing stale owner=%s cmd=%s",
             lock_wait,
             _lock_owned_by_corr,
-            redact_sensitive_text(cmd, 80),
+            cmd.split(" ", 1)[0][:40],
         )
         _release_cli_lock()
         await _send_cmd_lock.acquire()
     _lock_owned_by_corr = cid
     try:
-        await ws.send(json.dumps({"corrId": cid, "cmd": cmd}))
+        if any(ord(ch) < 0x20 for ch in cmd):
+            raise ValueError("Refusing to send CLI command with control chars")
+        await asyncio.wait_for(
+            ws.send(json.dumps({"corrId": cid, "cmd": cmd})), timeout=15.0
+        )
     except Exception as e:
-        log.error("send_cmd failed cmd=%s: %s", redact_sensitive_text(cmd, 120), e)
+        log.error(
+            "send_cmd failed cmd=%s: %s",
+            cmd.split(" ", 1)[0][:40],
+            redact_sensitive_text(str(e), 200),
+        )
         _release_cli_lock(cid)
         raise
     if not hold_until_wait:
@@ -5536,11 +5797,13 @@ def _is_rate_limit_exempt(contact_id: int) -> bool:
     """Check if user is exempt from rate limit (admin can set via WebUI)."""
     try:
         conn = _connect()
-        _init_rate_limit_table(conn)
-        row = conn.execute(
-            "SELECT rate_limit_exempt FROM contacts WHERE contact_id=?", (contact_id,)
-        ).fetchone()
-        conn.close()
+        try:
+            row = conn.execute(
+                "SELECT rate_limit_exempt FROM contacts WHERE contact_id=?",
+                (contact_id,),
+            ).fetchone()
+        finally:
+            conn.close()
         return bool(row and row["rate_limit_exempt"])
     except Exception:
         return False
@@ -5575,6 +5838,12 @@ def _check_rate_limit(
 def _record_user_message(contact_id: int):
     """Record that a message was sent to this user (for rate limit tracking)."""
     now = time.monotonic()
+    if len(_user_msg_timestamps) > 5000 and contact_id not in _user_msg_timestamps:
+        cutoff_prune = now - RATE_LIMIT_WINDOW_SEC
+        for k in list(_user_msg_timestamps.keys())[:1000]:
+            vals = _user_msg_timestamps.get(k)
+            if not vals or vals[-1] < cutoff_prune:
+                _user_msg_timestamps.pop(k, None)
     if contact_id not in _user_msg_timestamps:
         _user_msg_timestamps[contact_id] = []
     _user_msg_timestamps[contact_id].append(now)
@@ -5607,7 +5876,6 @@ async def _throttle_outbound_send(chat_ref: str):
 # A message shows as "sent" in the webui ONLY after the real
 # SimpleX client response (CRNewChatItems). No optimistic echo.
 SEND_CONFIRM_TIMEOUT = 15
-_SEND_LAST_RESULT = {"ok": False, "error": None}
 _BOT_REF = {}
 
 
@@ -5668,6 +5936,9 @@ async def send_message(
         log.warning("send_message called with empty text, skipping")
         return {"ok": False, "error": "empty text"}
 
+    # Per-call result avoids cross-task races between concurrent DMs.
+    last_result = {"ok": False, "error": None}
+
     # NOTE: Per-user rate limit — check BEFORE recording/sending.
     # See RATE_LIMITS_ENABLED at the top of the file.
     if RATE_LIMITS_ENABLED and not bypass_rate_limit and chat_ref.startswith("@"):
@@ -5680,7 +5951,7 @@ async def send_message(
                     cid,
                     reset_in,
                 )
-                return
+                return {"ok": False, "error": "rate limited"}
             _record_user_message(cid)
         except Exception as e:
             log.error("RATE LIMIT check error for %s: %s", chat_ref, e)
@@ -5706,20 +5977,18 @@ async def send_message(
         else:
             # No instance (test/offline): release the CLI lock, delivery not confirmable.
             _release_cli_lock(cid)
-        if resp is None or (
-            isinstance(resp, dict) and resp.get("type") == "chatCmdError"
-        ):
+        if resp is None or _is_error_response(resp):
             _err = (
-                json.dumps(resp, default=str)[:300]
+                redact_sensitive_text(json.dumps(resp, default=str), 300)
                 if isinstance(resp, dict)
                 else "timeout: no client confirmation"
             )
             log.warning("%s NOT confirmed by client for %s: %s", label, chat_ref, _err)
-            _SEND_LAST_RESULT["ok"] = False
-            _SEND_LAST_RESULT["error"] = _err
+            last_result["ok"] = False
+            last_result["error"] = _err
             return
-        _SEND_LAST_RESULT["ok"] = True
-        _SEND_LAST_RESULT["error"] = None
+        last_result["ok"] = True
+        last_result["error"] = None
         # Durable WebUI archive — ONLY after the real client confirmation.
         log_outgoing_bot_message_from_ref(
             chat_ref, piece, chat_item_id=_extract_sent_chat_item_id(resp)
@@ -5729,7 +5998,7 @@ async def send_message(
     # We chunk at 1,800 characters to keep a safe margin for formatting.
     if len(clean_text) <= 1800:
         await _send_one(clean_text)
-        return dict(_SEND_LAST_RESULT)
+        return dict(last_result)
 
     log.info(
         "Text length %d exceeds 1800 characters limit. Chunking outgoing message.",
@@ -5763,7 +6032,7 @@ async def send_message(
     if chunk:
         piece = "".join(chunk)
         await _send_one(piece, "final chunk send_message")
-    return dict(_SEND_LAST_RESULT)
+    return dict(last_result)
 
 
 # ── Bot ───────────────────────────────────────────────────────────
@@ -5812,9 +6081,11 @@ class CrawlerBot:
         self._cli_timeout_since: float = 0.0
         self._zombie_tx_streak: int = 0
         self._zombie_tx_since: float = 0.0
+        self._profile_refresh_requested = False
         # Bounded per-contact DM processing so a slow multi-message reply for
         # one contact cannot block event processing for other contacts.
         self._dm_tasks: set[asyncio.Task] = set()
+        self._aux_tasks: set[asyncio.Task] = set()
         self._dm_locks: dict[int, asyncio.Lock] = {}
         self._dm_sem = asyncio.Semaphore(DM_WORKER_CONCURRENCY)
         self._load_state()
@@ -5916,8 +6187,19 @@ class CrawlerBot:
             )
             await asyncio.sleep(3)
         if not self.user_id and explicit_no_user:
-            cid = await send_cmd(ws, '/_create user {"displayName":"crawlerbot"}')
-            resp = await self._wait_response(cid)
+            create_payload = {
+                "profile": {
+                    "displayName": "crawlerbot",
+                    "fullName": "",
+                    "peerType": "bot",
+                },
+                "pastTimestamp": False,
+            }
+            cid = await send_cmd(
+                ws,
+                "/_create user " + json.dumps(create_payload, separators=(",", ":")),
+            )
+            resp = await self._wait_response(cid, timeout=30)
             if resp and resp.get("type") == "activeUser":
                 self.user_id = resp["user"]["userId"]
                 log.info(
@@ -5957,10 +6239,10 @@ class CrawlerBot:
             log.info("No address exists yet; creating first-run permanent address")
             cid = await send_cmd(ws, f"/_address {self.user_id}")
             addr_resp = await self._wait_response(cid, timeout=30)
-            if not addr_resp or addr_resp.get("type") == "chatCmdError":
+            if not addr_resp or _is_error_response(addr_resp):
                 raise RuntimeError("Failed to create first-run bot address")
             link, link_short = managed_links.parse_created_link_contact(addr_resp)
-        elif resp.get("type") == "chatCmdError":
+        elif _is_error_response(resp):
             # Real error (not "not found") — do not create or overwrite address.
             raise RuntimeError("Address lookup failed; refusing to regenerate address")
         else:
@@ -6035,8 +6317,8 @@ class CrawlerBot:
                 if old_sig != cmd_sig:
                     cid = await send_cmd(self.ws, bot_cmd_str)
                     resp = await self._wait_response(cid, timeout=15.0)
-                    if resp and resp.get("type") == "chatCmdError":
-                        err = json.dumps(resp.get("chatError", {}), default=str)[:300]
+                    if resp and _is_error_response(resp):
+                        err = redact_sensitive_text(json.dumps(resp, default=str), 300)
                         log.error(
                             "Bot commands registration FAILED: chatCmdError: %s — sig NOT saved, will retry next startup",
                             err,
@@ -6063,8 +6345,15 @@ class CrawlerBot:
             # Auto-accept contact requests (only on frontend). This does not fan out
             # to all contacts, so it is cheap enough to keep idempotent per startup.
             try:
-                await send_cmd(self.ws, "/auto_accept on", hold_until_wait=False)
-                log.info("Auto-accept enabled for contact requests (Frontend Role)")
+                cid = await send_cmd(self.ws, "/auto_accept on")
+                resp = await self._wait_response(cid, timeout=10)
+                if resp and resp.get("type") in ("chatCmdError", "chatError"):
+                    log.warning(
+                        "Could not enable auto-accept: %s",
+                        redact_sensitive_text(json.dumps(resp, default=str), 200),
+                    )
+                else:
+                    log.info("Auto-accept enabled for contact requests (Frontend Role)")
             except Exception as e:
                 log.warning("Could not enable auto-accept: %s", e)
 
@@ -6192,19 +6481,29 @@ class CrawlerBot:
             ).fetchone()
             old_sig = row[0] if row else ""
             if old_sig != profile_sig:
-                await send_cmd(
+                cid = await send_cmd(
                     self.ws,
                     f"/_profile {self.user_id} {json_payload}",
-                    hold_until_wait=False,
                 )
-                conn.execute(
-                    "INSERT OR REPLACE INTO bot_state(key,value) VALUES(?,?)",
-                    (state_key, profile_sig),
-                )
-                log.info(
-                    "Profile details updated via /_profile (Role: %s, sig changed)",
-                    self.role,
-                )
+                resp = await self._wait_response(cid, timeout=30)
+                if resp is None or (
+                    isinstance(resp, dict)
+                    and resp.get("type") in ("chatCmdError", "chatError", "userError")
+                ):
+                    log.warning(
+                        "Profile update FAILED for role=%s; signature not saved",
+                        self.role,
+                    )
+                else:
+                    conn.execute(
+                        "INSERT OR REPLACE INTO bot_state(key,value) VALUES(?,?)",
+                        (state_key, profile_sig),
+                    )
+                    conn.commit()
+                    log.info(
+                        "Profile details updated via /_profile (Role: %s, sig changed)",
+                        self.role,
+                    )
             else:
                 log.info(
                     "Profile details unchanged; skipping /_profile (Role: %s)",
@@ -6235,8 +6534,10 @@ class CrawlerBot:
                     )
             self.init_event_queue.clear()
         if self.role == "frontend":
-            asyncio.create_task(self._catchup_missed_dms())
-            asyncio.create_task(self._replay_unanswered_dms())
+            for coro in (self._catchup_missed_dms(), self._replay_unanswered_dms()):
+                tk = asyncio.create_task(coro)
+                self._aux_tasks.add(tk)
+                tk.add_done_callback(self._aux_tasks.discard)
 
     async def _index_all_groups(self):
         """Refresh all known groups from /_groups and clean stale pending rows.
@@ -6257,25 +6558,40 @@ class CrawlerBot:
             resp = await self._wait_response(cid, timeout=30)
             if not resp or resp.get("type") != "groupsList":
                 return
-            groups = resp.get("groups", []) or []
+            if not isinstance(resp.get("groups"), list):
+                log.warning("_index_all_groups: malformed groupsList (no groups list)")
+                return
+            groups = resp.get("groups") or []
             seen_gids = set()
             for i, g in enumerate(groups, 1):
-                gi = (
-                    g
-                    if isinstance(g, dict) and "groupId" in g
-                    else g.get("groupInfo", g)
-                )
-                gid = gi.get("groupId")
-                profile = gi.get("groupProfile", {})
+                if not isinstance(g, dict):
+                    continue
+                gi = g if "groupId" in g else g.get("groupInfo", g)
+                if not isinstance(gi, dict):
+                    continue
+                try:
+                    gid = int(gi.get("groupId"))
+                except (TypeError, ValueError):
+                    gid = 0
+                profile = gi.get("groupProfile", {}) or {}
+                if not isinstance(profile, dict):
+                    profile = {}
                 if gid:
                     seen_gids.add(gid)
-                    member_count = gi.get("groupSummary", {}).get("currentMembers", 0)
-                    membership = gi.get("membership", {})
+                    summary = gi.get("groupSummary", {}) or {}
+                    member_count = (
+                        summary.get("currentMembers", 0)
+                        if isinstance(summary, dict)
+                        else 0
+                    )
+                    membership = gi.get("membership", {}) or {}
+                    if not isinstance(membership, dict):
+                        membership = {}
+                    gkeys = gi.get("groupKeys", {}) or {}
+                    if not isinstance(gkeys, dict):
+                        gkeys = {}
                     public_group_id = (
-                        # SimpleX GroupKeys.publicGroupId — usually EMPTY on P2P; not our profile_dedup hash.
-                        gi.get("groupKeys", {}).get("publicGroupId")
-                        or profile.get("publicGroupId")
-                        or ""
+                        gkeys.get("publicGroupId") or profile.get("publicGroupId") or ""
                     )
                     link = (
                         gi.get("viaGroupLinkUri")
@@ -6286,6 +6602,11 @@ class CrawlerBot:
                     # Run upsert_group in a thread to avoid blocking the
                     # asyncio event loop. This prevents the frontend bot from
                     # being starved of DB access while the scraper indexes.
+                    _grp_img = (
+                        save_group_avatar(gid, profile.get("image", ""))
+                        if profile.get("image")
+                        else ""
+                    )
                     await asyncio.get_event_loop().run_in_executor(
                         None,
                         upsert_group,
@@ -6299,9 +6620,13 @@ class CrawlerBot:
                         membership.get("memberStatus", "")
                         or membership.get("status", ""),
                         public_group_id,
+                        _grp_img,
+                        membership.get("memberRole", ""),
                     )
                     # Extract bot's incognito name from membership (backfill)
                     _mp_idx = membership.get("memberProfile") or {}
+                    if not isinstance(_mp_idx, dict):
+                        _mp_idx = {}
                     _bot_inc_idx = _mp_idx.get("displayName") or ""
                     if not _bot_inc_idx:
                         _bot_inc_idx = membership.get("localDisplayName") or ""
@@ -6344,14 +6669,18 @@ class CrawlerBot:
                     ).fetchall()
                     stale_count = 0
                     for sr in stale_rows:
-                        if sr["group_id"] not in seen_gids:
+                        try:
+                            _sr_gid = int(sr["group_id"])
+                        except (TypeError, ValueError):
+                            continue
+                        if _sr_gid not in seen_gids:
                             stale_conn.execute(
                                 "UPDATE groups SET status='left', membership_status='removed', last_updated=datetime('now') "
                                 "WHERE group_id=? AND status IN ('pending_review', 'pending_approval')",
-                                (sr["group_id"],),
+                                (_sr_gid,),
                             )
                             record_group_review_state(
-                                sr["group_id"],
+                                _sr_gid,
                                 "pending_review",
                                 0,
                                 "stale_removed:_index_all_groups",
@@ -6359,7 +6688,7 @@ class CrawlerBot:
                             log.info(
                                 "_index_all_groups: stale %s group #%s no longer in SimpleX, marked left",
                                 sr["status"],
-                                sr["group_id"],
+                                _sr_gid,
                             )
                             stale_count += 1
                     stale_conn.commit()
@@ -6391,12 +6720,19 @@ class CrawlerBot:
         resp = await self._wait_response(cid, timeout=30)
         if not resp or resp.get("type") != "contactsList":
             return
+        if not isinstance(resp.get("contacts"), list):
+            log.warning("_sync_all_contacts: malformed contactsList")
+            return
         closed_now = 0
         reopened_now = 0
         already_closed = 0
         for c in resp.get("contacts", []):
+            if not isinstance(c, dict):
+                continue
             contact_id = c.get("contactId")
-            profile = c.get("profile", c.get("localProfile", {}))
+            profile = c.get("profile", c.get("localProfile", {})) or {}
+            if not isinstance(profile, dict):
+                profile = {}
             if not contact_id:
                 continue
             name = profile.get("displayName", c.get("localDisplayName", "user"))
@@ -6404,7 +6740,8 @@ class CrawlerBot:
             bio = profile.get("description") or profile.get("shortDescr", "")
             image_raw = profile.get("image", "")
             image_file = save_contact_avatar(contact_id, image_raw) if image_raw else ""
-            upsert_contact(contact_id, name, full, image_raw or "", bio, image_file)
+            # Never persist raw profile image data URIs in contacts.image.
+            upsert_contact(contact_id, name, full, "", bio, image_file)
             # Check contactStatus — also check activeConn.connStatus as fallback.
             # NOTE: contactStatus is a string ("active"|"deleted"|"deletedByUser").
             # activeConn.connStatus can be either a string OR a dict {"type": "ready"|"deleted"|...}.
@@ -6425,37 +6762,40 @@ class CrawlerBot:
             )
             try:
                 conn = _connect()
-                row = conn.execute(
-                    "SELECT COALESCE(closed_at,'') AS closed_at FROM contacts WHERE contact_id=?",
-                    (contact_id,),
-                ).fetchone()
-                if is_closed:
-                    if not row or not row["closed_at"]:
-                        conn.execute(
-                            "UPDATE contacts SET closed_at=datetime('now') WHERE contact_id=?",
-                            (contact_id,),
-                        )
-                        conn.commit()
-                        closed_now += 1
-                        log.info(
-                            "Retroactive close: contact %s marked closed (contactStatus=%s)",
-                            contact_id,
-                            cstatus or conn_status,
-                        )
+                try:
+                    row = conn.execute(
+                        "SELECT COALESCE(closed_at,'') AS closed_at FROM contacts WHERE contact_id=?",
+                        (contact_id,),
+                    ).fetchone()
+                    if is_closed:
+                        if not row or not row["closed_at"]:
+                            conn.execute(
+                                "UPDATE contacts SET closed_at=datetime('now') WHERE contact_id=?",
+                                (contact_id,),
+                            )
+                            conn.commit()
+                            closed_now += 1
+                            log.info(
+                                "Retroactive close: contact %s marked closed (contactStatus=%s)",
+                                contact_id,
+                                cstatus or conn_status,
+                            )
+                        else:
+                            already_closed += 1
                     else:
-                        already_closed += 1
-                else:
-                    if row and row["closed_at"]:
-                        conn.execute(
-                            "UPDATE contacts SET closed_at='' WHERE contact_id=?",
-                            (contact_id,),
-                        )
-                        conn.commit()
-                        reopened_now += 1
-                        log.info(
-                            "Contact %s reconnected — clearing closed_at", contact_id
-                        )
-                conn.close()
+                        if row and row["closed_at"]:
+                            conn.execute(
+                                "UPDATE contacts SET closed_at='' WHERE contact_id=?",
+                                (contact_id,),
+                            )
+                            conn.commit()
+                            reopened_now += 1
+                            log.info(
+                                "Contact %s reconnected — clearing closed_at",
+                                contact_id,
+                            )
+                finally:
+                    conn.close()
             except Exception as e:
                 log.warning(
                     "Failed to update closed_at for contact %s: %s", contact_id, e
@@ -6511,26 +6851,31 @@ class CrawlerBot:
             # Check items from the last 10 minutes and filter by "not already in
             # crawler.db". This avoids relying on a global last_ts, which skipped
             # messages from less active contacts.
-            conn_cli = sqlite3.connect(
-                f"file:{SIMPLEX_CLI_DB}?mode=ro", uri=True, timeout=10
-            )
-            conn_cli.row_factory = sqlite3.Row
-            missed = conn_cli.execute(
-                """
-                SELECT ci.chat_item_id, ci.contact_id,
-                       cp.display_name, ci.item_text, ci.item_ts
-                FROM chat_items ci
-                JOIN contacts c  ON ci.contact_id = c.contact_id
-                JOIN contact_profiles cp
-                     ON c.contact_profile_id = cp.contact_profile_id
-                WHERE ci.item_sent  = 0
-                  AND ci.contact_id IS NOT NULL
-                  AND ci.item_deleted = 0
-                  AND ci.item_ts > datetime('now', '-10 minutes')
-                ORDER BY ci.item_ts ASC
-                """,
-            ).fetchall()
-            conn_cli.close()
+            try:
+                _cli_uri = Path(SIMPLEX_CLI_DB).resolve().as_uri()
+            except ValueError:
+                log.warning("_catchup_missed_dms: invalid CLI DB path")
+                return
+            conn_cli = sqlite3.connect(f"{_cli_uri}?mode=ro", uri=True, timeout=10)
+            try:
+                conn_cli.row_factory = sqlite3.Row
+                missed = conn_cli.execute(
+                    """
+                    SELECT ci.chat_item_id, ci.contact_id,
+                           cp.display_name, ci.item_text, ci.item_ts
+                    FROM chat_items ci
+                    JOIN contacts c  ON ci.contact_id = c.contact_id
+                    JOIN contact_profiles cp
+                         ON c.contact_profile_id = cp.contact_profile_id
+                    WHERE ci.item_sent  = 0
+                      AND ci.contact_id IS NOT NULL
+                      AND ci.item_deleted = 0
+                      AND ci.item_ts > datetime('now', '-10 minutes')
+                    ORDER BY ci.item_ts ASC
+                    """,
+                ).fetchall()
+            finally:
+                conn_cli.close()
 
             if not missed:
                 log.info("_catchup_missed_dms: no missed DMs in 4h window")
@@ -6648,7 +6993,7 @@ class CrawlerBot:
             )
             for r in rows:
                 text = sanitize(r["text"] or "")
-                cid = r["group_id"]
+                cid = r["contact_id"]
                 if not text or not cid:
                     continue
                 log.warning(
@@ -6744,7 +7089,7 @@ class CrawlerBot:
                 if st
                 else "not available yet"
             )
-            text = REVIEW_INTRO_TEXT.format(bot_link=bot_link)
+            text = REVIEW_INTRO_TEXT.replace("{bot_link}", bot_link)
             # Mark as sent BEFORE the actual send to prevent double-sends if
             # the event fires again while the WS call is in flight.
             conn.execute(
@@ -6765,16 +7110,26 @@ class CrawlerBot:
         #     The `:<gmId>` form is only for an ADMIN targeting a specific
         #     knocker's support chat — not for the knocker itself.
         chat_ref = f"#{group_id}(_support)"
+        sent_ok = False
         try:
-            await send_message(self.ws, chat_ref, text)
-            log.info("Sent review intro to %s via %s", chat_ref, self.role)
+            result = await send_message(self.ws, chat_ref, text)
+            sent_ok = bool(isinstance(result, dict) and result.get("ok"))
+            if sent_ok:
+                log.info("Sent review intro to %s via %s", chat_ref, self.role)
+            else:
+                log.warning(
+                    "_send_review_intro not confirmed for group #%s: %s",
+                    group_id,
+                    result,
+                )
         except Exception as e:
             log.warning("_send_review_intro failed for group #%s: %s", group_id, e)
+        if not sent_ok:
             # Roll back so the next event triggers a retry.
             try:
                 conn2 = _connect()
                 conn2.execute(
-                    "UPDATE groups SET intro_sent_at=NULL WHERE group_id=? AND intro_sent_at=datetime('now')",
+                    "UPDATE groups SET intro_sent_at=NULL WHERE group_id=? AND intro_sent_at IS NOT NULL",
                     (group_id,),
                 )
                 conn2.commit()
@@ -6864,7 +7219,7 @@ class CrawlerBot:
                     (cid, file_path, now_iso),
                 )
             elif chat_ref.startswith("#"):
-                gid = int(chat_ref[1:])
+                gid = int(chat_ref[1:].split("(", 1)[0])
                 conn.execute(
                     "INSERT INTO messages (group_id, contact_id, sender, text, msg_type, file_path, timestamp) VALUES (?, NULL, 'Bot', '[IMAGE]', 'image', ?, ?)",
                     (gid, file_path, now_iso),
@@ -6872,7 +7227,9 @@ class CrawlerBot:
             conn.commit()
             conn.close()
             log.info(
-                "Inserted image message row in DB: ref=%s path=%s", chat_ref, file_path
+                "Inserted image message row in DB: ref=%s file=%s",
+                chat_ref,
+                os.path.basename(file_path),
             )
         except Exception as e:
             log.warning("_mark_last_bot_message_with_file failed: %s", e)
@@ -6920,15 +7277,29 @@ class CrawlerBot:
 
             # Unique copy fixes SimpleX duplicate snd_files constraint and makes
             # the image really downloadable/openable on the receiving client.
+            # The CLI container mounts ./bot-data/exports at /app/shared-exports
+            # (EXPORT_DIR), while the WebUI reads ./bot-data at /app/data. Keep
+            # one copy visible to the CLI and one display copy under AVATAR_DIR.
             src_ext = _os.path.splitext(file_path)[1].lower() or ".jpg"
             if src_ext not in (".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp"):
                 src_ext = ".jpg"
-            send_dir = _os.path.join(AVATAR_DIR, "osint-send")
+            fname = f"pfp_{contact_id or 'x'}_{_uuid.uuid4().hex}{src_ext}"
+            send_dir = _os.path.join(EXPORT_DIR, "osint-send")
             _os.makedirs(send_dir, exist_ok=True)
-            send_path = _os.path.join(
-                send_dir, f"pfp_{contact_id or 'x'}_{_uuid.uuid4().hex}{src_ext}"
-            )
+            send_path = _os.path.join(send_dir, fname)
             _shutil.copy2(file_path, send_path)
+            _os.chmod(send_path, 0o600)
+            display_path = send_path
+            try:
+                display_dir = _os.path.join(AVATAR_DIR, "osint-send")
+                if _os.path.abspath(display_dir) != _os.path.abspath(send_dir):
+                    _os.makedirs(display_dir, exist_ok=True)
+                    candidate_display = _os.path.join(display_dir, fname)
+                    _shutil.copy2(file_path, candidate_display)
+                    _os.chmod(candidate_display, 0o600)
+                    display_path = candidate_display
+            except OSError:
+                display_path = send_path
 
             msg_content = {"type": "image", "text": caption or "", "image": data_uri}
             composed = [
@@ -6938,21 +7309,21 @@ class CrawlerBot:
                 f"/_send {chat_ref} json {json.dumps(composed, separators=(',', ':'))}"
             )
             log.info(
-                "image send unique fileSource: ref=%s orig=%s send_path=%s preview_len=%d caption=%r",
+                "image send unique fileSource: ref=%s orig=%s send_file=%s preview_len=%d caption=%r",
                 chat_ref,
-                file_path,
-                send_path,
+                os.path.basename(file_path),
+                os.path.basename(send_path),
                 len(data_uri),
                 (caption or "")[:60],
             )
             cid = await send_cmd(self.ws, cmd)
             resp = await self._wait_response(cid, timeout=30)
-            if resp and resp.get("type") != "chatCmdError":
+            if resp and not _is_error_response(resp):
                 # NOTE: store the file_path in the DB for the webui.
                 # After sending, update the most recent bot message for this contact/group
                 # with the sent file's path, so the webui can display it.
                 try:
-                    self._mark_last_bot_message_with_file(chat_ref, send_path)
+                    self._mark_last_bot_message_with_file(chat_ref, display_path)
                 except Exception as e:
                     log.warning("Failed to mark bot message with file_path: %s", e)
                 return True, "api_image_unique_fileSource", resp
@@ -6961,15 +7332,15 @@ class CrawlerBot:
                 log.warning(
                     "image send unique fileSource: ref=%s timed out; assuming queued. path=%s",
                     chat_ref,
-                    send_path,
+                    os.path.basename(send_path),
                 )
                 try:
-                    self._mark_last_bot_message_with_file(chat_ref, send_path)
+                    self._mark_last_bot_message_with_file(chat_ref, display_path)
                 except Exception as e:
                     log.warning("Failed to mark bot message with file_path: %s", e)
                 return True, "api_image_unique_fileSource_timeout_assumed", None
 
-            err = json.dumps(resp, default=str)[:700]
+            err = redact_sensitive_text(json.dumps(resp, default=str), 700)
             log.warning(
                 "image send unique fileSource failed: ref=%s resp=%s; trying generic file fallback",
                 chat_ref,
@@ -6988,8 +7359,8 @@ class CrawlerBot:
         except Exception as e:
             log.warning(
                 "image send: exception for %s: %s; trying generic file fallback",
-                file_path,
-                e,
+                os.path.basename(file_path),
+                type(e).__name__,
             )
             try:
                 return await self._send_file_to_chat(
@@ -7023,7 +7394,7 @@ class CrawlerBot:
             "file send: method=%s ref=%s path=%s caption=%r",
             method,
             chat_ref,
-            file_path,
+            os.path.basename(file_path),
             (caption or "")[:60],
         )
         cid = await send_cmd(self.ws, cmd)
@@ -7031,7 +7402,7 @@ class CrawlerBot:
         # under load (e.g. an /osint reply that sends a burst of PFPs). With 12s
         # every single PFP timed out and the bot wrongly assumed it was delivered.
         resp = await self._wait_response(cid, timeout=30)
-        if resp and resp.get("type") != "chatCmdError":
+        if resp and not _is_error_response(resp):
             return True, method, resp
         if resp is None:
             # SimpleX v6.5 can create the file chat item but never deliver the corrId
@@ -7049,7 +7420,7 @@ class CrawlerBot:
             "file send: method=%s ref=%s failed resp=%s",
             method,
             chat_ref,
-            json.dumps(resp, default=str)[:700],
+            redact_sensitive_text(json.dumps(resp, default=str), 700),
         )
         if not fallback:
             return False, method, resp
@@ -7060,11 +7431,13 @@ class CrawlerBot:
         if contact_id:
             try:
                 conn = _connect()
-                row = conn.execute(
-                    "SELECT display_name FROM contacts WHERE contact_id=?",
-                    (contact_id,),
-                ).fetchone()
-                conn.close()
+                try:
+                    row = conn.execute(
+                        "SELECT display_name FROM contacts WHERE contact_id=?",
+                        (contact_id,),
+                    ).fetchone()
+                finally:
+                    conn.close()
                 if row and re.match(
                     r"^[A-Za-z0-9_. -]{1,80}$", row["display_name"] or ""
                 ):
@@ -7078,16 +7451,18 @@ class CrawlerBot:
                 "/exportdatabase trying file send method=%s ref=%s path=%s",
                 method,
                 chat_ref,
-                file_path,
+                os.path.basename(file_path),
             )
             cid = await send_cmd(self.ws, cmd)
             resp = await self._wait_response(cid, timeout=45)
-            if resp and resp.get("type") != "chatCmdError":
+            if resp and not _is_error_response(resp):
                 return True, method, resp
             log.warning(
                 "/exportdatabase method=%s failed/timeout resp=%s",
                 method,
-                json.dumps(resp, default=str)[:700] if resp else "timeout",
+                redact_sensitive_text(json.dumps(resp, default=str), 700)
+                if resp
+                else "timeout",
             )
         return False, method, resp
 
@@ -7143,15 +7518,50 @@ class CrawlerBot:
                     if lk is not None and not lk.locked():
                         self._dm_locks.pop(cid_key, None)
 
+    def _spawn_cli_task(self, cmd: str, timeout: float = 12.0) -> None:
+        """Run a fire-and-forget CLI command while still enforcing the CLI lock.
+
+        The task awaits the corrId response (or timeout) before releasing the
+        process-wide CLI lock, so overlapping commands cannot nest CLI
+        transactions. Tasks are tracked and cancelled on reconnect.
+        """
+
+        async def _run() -> None:
+            try:
+                cid = await send_cmd(self.ws, cmd)
+                resp = await self._wait_response(cid, timeout=timeout)
+                if resp is None:
+                    log.debug(
+                        "background CLI command timed out: %s",
+                        cmd.split(" ", 1)[0][:40],
+                    )
+                elif isinstance(resp, dict) and resp.get("type") in (
+                    "chatCmdError",
+                    "chatError",
+                ):
+                    log.debug(
+                        "background CLI command rejected: %s",
+                        redact_sensitive_text(json.dumps(resp, default=str), 160),
+                    )
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                log.debug("background CLI command failed: %s", type(exc).__name__)
+
+        task = asyncio.create_task(_run())
+        self._aux_tasks.add(task)
+        task.add_done_callback(self._aux_tasks.discard)
+
     async def cancel_aux_tasks(self) -> None:
-        """Cancel bounded direct-message tasks before reconnect/shutdown."""
-        tasks = list(self._dm_tasks)
+        """Cancel bounded direct-message/CLI tasks before reconnect/shutdown."""
+        tasks = list(self._dm_tasks) + list(self._aux_tasks)
         for t in tasks:
             if not t.done():
                 t.cancel()
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
         self._dm_tasks.clear()
+        self._aux_tasks.clear()
         self._dm_locks.clear()
 
     async def _execute_managed_action(self, action: dict) -> None:
@@ -7207,6 +7617,10 @@ class CrawlerBot:
                     if full or short:
                         if action_name == "create_address":
                             result = "address_already_exists"
+                        elif action_name == "rotate_address":
+                            raise RuntimeError(
+                                "address still present after deletion; refusing to overwrite"
+                            )
                         else:
                             result = "address_refreshed"
                     elif _is_explicit_no_address(check_resp) and action_name in (
@@ -7215,7 +7629,7 @@ class CrawlerBot:
                     ):
                         cid = await send_cmd(self.ws, f"/_address {self.user_id}")
                         create_resp = await self._wait_response(cid, timeout=30)
-                        if not create_resp or create_resp.get("type") == "chatCmdError":
+                        if not create_resp or _is_error_response(create_resp):
                             raise RuntimeError("address creation failed")
                         full, short = managed_links.parse_created_link_contact(
                             create_resp
@@ -7260,11 +7674,9 @@ class CrawlerBot:
                         raise RuntimeError(
                             "address revocation timeout; keeping recorded state"
                         )
-                    if del_resp.get("type") in (
-                        "chatCmdError",
-                        "chatError",
-                        "userError",
-                    ) and not _is_explicit_no_address(del_resp):
+                    if _is_error_response(del_resp) and not _is_explicit_no_address(
+                        del_resp
+                    ):
                         raise RuntimeError("address revocation failed")
                     conn_r = _connect()
                     try:
@@ -7320,7 +7732,7 @@ class CrawlerBot:
                     ):
                         cid = await send_cmd(self.ws, f"/_create link #{gid} member")
                         create_resp = await self._wait_response(cid, timeout=30)
-                        if not create_resp or create_resp.get("type") == "chatCmdError":
+                        if not create_resp or _is_error_response(create_resp):
                             raise RuntimeError("group link creation failed")
                         parsed = managed_links.parse_group_link(create_resp)
                         if not parsed:
@@ -7354,9 +7766,9 @@ class CrawlerBot:
                     del_resp = await self._wait_response(cid, timeout=30)
                     if del_resp is None:
                         raise RuntimeError("group link revocation timeout")
-                    if del_resp.get(
-                        "type"
-                    ) == "chatCmdError" and not _is_explicit_no_group_link(del_resp):
+                    if _is_error_response(del_resp) and not _is_explicit_no_group_link(
+                        del_resp
+                    ):
                         raise RuntimeError("group link revocation failed")
                     conn_w = _connect()
                     try:
@@ -7391,7 +7803,11 @@ class CrawlerBot:
             finally:
                 conn_done.close()
         except Exception as exc:
-            log.warning("managed_link_action update failed id=%s: %s", action_id, exc)
+            log.warning(
+                "managed_link_action update failed id=%s: %s",
+                action_id,
+                type(exc).__name__,
+            )
 
     async def managed_link_worker(self):
         """Claim and execute pending managed-link actions for this role.
@@ -7455,6 +7871,8 @@ class CrawlerBot:
             self.init_event_queue.append(msg)
             return
         resp = msg.get("resp", {})
+        if not isinstance(resp, dict):
+            return
         etype = resp.get("type")
         if not etype:
             return
@@ -7467,29 +7885,44 @@ class CrawlerBot:
                 "acceptingContactRequest",
                 "contactConnecting",
                 "contactConnected",
+                "contactUpdated",
+                "contactDeletedByContact",
                 "userContactLinkUpdated",
             ):
                 return
             if etype == "newChatItems":
                 items = resp.get("chatItems", [])
+                if not isinstance(items, list):
+                    return
                 has_group = any(
-                    item.get("chatInfo", {}).get("type") in ("group", "memberSupport")
+                    isinstance(item, dict)
+                    and isinstance(item.get("chatInfo"), dict)
+                    and item["chatInfo"].get("type") in ("group", "memberSupport")
                     for item in items
                 )
                 if not has_group:
                     return  # Ignore direct messages
-            if (
-                etype in ("chatItemUpdated", "sent", "itemSent")
-                and resp.get("chatInfo", {}).get("type") != "group"
-            ):
-                return  # Ignore direct messages
+            if etype in ("chatItemUpdated", "sent", "itemSent"):
+                chat_info = resp.get("chatInfo", {})
+                if not isinstance(chat_info, dict) or chat_info.get("type") != "group":
+                    return  # Ignore direct messages
 
         if self.role == "frontend":
             # Frontend ignores heavy group events
             if etype in (
                 "groupUpdated",
                 "groupsList",
+                "userJoinedGroup",
                 "joinedGroupMember",
+                "leftMemberUser",
+                "deletedMemberUser",
+                "groupDeleted",
+                "receivedGroupInvitation",
+                "memberAcceptedByOther",
+                "memberBlockedForAll",
+                "memberRole",
+                "leftMember",
+                "deletedMember",
                 "groupMemberUpdated",
                 "connectedToGroupMember",
             ):
@@ -7501,16 +7934,20 @@ class CrawlerBot:
             # backlog and unanswered DMs.
             if etype == "newChatItems":
                 items = resp.get("chatItems", [])
+                if not isinstance(items, list):
+                    return
                 has_direct = any(
-                    item.get("chatInfo", {}).get("type") == "direct" for item in items
+                    isinstance(item, dict)
+                    and isinstance(item.get("chatInfo"), dict)
+                    and item["chatInfo"].get("type") == "direct"
+                    for item in items
                 )
                 if not has_direct:
                     return  # Ignore group-only chat items
-            if (
-                etype in ("chatItemUpdated", "sent", "itemSent")
-                and resp.get("chatInfo", {}).get("type") != "direct"
-            ):
-                return  # Ignore group chat item updates
+            if etype in ("chatItemUpdated", "sent", "itemSent"):
+                chat_info = resp.get("chatInfo", {})
+                if not isinstance(chat_info, dict) or chat_info.get("type") != "direct":
+                    return  # Ignore group chat item updates
         # ----------------------------------
 
         # Log all event types for debugging
@@ -7696,7 +8133,12 @@ class CrawlerBot:
             ci = resp.get("chatInfo", {}) or resp.get("groupInfo", {}) or {}
             gi = ci.get("groupInfo", ci) if isinstance(ci, dict) else {}
             gid = gi.get("groupId") or resp.get("groupId")
-            member = resp.get("member", resp.get("groupMember", {}))
+            if etype == "deletedMember":
+                member = resp.get("deletedMember", {}) or {}
+            else:
+                member = resp.get("member", resp.get("groupMember", {})) or {}
+            if not isinstance(member, dict):
+                member = {}
             member_id = member.get("memberId") or member.get("groupMemberId")
             m_profile = member.get("memberProfile", member.get("profile", {}))
             m_name = m_profile.get("displayName", "")
@@ -7705,10 +8147,12 @@ class CrawlerBot:
             if gid and member_id:
                 try:
                     upsert_member_presence(gid, member_id, m_name, full, bio, "left")
-                    log.info("Member %s (%s) left group #%s", member_id, m_name, gid)
+                    log.info("Member left group #%s", gid)
                 except Exception as e:
                     log.warning(
-                        "Failed to upsert member leave for %s: %s", member_id, e
+                        "Failed to upsert member leave for group #%s: %s",
+                        gid,
+                        type(e).__name__,
                     )
             # Update member count
             if gid:
@@ -7720,12 +8164,24 @@ class CrawlerBot:
                         pass
 
         elif etype == "memberAcceptedByOther":
-            gi = resp.get("groupInfo", {})
-            gid = gi.get("groupId")
+            gi = resp.get("groupInfo", {}) or {}
+            gid = gi.get("groupId") if isinstance(gi, dict) else None
             if gid:
-                membership = gi.get("membership", {})
+                membership = gi.get("membership", {}) or {}
+                member = resp.get("member", {}) or {}
                 ms = membership.get("memberStatus", "") or membership.get("status", "")
-                if ms and ms not in ("pending_review", "pending_approval"):
+                same_member = False
+                try:
+                    same_member = str(member.get("memberId") or "") == str(
+                        membership.get("memberId") or ""
+                    ) and bool(member.get("memberId"))
+                except AttributeError:
+                    same_member = False
+                if (
+                    same_member
+                    and ms
+                    and ms not in ("pending_review", "pending_approval")
+                ):
                     try:
                         conn = _connect()
                         conn.execute(
@@ -7753,25 +8209,38 @@ class CrawlerBot:
                         )
 
         elif etype == "memberBlockedForAll":
-            gi = resp.get("groupInfo", {})
-            gid = gi.get("groupId")
-            if gid:
+            gi = resp.get("groupInfo", {}) or {}
+            gid = gi.get("groupId") if isinstance(gi, dict) else None
+            membership = (
+                (gi.get("membership", {}) or {}) if isinstance(gi, dict) else {}
+            )
+            member = resp.get("member", {}) or {}
+            blocked = resp.get("blocked") is True
+            same_member = (
+                blocked
+                and isinstance(member, dict)
+                and bool(member.get("memberId"))
+                and str(member.get("memberId")) == str(membership.get("memberId"))
+            )
+            if gid and same_member:
                 try:
                     conn = _connect()
-                    conn.execute(
-                        "UPDATE groups SET status='left', membership_status='blocked', last_updated=datetime('now') WHERE group_id=?",
-                        (gid,),
-                    )
-                    row = conn.execute(
-                        "SELECT link FROM groups WHERE group_id=?", (gid,)
-                    ).fetchone()
-                    if row and row["link"]:
+                    try:
                         conn.execute(
-                            "UPDATE submitted_links SET status='failed', last_error='BLOCKED' WHERE link=?",
-                            (row["link"],),
+                            "UPDATE groups SET status='left', membership_status='blocked', last_updated=datetime('now') WHERE group_id=?",
+                            (gid,),
                         )
-                    conn.commit()
-                    conn.close()
+                        row = conn.execute(
+                            "SELECT link FROM groups WHERE group_id=?", (gid,)
+                        ).fetchone()
+                        if row and row["link"]:
+                            conn.execute(
+                                "UPDATE submitted_links SET status='failed', last_error='BLOCKED blockInfo: member_blocked_for_all' WHERE link=?",
+                                (row["link"],),
+                            )
+                        conn.commit()
+                    finally:
+                        conn.close()
                     log.info(
                         "Bot blocked from group #%s. Marked status as left/blocked.",
                         gid,
@@ -7791,42 +8260,60 @@ class CrawlerBot:
             # Without this handler, member_role in the DB stays stale and the webui
             # shows a stale role.
             gi = resp.get("groupInfo", {}) or {}
-            gid = gi.get("groupId")
-            member = resp.get("member", resp.get("groupMember", {}))
+            gid = gi.get("groupId") if isinstance(gi, dict) else None
+            member = resp.get("member", resp.get("groupMember", {})) or {}
+            if not isinstance(member, dict):
+                member = {}
             from_role = resp.get("fromRole", "")
-            to_role = (
+            to_role = str(
                 resp.get("toRole", "")
                 or member.get("memberRole", "")
                 or member.get("role", "")
             )
-            if gid and to_role:
-                # Verify the target is the bot itself (memberId match)
-                # (memberRole can also be about other members, not just the bot)
+            valid_roles = {
+                "owner",
+                "admin",
+                "moderator",
+                "member",
+                "author",
+                "observer",
+                "relay",
+            }
+            if gid and to_role in valid_roles:
+                # Verify the target is the bot itself. Never update the bot's
+                # stored role when membership identity is unknown: a role change
+                # for another member must not grant crawlerbot admin permission.
+                bot_member_id = ""
                 try:
                     conn = _connect()
-                    bot_row = conn.execute(
-                        "SELECT my_member_id FROM groups WHERE group_id=?", (gid,)
-                    ).fetchone()
-                    conn.close()
+                    try:
+                        bot_row = conn.execute(
+                            "SELECT my_member_id FROM groups WHERE group_id=?", (gid,)
+                        ).fetchone()
+                    finally:
+                        conn.close()
+                    bot_member_id = str(
+                        (bot_row["my_member_id"] if bot_row else "") or ""
+                    )
                 except Exception:
-                    bot_row = None
-                bot_member_id = (bot_row["my_member_id"] if bot_row else "") or ""
-                event_member_id = str(
-                    member.get("memberId") or member.get("groupMemberId") or ""
-                )
-                # Update ONLY if the target is the bot (memberId match) or if it cannot be verified
-                is_bot_target = (not bot_member_id) or (
-                    event_member_id == bot_member_id
+                    bot_member_id = ""
+                event_gm_id = str(member.get("groupMemberId") or "")
+                event_mem_id = str(member.get("memberId") or "")
+                is_bot_target = bool(bot_member_id) and (
+                    (event_gm_id and event_gm_id == bot_member_id)
+                    or (event_mem_id and event_mem_id == bot_member_id)
                 )
                 if is_bot_target:
                     try:
                         conn = _connect()
-                        conn.execute(
-                            "UPDATE groups SET member_role=?, last_updated=datetime('now') WHERE group_id=?",
-                            (to_role, gid),
-                        )
-                        conn.commit()
-                        conn.close()
+                        try:
+                            conn.execute(
+                                "UPDATE groups SET member_role=?, last_updated=datetime('now') WHERE group_id=?",
+                                (to_role, gid),
+                            )
+                            conn.commit()
+                        finally:
+                            conn.close()
                         log.info(
                             "memberRole: group #%s bot role updated %s -> %s",
                             gid,
@@ -7837,32 +8324,48 @@ class CrawlerBot:
                         log.warning(
                             "Failed to update member_role for group #%s: %s", gid, e
                         )
+                else:
+                    log.debug(
+                        "memberRole: ignoring event for non-bot member in group #%s",
+                        gid,
+                    )
 
         elif etype == "receivedContactRequest":
             req = resp.get("contactRequest", {})
             req_id = req.get("contactRequestId", req.get("contactReqId"))
             contact_name = req.get("localDisplayName", "")
             log.info(
-                "Contact request received: id=%s name=%s full=%s",
+                "Contact request received: id=%s name_len=%d",
                 req_id,
-                contact_name,
-                json.dumps(req, default=str)[:300],
+                len(str(contact_name or "")),
             )
             if req_id:
-                # Try the API accept command
-                cid = await send_cmd(self.ws, f"/_accept {req_id}")
-                accept_resp = await self._wait_response(cid, timeout=5)
-                log.info(
-                    "Accept response: %s",
-                    json.dumps(accept_resp, default=str)[:300]
-                    if accept_resp
-                    else "None",
-                )
+                try:
+                    req_id_int = int(req_id)
+                except (TypeError, ValueError):
+                    req_id_int = 0
+                if req_id_int > 0:
+                    cid = await send_cmd(self.ws, f"/_accept {req_id_int}")
+                    accept_resp = await self._wait_response(cid, timeout=10)
+                    log.info(
+                        "Accept response type=%s",
+                        accept_resp.get("type")
+                        if isinstance(accept_resp, dict)
+                        else (
+                            "timeout"
+                            if accept_resp is None
+                            else type(accept_resp).__name__
+                        ),
+                    )
 
         elif etype == "contactConnected":
-            contact = resp.get("contact", {})
+            contact = resp.get("contact", {}) or {}
+            if not isinstance(contact, dict):
+                contact = {}
             cid = contact.get("contactId")
-            profile = contact.get("profile", contact.get("localProfile", {}))
+            profile = contact.get("profile", contact.get("localProfile", {})) or {}
+            if not isinstance(profile, dict):
+                profile = {}
             name = profile.get("displayName", contact.get("localDisplayName", "user"))
             full = profile.get("fullName", "")
             bio = profile.get("description") or profile.get("shortDescr", "")
@@ -7870,28 +8373,15 @@ class CrawlerBot:
             image_file = (
                 save_contact_avatar(cid, image_raw) if (image_raw and cid) else ""
             )
-            image = image_raw or ""
             if cid:
-                try:
-                    conn = _connect()
-                    # Do NOT delete DM history on reconnect.
-                    # User DMs are preserved permanently by design.
-                    # Preserve DM history
-                except Exception as clear_err:
-                    log.error(
-                        "Failed to clear old messages for contact %s: %s",
-                        cid,
-                        clear_err,
-                    )
-                upsert_contact(cid, name, full, image, bio, image_file)
+                upsert_contact(cid, name, full, "", bio, image_file)
                 if get_scrape_contact(cid) or is_scrape_like_profile(name, full, bio):
                     register_scrape_contact(
                         cid, name, 10, "auto-detected crawler/directory contact"
                     )
                     log.info(
-                        "Contact #%s (%s) registered as scrape-only; welcome suppressed",
+                        "Contact #%s registered as scrape-only; welcome suppressed",
                         cid,
-                        name,
                     )
                     return
 
@@ -7918,9 +8408,13 @@ class CrawlerBot:
                 )
 
         elif etype == "contactUpdated":
-            contact = resp.get("toContact", {})
+            contact = resp.get("toContact", {}) or {}
+            if not isinstance(contact, dict):
+                contact = {}
             cid = contact.get("contactId")
-            profile = contact.get("profile", contact.get("localProfile", {}))
+            profile = contact.get("profile", contact.get("localProfile", {})) or {}
+            if not isinstance(profile, dict):
+                profile = {}
             name = profile.get("displayName", contact.get("localDisplayName", "user"))
             full = profile.get("fullName", "")
             bio = profile.get("description") or profile.get("shortDescr", "")
@@ -7928,9 +8422,8 @@ class CrawlerBot:
             image_file = (
                 save_contact_avatar(cid, image_raw) if (image_raw and cid) else ""
             )
-            image = image_raw or ""
             if cid:
-                upsert_contact(cid, name, full, image, bio, image_file)
+                upsert_contact(cid, name, full, "", bio, image_file)
 
         elif etype == "contactDeletedByContact":
             # Remote contact deleted us (with notification)
@@ -7940,19 +8433,14 @@ class CrawlerBot:
             if cid:
                 try:
                     conn = _connect()
-                    # Mark contact as closed - add closed_at timestamp
                     try:
                         conn.execute(
-                            "ALTER TABLE contacts ADD COLUMN closed_at TEXT DEFAULT ''"
+                            "UPDATE contacts SET closed_at=datetime('now') WHERE contact_id=?",
+                            (cid,),
                         )
-                    except Exception:
-                        pass  # Column already exists
-                    conn.execute(
-                        "UPDATE contacts SET closed_at=datetime('now') WHERE contact_id=?",
-                        (cid,),
-                    )
-                    conn.commit()
-                    conn.close()
+                        conn.commit()
+                    finally:
+                        conn.close()
                     log.info("Marked contact %s as closed in DB", cid)
                 except Exception as e:
                     log.warning("Failed to mark contact %s as closed: %s", cid, e)
@@ -7973,46 +8461,70 @@ class CrawlerBot:
             pass
 
         elif etype == "rcvFileComplete":
-            # File download finished - copy to media folder
+            # File download finished - copy to media folder (bounded, manual I/O)
             try:
-                import shutil
-
                 file_info = resp.get("chatItem", resp)
+                if not isinstance(file_info, dict):
+                    file_info = {}
                 ci = file_info.get("chatItem", file_info)
-                content = ci.get("content", {})
-                mc = content.get("msgContent", {})
-                file_data = ci.get("file", mc.get("file", {}))
-                file_path = file_data.get("filePath", "")
-                file_name = file_data.get("fileName", "")
+                if not isinstance(ci, dict):
+                    ci = {}
+                chat_info = file_info.get("chatInfo") or resp.get("chatInfo") or {}
+                if not isinstance(chat_info, dict):
+                    chat_info = {}
+                content = ci.get("content", {}) or {}
+                mc = content.get("msgContent", {}) if isinstance(content, dict) else {}
+                if not isinstance(mc, dict):
+                    mc = {}
+                file_data = ci.get("file") or mc.get("file") or {}
+                if not isinstance(file_data, dict):
+                    file_data = {}
+                file_source = file_data.get("fileSource") or {}
+                if not isinstance(file_source, dict):
+                    file_source = {}
+                file_path = str(
+                    file_data.get("filePath") or file_source.get("filePath") or ""
+                )
+                file_name = str(file_data.get("fileName") or "")
 
                 if file_path:
-                    # Try multiple possible locations for the file
-                    candidates = [
-                        file_path,
-                        os.path.join("/app/simplex-data", file_path),
-                        os.path.join(
-                            "/app/simplex-data/files", os.path.basename(file_path)
-                        ),
+                    sim_root = Path("/app/simplex-data").resolve()
+                    base_name = os.path.basename(file_path)
+                    candidate_paths = [
+                        sim_root / "files" / base_name,
+                        sim_root / base_name,
                     ]
-                    src = None
-                    for c in candidates:
-                        if os.path.exists(c):
-                            src = c
-                            break
-
-                    if src:
+                    # Also accept an explicit path already inside the mounted
+                    # read-only SimpleX files root.
+                    try:
+                        explicit = Path(file_path)
+                        if explicit.is_absolute():
+                            candidate_paths.insert(0, explicit)
+                    except (OSError, ValueError):
+                        pass
+                    src_path = None
+                    for cand in candidate_paths:
                         try:
-                            if os.stat(src).st_size > MAX_INCOMING_FILE_BYTES:
-                                log.warning(
-                                    "rcvFileComplete: rejecting oversized file %s", src
-                                )
+                            resolved = cand.resolve()
+                            if not resolved.is_relative_to(sim_root):
+                                continue
+                            if resolved.is_file() and not resolved.is_symlink():
+                                src_path = resolved
+                                break
+                        except OSError:
+                            continue
+
+                    if src_path is not None:
+                        try:
+                            if src_path.stat().st_size > MAX_INCOMING_FILE_BYTES:
+                                log.warning("rcvFileComplete: rejecting oversized file")
                                 return
                         except OSError:
-                            pass
-                        basename = os.path.basename(str(file_name or file_path))
+                            return
+                        basename = os.path.basename(str(file_name or base_name))
                         basename = re.sub(r"[^A-Za-z0-9._ -]", "_", basename).strip(
                             " ."
-                        )
+                        )[:120]
                         if not basename or basename in (".", ".."):
                             basename = (
                                 "file_"
@@ -8020,71 +8532,138 @@ class CrawlerBot:
                                     :12
                                 ]
                             )
-                        host_dir = "/app/data/media-host"
-                        os.makedirs(host_dir, exist_ok=True)
-                        dst = os.path.join(host_dir, basename)
-                        shutil.copy2(src, dst)
+                        host_dir = Path("/app/data/media-host")
+                        host_dir.mkdir(parents=True, exist_ok=True)
+                        dst_path = host_dir / basename
+                        if dst_path.exists() or dst_path.is_symlink():
+                            stem, dot, ext = basename.rpartition(".")
+                            for _attempt in range(5):
+                                suffix = hashlib.sha256(
+                                    f"{file_path}:{os.urandom(4).hex()}".encode()
+                                ).hexdigest()[:8]
+                                candidate = host_dir / (
+                                    f"{stem}-{suffix}{dot}{ext}"
+                                    if dot
+                                    else f"{basename}-{suffix}"
+                                )
+                                if (
+                                    not candidate.exists()
+                                    and not candidate.is_symlink()
+                                ):
+                                    dst_path = candidate
+                                    break
+                        created_dst = False
+                        try:
+                            with src_path.open("rb") as src_fh:
+                                fd = os.open(
+                                    dst_path,
+                                    os.O_WRONLY | os.O_CREAT | os.O_EXCL,
+                                    0o600,
+                                )
+                                created_dst = True
+                                try:
+                                    with os.fdopen(fd, "wb") as dst_fh:
+                                        fd = -1
+                                        copied = 0
+                                        while True:
+                                            buf = src_fh.read(1024 * 1024)
+                                            if not buf:
+                                                break
+                                            copied += len(buf)
+                                            if copied > MAX_INCOMING_FILE_BYTES:
+                                                raise ValueError(
+                                                    "incoming file grew past limit"
+                                                )
+                                            dst_fh.write(buf)
+                                finally:
+                                    if fd != -1:
+                                        try:
+                                            os.close(fd)
+                                        except OSError:
+                                            pass
+                        except Exception:
+                            if created_dst:
+                                try:
+                                    os.unlink(dst_path)
+                                except OSError:
+                                    pass
+                            raise
+                        dst = str(dst_path)
                         log.info("Media saved to host Documents: %s", basename)
 
-                        # Update message record with file path for web UI
-                        # NOTE (Bug A3): chat_item_id is LOCAL PER-CONTACT,
-                        # so UPDATE must include contact_id/group_id to avoid updating
-                        # the wrong contact's message (e.g. a file from contact X ending
-                        # up attached to contact Y's row with the same local chat_item_id).
                         chat_item_id = ci.get(
-                            "chatItemId", ci.get("id", ci.get("meta", {}).get("itemId"))
+                            "chatItemId",
+                            ci.get("id", (ci.get("meta") or {}).get("itemId")),
                         )
-                        ci_info = ci.get("chatInfo", {})
-                        ci_type = ci_info.get("type", "")
+                        ci_type = chat_info.get("type", "")
                         ci_contact_id = None
                         ci_group_id = None
                         if ci_type == "direct":
-                            ci_contact_id = ci_info.get("contact", {}).get("contactId")
-                        elif ci_type in ("group", "memberSupport"):
-                            ci_group_id = ci_info.get("groupInfo", {}).get("groupId")
-                        if chat_item_id:
-                            conn = _connect()
-                            conn.execute(
-                                "UPDATE messages SET file_path=? WHERE chat_item_id=?"
-                                " AND COALESCE(contact_id,-1)=COALESCE(?,contact_id,-1)"
-                                " AND COALESCE(group_id,-1)=COALESCE(?,group_id,-1)",
-                                (dst, str(chat_item_id), ci_contact_id, ci_group_id),
+                            ci_contact_id = (chat_info.get("contact") or {}).get(
+                                "contactId"
                             )
-                            conn.commit()
+                        elif ci_type == "group":
+                            ci_group_id = (chat_info.get("groupInfo") or {}).get(
+                                "groupId"
+                            )
+                        if chat_item_id is not None and (
+                            ci_contact_id is not None or ci_group_id is not None
+                        ):
+                            conn = _connect()
+                            try:
+                                if ci_contact_id is not None:
+                                    conn.execute(
+                                        "UPDATE messages SET file_path=?"
+                                        " WHERE chat_item_id=? AND contact_id=?",
+                                        (dst, str(chat_item_id), ci_contact_id),
+                                    )
+                                    row = conn.execute(
+                                        "SELECT group_id, contact_id FROM messages "
+                                        "WHERE chat_item_id=? AND contact_id=?",
+                                        (str(chat_item_id), ci_contact_id),
+                                    ).fetchone()
+                                else:
+                                    conn.execute(
+                                        "UPDATE messages SET file_path=?"
+                                        " WHERE chat_item_id=? AND group_id=?",
+                                        (dst, str(chat_item_id), ci_group_id),
+                                    )
+                                    row = conn.execute(
+                                        "SELECT group_id, contact_id FROM messages "
+                                        "WHERE chat_item_id=? AND group_id=?",
+                                        (str(chat_item_id), ci_group_id),
+                                    ).fetchone()
+                                conn.commit()
+                            finally:
+                                conn.close()
 
-                            # Optionally get group or contact ref to delete internal copy
-                            row = conn.execute(
-                                "SELECT group_id, contact_id FROM messages WHERE chat_item_id=?"
-                                " AND COALESCE(contact_id,-1)=COALESCE(?,contact_id,-1)"
-                                " AND COALESCE(group_id,-1)=COALESCE(?,group_id,-1)",
-                                (str(chat_item_id), ci_contact_id, ci_group_id),
-                            ).fetchone()
-                            conn.close()
-
-                            # Delete the internal SimpleX copy to save space as requested
+                            # Delete the internal SimpleX copy through the
+                            # official API (pinned CLI: /_delete item ... internal).
                             if row:
                                 ref = (
-                                    f"#{row['group_id']}"
+                                    f"#{int(row['group_id'])}"
                                     if row["group_id"]
-                                    else f"@{row['contact_id']}"
+                                    else f"@{int(row['contact_id'])}"
                                 )
-                                asyncio.create_task(
-                                    send_cmd(
-                                        self.ws,
-                                        f"/_delete_chat_item {ref} {chat_item_id} internal",
-                                        hold_until_wait=False,
+                                try:
+                                    _del_cmd = build_delete_item_command(
+                                        ref, chat_item_id
                                     )
-                                )
+                                    self._spawn_cli_task(_del_cmd, timeout=12)
+                                except ValueError:
+                                    log.warning(
+                                        "rcvFileComplete: invalid delete command arguments"
+                                    )
                                 log.info(
                                     "Scheduled internal deletion of media chat item %s to save space",
                                     chat_item_id,
                                 )
                     else:
                         log.warning(
-                            "File not found in any candidate path: %s", file_path
+                            "rcvFileComplete: file not found under SimpleX files root"
                         )
             except Exception as e:
-                log.error("File save error: %s", e)
+                log.error("File save error: %s", type(e).__name__)
 
         elif etype == "rcvFileDescrReady":
             # Scraper: never auto-accept files (per instructions — no media downloads)
@@ -8132,43 +8711,67 @@ class CrawlerBot:
 
         elif etype == "receivedGroupInvitation":
             if self.role == "scraper":
-                gi = resp.get("groupInfo", {})
+                gi = resp.get("groupInfo", {}) or {}
+                if not isinstance(gi, dict):
+                    gi = {}
                 gid = gi.get("groupId")
                 if gid:
-                    log.info("Joining group invitation incognito: %s", gid)
-                    # Accept group invitation ALWAYS in incognito mode
-                    cid = await send_cmd(self.ws, f"/_join incognito=on #{gid}")
-                    join_resp = await self._wait_response(cid, timeout=10)
-                    if not join_resp or join_resp.get("type") == "chatCmdError":
+                    try:
+                        gid_int = int(gid)
+                    except (TypeError, ValueError):
+                        gid_int = 0
+                    if not gid_int:
+                        log.warning("Ignoring group invitation with invalid group id")
+                        return
+                    log.info("Joining group invitation: %s", gid_int)
+                    # Pinned SimpleX CLI syntax: /_join #<groupId> (no incognito flag;
+                    # the bot's membership profile is configured via /_profile).
+                    cid = await send_cmd(self.ws, build_join_group_command(gid_int))
+                    join_resp = await self._wait_response(cid, timeout=15)
+                    if not join_resp or join_resp.get("type") in (
+                        "chatCmdError",
+                        "chatError",
+                    ):
                         log.warning(
-                            "/_join incognito failed for group %s, retrying", gid
-                        )
-                        await send_cmd(
-                            self.ws, f"/join i #{gid}", hold_until_wait=False
+                            "/_join failed for group %s; not retrying with legacy syntax",
+                            gid_int,
                         )
             else:
                 log.info("Frontend role: Ignoring group invitation")
 
         elif etype == "userJoinedGroup":
-            gi = resp.get("groupInfo", {})
-            gid = gi.get("groupId")
-            profile = gi.get("groupProfile", {})
+            gi = resp.get("groupInfo", {}) or {}
+            if not isinstance(gi, dict):
+                gi = {}
+            try:
+                gid = int(gi.get("groupId"))
+            except (TypeError, ValueError):
+                gid = 0
+            profile = gi.get("groupProfile", {}) or {}
+            if not isinstance(profile, dict):
+                profile = {}
+            membership = gi.get("membership", {}) or {}
+            if not isinstance(membership, dict):
+                membership = {}
             if gid:
-                member_count = gi.get("groupSummary", {}).get("currentMembers", 0)
+                gsummary = gi.get("groupSummary", {}) or {}
+                member_count = (
+                    gsummary.get("currentMembers", 0)
+                    if isinstance(gsummary, dict)
+                    else 0
+                )
                 link = gi.get("viaGroupLinkUri") or ""
 
                 # Check if group already exists
                 conn = _connect()
-                exists = conn.execute(
-                    "SELECT link FROM groups WHERE group_id=?", (gid,)
-                ).fetchone()
-                conn.close()
+                try:
+                    exists = conn.execute(
+                        "SELECT link FROM groups WHERE group_id=?", (gid,)
+                    ).fetchone()
+                finally:
+                    conn.close()
 
-                # Mapping join → invite STRING (see _resolve_submitted_link_for_join).
-                # Resolution chain (in order):
-                #   1. _inflight_long_to_link[viaGroupLinkUri] -> short /g# (exact match, primary)
-                #   2. group_link_id extracted from viaGroupLinkUri -> submitted_links lookup
-                #   3. _resolve_submitted_link_for_join (fallback via group_link_id)
+                # Mapping join -> invite STRING (see _resolve_submitted_link_for_join).
                 _existing_link = (
                     exists["link"] if exists and exists["link"] else ""
                 ) or ""
@@ -8187,29 +8790,26 @@ class CrawlerBot:
                         log.info(
                             "userJoinedGroup #%s: link from via long exact map", gid
                         )
-                if not _resolved:
-                    # Step 2: extract group_link_id from viaGroupLinkUri (long link) and
-                    # look up the short /g# link in submitted_links directly.
-                    # group_link_id is unique per INVITE (NOT per group),
-                    # so this is a 1-to-1 JOIN between the submitted link and the join event.
-                    _via_link_raw = gi.get("viaGroupLinkUri") or ""
-                    _via_glid = (
-                        _extract_group_link_id(_via_link_raw) if _via_link_raw else ""
-                    )
-                    if _via_glid:
-                        _conn_lk = _connect()
+                _via_link_raw = gi.get("viaGroupLinkUri") or ""
+                _via_glid = (
+                    _extract_group_link_id(_via_link_raw) if _via_link_raw else ""
+                )
+                if not _resolved and _via_glid:
+                    _conn_lk = _connect()
+                    try:
                         _short_row = _conn_lk.execute(
                             "SELECT link FROM submitted_links WHERE group_link_id=? AND link LIKE '%/g#%' ORDER BY id DESC LIMIT 1",
                             (_via_glid,),
                         ).fetchone()
+                    finally:
                         _conn_lk.close()
-                        if _short_row and _short_row["link"]:
-                            _resolved = _short_row["link"]
-                            log.info(
-                                "userJoinedGroup #%s: link resolved from group_link_id=%s",
-                                gid,
-                                _via_glid[:20],
-                            )
+                    if _short_row and _short_row["link"]:
+                        _resolved = _short_row["link"]
+                        log.info(
+                            "userJoinedGroup #%s: link resolved from group_link_id=%s",
+                            gid,
+                            _via_glid[:20],
+                        )
                 if not _resolved:
                     _resolved = _resolve_submitted_link_for_join(
                         via_link=link,
@@ -8217,25 +8817,27 @@ class CrawlerBot:
                     )
                 if _resolved:
                     link = _resolved
-                elif (
-                    _is_long_contact_link(link)
-                    and _is_short_group_link(_existing_link)
-                    or _is_long_contact_link(link)
-                    and not _existing_link
+                elif _is_long_contact_link(link) and (
+                    _is_short_group_link(_existing_link) or not _existing_link
                 ):
                     link = ""
 
-                membership = gi.get("membership", {})
                 public_group_id = (
-                    # SimpleX GroupKeys.publicGroupId — usually EMPTY on P2P; not our profile_dedup hash.
-                    gi.get("groupKeys", {}).get("publicGroupId")
-                    or profile.get("publicGroupId")
-                    or ""
+                    (
+                        (gi.get("groupKeys", {}) or {}).get("publicGroupId")
+                        or profile.get("publicGroupId")
+                        or ""
+                    )
+                    if isinstance(gi.get("groupKeys", {}), dict)
+                    else (profile.get("publicGroupId") or "")
                 )
                 _grp_img = (
                     save_group_avatar(gid, profile.get("image", ""))
                     if profile.get("image")
                     else ""
+                )
+                member_status = membership.get("memberStatus", "") or membership.get(
+                    "status", ""
                 )
                 upsert_group(
                     gid,
@@ -8245,91 +8847,84 @@ class CrawlerBot:
                     link,
                     member_count,
                     profile.get("shortDescr", ""),
-                    membership.get("memberStatus", "") or membership.get("status", ""),
+                    member_status,
                     public_group_id,
                     _grp_img,
                     membership.get("memberRole", ""),
                 )
-                # NOTE: prefer memberProfile.displayName (the incognito
-                # name) over localDisplayName (the bot's main profile name).
-                # memberProfile is the incognito profile SimpleX created for this group.
                 _mp = membership.get("memberProfile") or {}
+                if not isinstance(_mp, dict):
+                    _mp = {}
                 _bot_inc_name = _mp.get("displayName") or ""
                 if not _bot_inc_name:
                     _bot_inc_name = membership.get("localDisplayName") or ""
                 if _bot_inc_name:
                     try:
                         _conn_bn = _connect()
-                        _conn_bn.execute(
-                            "UPDATE groups SET bot_display_name=? WHERE group_id=?",
-                            (_bot_inc_name, gid),
-                        )
-                        _conn_bn.commit()
-                        _conn_bn.close()
+                        try:
+                            _conn_bn.execute(
+                                "UPDATE groups SET bot_display_name=? WHERE group_id=?",
+                                (_bot_inc_name, gid),
+                            )
+                            _conn_bn.commit()
+                        finally:
+                            _conn_bn.close()
                     except Exception as _e:
                         log.warning(
                             "Failed to save bot_display_name for group %s: %s", gid, _e
                         )
                 if link:
-                    # NOTE: use gid (the REAL groupId returned by the CLI),
-                    # NOT canonical_gid. The link joined THIS groupId, not the canonical.
                     mark_link_joined(link, gid, "connected")
                 else:
-                    # NOTE: link is empty because _resolve_submitted_link_for_join
-                    # found no short link. Recover the short from submitted_links via
-                    # the group_link_id extracted from viaGroupLinkUri (long link).
-                    _via_link = gi.get("viaGroupLinkUri") or ""
-                    _via_glid = _extract_group_link_id(_via_link) if _via_link else ""
                     if _via_glid:
                         _conn_recover = _connect()
-                        _short_row = _conn_recover.execute(
-                            "SELECT link FROM submitted_links WHERE group_link_id=? AND link LIKE '%/g#%' ORDER BY id DESC LIMIT 1",
-                            (_via_glid,),
-                        ).fetchone()
-                        _conn_recover.close()
+                        try:
+                            _short_row = _conn_recover.execute(
+                                "SELECT link FROM submitted_links WHERE group_link_id=? AND link LIKE '%/g#%' ORDER BY id DESC LIMIT 1",
+                                (_via_glid,),
+                            ).fetchone()
+                        finally:
+                            _conn_recover.close()
                         if _short_row and _short_row["link"]:
                             link = _short_row["link"]
                             log.info(
-                                "userJoinedGroup: recovered short link for #%s via group_link_id=%s sha256=%s",
+                                "userJoinedGroup: recovered short link for #%s via group_link_id sha256=%s",
                                 gid,
-                                _via_glid,
                                 hashlib.sha256(link.encode()).hexdigest()[:10],
                             )
                             mark_link_joined(link, gid, "connected")
-                if link:
-                    # pending map cleaned by value above when short resolved; no pop by gid
-                    # (map keys are submitted_links.id / corrId, not groupId)
-                    # Check whether this group is a duplicate (for auto-leave)
-                    conn_dedup = _connect()
+
+                # Determine duplicate status from the DB regardless of whether
+                # a short link could be resolved for this join event.
+                conn_dedup = _connect()
+                try:
                     dedup_row = conn_dedup.execute(
                         "SELECT duplicate_of_group_id, status FROM groups WHERE group_id=?",
                         (gid,),
                     ).fetchone()
-                    # NOTE: if the new groupId is marked as a duplicate BUT the
-                    # old canonical is left/leaving/deleted, the CLI has
-                    # recreated this groupId for a NEW join (because the old groupId
-                    # of the canonical had been deleted by the CLI with /_delete entity).
-                    # In this case we must NOT auto-leave the new groupId!
-                    # We must promote the new groupId to canonical and the old
-                    # (inactive) canonical becomes a duplicate of the new one.
                     is_duplicate = False
                     canonical_gid = gid
                     if dedup_row and dedup_row["duplicate_of_group_id"]:
-                        _canon_id = dedup_row["duplicate_of_group_id"]
-                        _canon_row = conn_dedup.execute(
-                            "SELECT status FROM groups WHERE group_id=?", (_canon_id,)
-                        ).fetchone()
+                        try:
+                            _canon_id = int(dedup_row["duplicate_of_group_id"])
+                        except (TypeError, ValueError):
+                            _canon_id = 0
+                        _canon_row = (
+                            conn_dedup.execute(
+                                "SELECT status FROM groups WHERE group_id=?",
+                                (_canon_id,),
+                            ).fetchone()
+                            if _canon_id
+                            else None
+                        )
                         if _canon_row and _canon_row["status"] in (
                             "left",
                             "leaving",
                             "deleted",
                             "deleted_by_creator",
                         ):
-                            # Old canonical is inactive — promote NEW groupId as canonical.
-                            # New groupId: duplicate_of_group_id=NULL (it's the new canonical)
-                            # Old canonical: duplicate_of_group_id=NEW gid (it's now a duplicate)
                             log.info(
-                                "userJoinedGroup: #%s was duplicate of inactive #%s (%s) — promoting #%s as new canonical",
+                                "userJoinedGroup: #%s was duplicate of inactive #%s (%s) - promoting #%s as new canonical",
                                 gid,
                                 _canon_id,
                                 _canon_row["status"],
@@ -8340,22 +8935,20 @@ class CrawlerBot:
                                 "UPDATE group_alias_links SET canonical_group_id=? WHERE canonical_group_id=?",
                                 (gid, _canon_id),
                             )
-                            # is_duplicate stays False → no auto-leave
-                        else:
-                            # Canonical is active → mark as duplicate, will auto-leave
+                        elif _canon_row:
                             is_duplicate = True
                             canonical_gid = _canon_id
                     conn_dedup.commit()
+                finally:
                     conn_dedup.close()
-                    # NOTE: cancel all sibling submitted_links for the
-                    # same group_link_id — they're either pending (waiting to be processed)
-                    # or connecting (already in flight in the CLI). Mark them as 'connected'
-                    # with last_error='cancelled_by_sibling_success' so the link_worker stops
-                    # issuing /connect for them and the CLI doesn't create duplicate groupIds.
+
+                # Cancel sibling submitted links for the same invite so the
+                # worker stops issuing /connect for duplicates.
+                _siblings_glid = _extract_group_link_id(link) or _via_glid or ""
+                if _siblings_glid:
                     try:
-                        _siblings_glid = _extract_group_link_id(link) or ""
-                        if _siblings_glid:
-                            conn_cancel = _connect()
+                        conn_cancel = _connect()
+                        try:
                             cancelled = conn_cancel.execute(
                                 "UPDATE submitted_links SET status='connected', "
                                 "last_error='cancelled_by_sibling_success' "
@@ -8363,46 +8956,40 @@ class CrawlerBot:
                                 (_siblings_glid,),
                             ).rowcount
                             conn_cancel.commit()
+                        finally:
                             conn_cancel.close()
-                            if cancelled:
-                                log.info(
-                                    "Cancelled %d sibling link(s) for glid=%s after successful join of group #%s",
-                                    cancelled,
-                                    _siblings_glid,
-                                    gid,
-                                )
+                        if cancelled:
+                            log.info(
+                                "Cancelled %d sibling link(s) for glid=%s after successful join of group #%s",
+                                cancelled,
+                                _siblings_glid,
+                                gid,
+                            )
                     except Exception as _cancel_err:
                         log.warning(
                             "Failed to cancel sibling links for gid=%s: %s",
                             gid,
                             _cancel_err,
                         )
-                    # NOTE: do NOT migrate submitted_links.group_id from the duplicate to the canonical.
-                    # The migration was WRONG — it destroys the historical fact "this link joined
-                    # this groupId". If the dedup is a false positive, group B's links end up
-                    # in group A. The webUI must JOIN through duplicate_of_group_id at runtime
-                    # to show all of a group's links, without migrating data.
-                    # Keep only the group_alias_links.canonical_group_id migration
-                    # (for display) but do NOT migrate group_id or submitted_links.group_id.
-                    if is_duplicate:
-                        log.info(
-                            "Group #%s is duplicate of #%s — auto-leave; attach submitted link to canonical",
-                            gid,
-                            canonical_gid,
-                        )
-                        # Keep the SUBMITTED link associated to the CANONICAL group so webUI
-                        # shows all working invite links. Do NOT bulk-migrate unrelated links.
-                        if link:
-                            try:
-                                mark_link_joined(link, int(canonical_gid), "connected")
-                            except Exception as _ml:
-                                log.warning(
-                                    "mark_link_joined on canonical failed: %s", _ml
-                                )
-                        conn_lv = _connect()
+
+                if is_duplicate:
+                    log.info(
+                        "Group #%s is duplicate of #%s - auto-leave; attach submitted link to canonical",
+                        gid,
+                        canonical_gid,
+                    )
+                    if link:
+                        try:
+                            mark_link_joined(link, int(canonical_gid), "connected")
+                        except Exception as _ml:
+                            log.warning("mark_link_joined on canonical failed: %s", _ml)
+                    conn_lv = _connect()
+                    try:
                         conn_lv.execute(
-                            "INSERT OR IGNORE INTO commands (command) VALUES (?)",
-                            (f"/_leave #{gid}",),
+                            "INSERT INTO commands (command, status) SELECT ?, 'pending' "
+                            "WHERE NOT EXISTS (SELECT 1 FROM commands WHERE command=? "
+                            "AND status IN ('pending','in_progress'))",
+                            (f"/_leave #{gid}", f"/_leave #{gid}"),
                         )
                         conn_lv.execute(
                             "UPDATE groups SET status='leaving', last_updated=datetime('now') WHERE group_id=? AND duplicate_of_group_id IS NOT NULL",
@@ -8414,52 +9001,62 @@ class CrawlerBot:
                                 "ON CONFLICT(link) DO UPDATE SET canonical_group_id=excluded.canonical_group_id, group_id=excluded.group_id",
                                 (int(canonical_gid), int(canonical_gid), link),
                             )
-                            conn_lv.execute(
-                                "UPDATE submitted_links SET status='connected', group_id=? WHERE link=? OR link LIKE ?",
-                                (
-                                    int(canonical_gid),
-                                    link,
-                                    "%" + link.split("/g#")[-1][:40] + "%"
-                                    if "/g#" in link
-                                    else link,
-                                ),
-                            )
+                            glid_link = _extract_group_link_id(link)
+                            if glid_link:
+                                conn_lv.execute(
+                                    "UPDATE submitted_links SET status='connected', group_id=? "
+                                    "WHERE link=? OR group_link_id=?",
+                                    (
+                                        int(canonical_gid),
+                                        link,
+                                        glid_link,
+                                    ),
+                                )
+                            else:
+                                conn_lv.execute(
+                                    "UPDATE submitted_links SET status='connected', group_id=? WHERE link=?",
+                                    (int(canonical_gid), link),
+                                )
                         conn_lv.commit()
+                    finally:
                         conn_lv.close()
-                        log.info(
-                            "userJoinedGroup: #%s is duplicate, /_leave queued; link kept on #%s",
-                            gid,
-                            canonical_gid,
-                        )
+                    log.info(
+                        "userJoinedGroup: #%s is duplicate, /_leave queued; link kept on #%s",
+                        gid,
+                        canonical_gid,
+                    )
+
                 # Safety: if this group was intentionally deleted, immediately re-leave it.
-                # This handles the edge case where the bot re-joins a deleted group via a new link.
                 conn2 = _connect()
-                status_row = conn2.execute(
-                    "SELECT status FROM groups WHERE group_id=?", (gid,)
-                ).fetchone()
-                conn2.close()
+                try:
+                    status_row = conn2.execute(
+                        "SELECT status FROM groups WHERE group_id=?", (gid,)
+                    ).fetchone()
+                finally:
+                    conn2.close()
                 if (
                     status_row
                     and status_row["status"] in ("deleted", "leaving")
                     and not is_duplicate
                 ):
-                    # Only auto-leave if NOT already handled as duplicate above
                     log.warning(
                         "Auto-leaving deleted group #%s (%s)",
                         gid,
                         profile.get("displayName", "?"),
                     )
                     conn3 = _connect()
-                    conn3.execute(
-                        "INSERT OR IGNORE INTO commands (command) VALUES (?)",
-                        (f"/_leave #{gid}",),
-                    )
-                    conn3.commit()
-                    conn3.close()
+                    try:
+                        conn3.execute(
+                            "INSERT INTO commands (command, status) SELECT ?, 'pending' "
+                            "WHERE NOT EXISTS (SELECT 1 FROM commands WHERE command=? "
+                            "AND status IN ('pending','in_progress'))",
+                            (f"/_leave #{gid}", f"/_leave #{gid}"),
+                        )
+                        conn3.commit()
+                    finally:
+                        conn3.close()
                 else:
-                    ms_join = membership.get("memberStatus", "") or membership.get(
-                        "status", ""
-                    )
+                    ms_join = member_status
                     if ms_join in ("pending_review", "pending_approval"):
                         record_group_review_state(
                             gid, ms_join, member_count, "userJoinedGroup"
@@ -8467,7 +9064,6 @@ class CrawlerBot:
                         _my_gm = membership.get("groupMemberId")
                         store_my_member_id(gid, _my_gm)
                         await self._send_review_intro(gid, _my_gm)
-                    # Scan description & shortDescr for more links only for active groups
                     profile_text = f"{profile.get('description', '')} {profile.get('shortDescr', '')}"
                     for l in extract_simplex_links(profile_text):
                         save_submitted_link(l, f"desc_scan:{gid}")
@@ -8481,15 +9077,26 @@ class CrawlerBot:
                         except Exception:
                             pass
 
-            log.info("Joined group: %s (#%s)", profile.get("displayName", "?"), gid)
+            log.info("Joined group event processed (#%s)", gid if gid else "?")
 
         elif etype == "groupUpdated":
-            gi = resp.get("toGroup", {})
-            gid = gi.get("groupId")
-            profile = gi.get("groupProfile", {})
+            gi = resp.get("toGroup", {}) or {}
+            if not isinstance(gi, dict):
+                gi = {}
+            try:
+                gid = int(gi.get("groupId"))
+            except (TypeError, ValueError):
+                gid = 0
+            profile = gi.get("groupProfile", {}) or {}
+            if not isinstance(profile, dict):
+                profile = {}
             # Also extract bot_display_name from groupUpdated membership if present
             _membership_upd = gi.get("membership", {}) or {}
+            if not isinstance(_membership_upd, dict):
+                _membership_upd = {}
             _mp_upd = _membership_upd.get("memberProfile") or {}
+            if not isinstance(_mp_upd, dict):
+                _mp_upd = {}
             _bot_inc_upd = _mp_upd.get("displayName") or ""
             if not _bot_inc_upd:
                 _bot_inc_upd = _membership_upd.get("localDisplayName") or ""
@@ -8505,12 +9112,22 @@ class CrawlerBot:
                 except Exception:
                     pass
             if gid:
-                member_count = gi.get("groupSummary", {}).get("currentMembers", 0)
+                _gsum_upd = gi.get("groupSummary", {}) or {}
+                member_count = (
+                    _gsum_upd.get("currentMembers", 0)
+                    if isinstance(_gsum_upd, dict)
+                    else 0
+                )
                 link = gi.get("viaGroupLinkUri") or ""
-                membership = gi.get("membership", {})
+                membership = _membership_upd
+                _gkeys_upd = gi.get("groupKeys", {}) or {}
+                _gkeys_pgid = (
+                    _gkeys_upd.get("publicGroupId", "")
+                    if isinstance(_gkeys_upd, dict)
+                    else ""
+                )
                 public_group_id = (
-                    # SimpleX GroupKeys.publicGroupId — usually EMPTY on P2P; not our profile_dedup hash.
-                    gi.get("groupKeys", {}).get("publicGroupId")
+                    (_gkeys_pgid if isinstance(_gkeys_pgid, str) else "")
                     or profile.get("publicGroupId")
                     or ""
                 )
@@ -8519,7 +9136,8 @@ class CrawlerBot:
                     if profile.get("image")
                     else ""
                 )
-                upsert_group(
+                await asyncio.to_thread(
+                    upsert_group,
                     gid,
                     profile.get("displayName", ""),
                     profile.get("fullName", ""),
@@ -8556,21 +9174,40 @@ class CrawlerBot:
 
         elif etype == "groupsList":
             # Process bulk group refresh from refresh_worker
-            for g in resp.get("groups", []):
-                gi = (
-                    g
-                    if isinstance(g, dict) and "groupId" in g
-                    else g.get("groupInfo", g)
-                )
-                gid = gi.get("groupId")
-                profile = gi.get("groupProfile", {})
+            _gl_groups = resp.get("groups", [])
+            if not isinstance(_gl_groups, list):
+                _gl_groups = []
+            for g in _gl_groups:
+                if not isinstance(g, dict):
+                    continue
+                gi = g if "groupId" in g else g.get("groupInfo", g)
+                if not isinstance(gi, dict):
+                    continue
+                try:
+                    gid = int(gi.get("groupId"))
+                except (TypeError, ValueError):
+                    gid = 0
+                profile = gi.get("groupProfile", {}) or {}
+                if not isinstance(profile, dict):
+                    profile = {}
                 if gid:
                     # Update group metadata and member count
-                    member_count = gi.get("groupSummary", {}).get("currentMembers", 0)
-                    membership = gi.get("membership", {})
+                    _gsum_gl = gi.get("groupSummary", {}) or {}
+                    member_count = (
+                        _gsum_gl.get("currentMembers", 0)
+                        if isinstance(_gsum_gl, dict)
+                        else 0
+                    )
+                    membership = gi.get("membership", {}) or {}
+                    if not isinstance(membership, dict):
+                        membership = {}
+                    _gkeys_gl = gi.get("groupKeys", {}) or {}
                     public_group_id = (
-                        # SimpleX GroupKeys.publicGroupId — usually EMPTY on P2P; not our profile_dedup hash.
-                        gi.get("groupKeys", {}).get("publicGroupId")
+                        (
+                            _gkeys_gl.get("publicGroupId", "")
+                            if isinstance(_gkeys_gl, dict)
+                            else ""
+                        )
                         or profile.get("publicGroupId")
                         or ""
                     )
@@ -8582,7 +9219,8 @@ class CrawlerBot:
                         if profile.get("image")
                         else ""
                     )
-                    upsert_group(
+                    await asyncio.to_thread(
+                        upsert_group,
                         gid,
                         profile.get("displayName", ""),
                         profile.get("fullName", ""),
@@ -8593,6 +9231,7 @@ class CrawlerBot:
                         membership_status,
                         public_group_id,
                         _grp_img,
+                        membership.get("memberRole", ""),
                     )
                     if gi.get("viaGroupLinkUri"):
                         mark_link_joined(gi.get("viaGroupLinkUri"), gid, "connected")
@@ -8646,41 +9285,28 @@ class CrawlerBot:
         elif etype == "messageError":
             err = resp.get("errorMessage", "")
             if err:
-                log.warning("CLI messageError: %s", err)
-
-        # ── Contact deletion (mark as closed) ───────────────────────
-        if etype == "contactDeletedByContact":
-            contact = resp.get("contact", {})
-            cid_del = contact.get("contactId")
-            if cid_del:
-                log.info("Contact %s deleted us (contactDeletedByContact)", cid_del)
-                try:
-                    conn = _connect()
-                    try:
-                        conn.execute(
-                            "ALTER TABLE contacts ADD COLUMN closed_at TEXT DEFAULT ''"
-                        )
-                    except Exception:
-                        pass
-                    conn.execute(
-                        "UPDATE contacts SET closed_at=datetime('now') WHERE contact_id=?",
-                        (cid_del,),
-                    )
-                    conn.commit()
-                    conn.close()
-                except Exception as e:
-                    log.warning("Failed to mark contact %s as closed: %s", cid_del, e)
+                log.warning(
+                    "CLI messageError: %s", redact_sensitive_text(str(err), 300)
+                )
 
         elif etype == "joinedGroupMember":
-            gi = resp.get("groupInfo", {})
+            gi = resp.get("groupInfo", {}) or {}
+            if not isinstance(gi, dict):
+                gi = {}
             gid = gi.get("groupId")
             if gid:
-                mc = gi.get("membership", {}).get("memberCount")
-                update_group_metadata(gid, member_count=mc)
+                gsum = gi.get("groupSummary", {}) or {}
+                mc = gsum.get("currentMembers") if isinstance(gsum, dict) else None
+                if mc is not None:
+                    update_group_metadata(gid, member_count=mc)
                 update_group_stats(gid, "join")
             # Scan the new member's bio for links
-            member = resp.get("member", {})
-            m_profile = member.get("memberProfile", member.get("profile", {}))
+            member = resp.get("member", {}) or {}
+            if not isinstance(member, dict):
+                member = {}
+            m_profile = member.get("memberProfile", member.get("profile", {})) or {}
+            if not isinstance(m_profile, dict):
+                m_profile = {}
             bio = m_profile.get("description", "") or m_profile.get("shortDescr", "")
             m_name = m_profile.get("displayName", "")
             full = m_profile.get("fullName", "")
@@ -8700,50 +9326,54 @@ class CrawlerBot:
             try:
                 if not OSINT_ENABLED:
                     raise RuntimeError("osint disabled")
-                oc = _osint_connect()
                 _base_dn = _base_member_name(m_name)
                 _cn_gn = _connect()
-                gname_row2 = (
-                    _cn_gn.execute(
-                        "SELECT name FROM groups WHERE group_id=? ORDER BY id DESC LIMIT 1",
-                        (gid,),
-                    ).fetchone()
-                    if gid
-                    else None
-                )
-                _cn_gn.close()
+                try:
+                    gname_row2 = (
+                        _cn_gn.execute(
+                            "SELECT name FROM groups WHERE group_id=? ORDER BY id DESC LIMIT 1",
+                            (gid,),
+                        ).fetchone()
+                        if gid
+                        else None
+                    )
+                finally:
+                    _cn_gn.close()
                 _gname = gname_row2["name"] if gname_row2 and gname_row2["name"] else ""
-                oc.execute(
-                    """
-                    INSERT INTO osint_members (member_id, group_id, display_group_id, group_name, group_status,
-                        display_name, name_base, full_name, bio, image_file, image_hash,
-                        last_seen, last_status, source)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime("now"), ?, "live_update")
-                    ON CONFLICT(member_id, group_id) DO UPDATE SET
-                        display_name=excluded.display_name,
-                        name_base=excluded.name_base,
-                        full_name=CASE WHEN excluded.full_name!='' THEN excluded.full_name ELSE osint_members.full_name END,
-                        bio=CASE WHEN excluded.bio!='' THEN excluded.bio ELSE osint_members.bio END,
-                        last_seen=excluded.last_seen,
-                        last_status=excluded.last_status
-                """,
-                    (
-                        str(member_id),
-                        gid,
-                        gid,
-                        _gname,
-                        "",
-                        sanitize(m_name),
-                        _base_dn,
-                        sanitize(full),
-                        sanitize(bio),
-                        image_file,
-                        image_hash,
-                        member_status,
-                    ),
-                )
-                oc.commit()
-                oc.close()
+                oc = _osint_connect()
+                try:
+                    oc.execute(
+                        """
+                        INSERT INTO osint_members (member_id, group_id, display_group_id, group_name, group_status,
+                            display_name, name_base, full_name, bio, image_file, image_hash,
+                            last_seen, last_status, source)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime("now"), ?, "live_update")
+                        ON CONFLICT(member_id, group_id) DO UPDATE SET
+                            display_name=excluded.display_name,
+                            name_base=excluded.name_base,
+                            full_name=CASE WHEN excluded.full_name!='' THEN excluded.full_name ELSE osint_members.full_name END,
+                            bio=CASE WHEN excluded.bio!='' THEN excluded.bio ELSE osint_members.bio END,
+                            last_seen=excluded.last_seen,
+                            last_status=excluded.last_status
+                    """,
+                        (
+                            str(member_id),
+                            gid,
+                            gid,
+                            _gname,
+                            "",
+                            sanitize(m_name),
+                            _base_dn,
+                            sanitize(full),
+                            sanitize(bio),
+                            image_file,
+                            image_hash,
+                            member_status,
+                        ),
+                    )
+                    oc.commit()
+                finally:
+                    oc.close()
             except Exception as _osint_err:
                 log.debug("osint_roster live_update failed: %s", _osint_err)
             profile_text = f"{m_name} {full} {bio}"
@@ -8778,21 +9408,23 @@ class CrawlerBot:
                                     mt = meta.get("itemText", "")
                                     if not mt:
                                         conn_r = _connect()
-                                        if riid:
-                                            bm = conn_r.execute(
-                                                "SELECT text FROM messages WHERE contact_id=? AND sender='Bot' AND chat_item_id=? ORDER BY id DESC LIMIT 1",
-                                                (cid, str(riid)),
-                                            ).fetchone()
-                                            if bm:
-                                                mt = bm["text"]
-                                        if not mt:
-                                            bm = conn_r.execute(
-                                                "SELECT text FROM messages WHERE contact_id=? AND sender='Bot' ORDER BY id DESC LIMIT 1",
-                                                (cid,),
-                                            ).fetchone()
-                                            if bm:
-                                                mt = bm["text"]
-                                        conn_r.close()
+                                        try:
+                                            if riid:
+                                                bm = conn_r.execute(
+                                                    "SELECT text FROM messages WHERE contact_id=? AND sender='Bot' AND chat_item_id=? ORDER BY id DESC LIMIT 1",
+                                                    (cid, str(riid)),
+                                                ).fetchone()
+                                                if bm:
+                                                    mt = bm["text"]
+                                            if not mt:
+                                                bm = conn_r.execute(
+                                                    "SELECT text FROM messages WHERE contact_id=? AND sender='Bot' ORDER BY id DESC LIMIT 1",
+                                                    (cid,),
+                                                ).fetchone()
+                                                if bm:
+                                                    mt = bm["text"]
+                                        finally:
+                                            conn_r.close()
                                     if mt:
                                         import re as _re_r
 
@@ -8803,41 +9435,45 @@ class CrawlerBot:
                                                 "like" if emoji == tu else "dislike"
                                             )
                                             conn_r = _connect()
-                                            conn_r.execute(
-                                                "INSERT INTO group_votes (group_id, contact_id, vote, chat_item_id) VALUES (?, ?, ?, ?) ON CONFLICT(group_id, contact_id) DO UPDATE SET vote=excluded.vote, chat_item_id=excluded.chat_item_id, timestamp=datetime('now')",
-                                                (
-                                                    gid_r,
-                                                    cid,
-                                                    vote_r,
-                                                    str(riid) if riid else None,
-                                                ),
-                                            )
-                                            conn_r.commit()
-                                            lc = conn_r.execute(
-                                                "SELECT COUNT(*) FROM group_votes WHERE group_id=? AND vote='like'",
-                                                (gid_r,),
-                                            ).fetchone()[0]
-                                            dc = conn_r.execute(
-                                                "SELECT COUNT(*) FROM group_votes WHERE group_id=? AND vote='dislike'",
-                                                (gid_r,),
-                                            ).fetchone()[0]
-                                            gr = conn_r.execute(
-                                                "SELECT name FROM groups WHERE group_id=?",
-                                                (gid_r,),
-                                            ).fetchone()
-                                            conn_r.close()
+                                            try:
+                                                with db_layer.transaction(conn_r):
+                                                    conn_r.execute(
+                                                        "INSERT INTO group_votes (group_id, contact_id, vote, chat_item_id) VALUES (?, ?, ?, ?) ON CONFLICT(group_id, contact_id) DO UPDATE SET vote=excluded.vote, chat_item_id=excluded.chat_item_id, timestamp=datetime('now')",
+                                                        (
+                                                            gid_r,
+                                                            cid,
+                                                            vote_r,
+                                                            str(riid) if riid else None,
+                                                        ),
+                                                    )
+                                                lc = conn_r.execute(
+                                                    "SELECT COUNT(*) FROM group_votes WHERE group_id=? AND vote='like'",
+                                                    (gid_r,),
+                                                ).fetchone()[0]
+                                                dc = conn_r.execute(
+                                                    "SELECT COUNT(*) FROM group_votes WHERE group_id=? AND vote='dislike'",
+                                                    (gid_r,),
+                                                ).fetchone()[0]
+                                                gr = conn_r.execute(
+                                                    "SELECT name FROM groups WHERE group_id=?",
+                                                    (gid_r,),
+                                                ).fetchone()
+                                            finally:
+                                                conn_r.close()
                                             gn = gr["name"] if gr else f"#{gid_r}"
-                                            vw = (
-                                                "liked"
-                                                if vote_r == "like"
-                                                else "disliked"
-                                            )
-                                            tu_s = chr(0x1F44D)
-                                            td_s = chr(0x1F44E)
+                                            _rl = _user_locale(cid)
                                             await send_message(
                                                 self.ws,
                                                 f"@{cid}",
-                                                f'You {vw} group "{gn}"\n{tu_s} {lc}  {td_s} {dc}',
+                                                i18n.t(
+                                                    _rl,
+                                                    "bot.reaction_liked"
+                                                    if vote_r == "like"
+                                                    else "bot.reaction_disliked",
+                                                    group=gn,
+                                                    likes=lc,
+                                                    dislikes=dc,
+                                                ),
                                             )
                                             log.info(
                                                 "Reaction: contact=%s %s group_id=%d name=%s likes=%d dislikes=%d",
@@ -8895,7 +9531,11 @@ class CrawlerBot:
         for direct messages runs maintenance, rate limiting, command dispatch,
         and search or link submission.
         """
-        chat_info = item_wrapper.get("chatInfo", {})
+        if not isinstance(item_wrapper, dict):
+            return
+        chat_info = item_wrapper.get("chatInfo", {}) or {}
+        if not isinstance(chat_info, dict):
+            chat_info = {}
         chat_type = chat_info.get("type", "")
 
         # Scraper role must only process group items (never direct messages)
@@ -8912,8 +9552,15 @@ class CrawlerBot:
         # to shortDescr are lost when they arrive only via newChatItems.
         if chat_type in ("group", "memberSupport"):
             _gi = chat_info.get("groupInfo", {}) or {}
-            _gid = _gi.get("groupId")
+            if not isinstance(_gi, dict):
+                _gi = {}
+            try:
+                _gid = int(_gi.get("groupId"))
+            except (TypeError, ValueError):
+                _gid = 0
             _profile = _gi.get("groupProfile", {}) or {}
+            if not isinstance(_profile, dict):
+                _profile = {}
             if (
                 _gid
                 and _profile
@@ -8923,6 +9570,7 @@ class CrawlerBot:
                     or _profile.get("description")
                 )
             ):
+                _conn_upd = None
                 try:
                     _conn_upd = _connect()
                     # Update only if the data differs from what is in the DB
@@ -8932,16 +9580,20 @@ class CrawlerBot:
                     ).fetchone()
                     if _existing:
                         _new_name = _profile.get("displayName", "") or _existing["name"]
+                        _new_full = _profile.get("fullName", "") or (
+                            _existing["full_name"] or ""
+                        )
                         _new_short = _profile.get("shortDescr", "") or ""
                         _new_desc = _profile.get("description", "") or ""
                         if (
                             _new_name != _existing["name"]
+                            or _new_full != (_existing["full_name"] or "")
                             or _new_short != (_existing["short_descr"] or "")
                             or _new_desc != (_existing["description"] or "")
                         ):
                             _conn_upd.execute(
-                                "UPDATE groups SET name=?, short_descr=?, description=?, last_updated=datetime('now') WHERE group_id=?",
-                                (_new_name, _new_short, _new_desc, _gid),
+                                "UPDATE groups SET name=?, full_name=?, short_descr=?, description=?, last_updated=datetime('now') WHERE group_id=?",
+                                (_new_name, _new_full, _new_short, _new_desc, _gid),
                             )
                             _conn_upd.commit()
                             log.info(
@@ -8950,10 +9602,10 @@ class CrawlerBot:
                                 _new_name,
                                 _new_short[:30],
                             )
-                            # NOTE: after updating the profile,
-                            # recompute the profile hash and check for duplicates
+                            # Recompute the profile hash using the same fields
+                            # as upsert_group, then check for duplicates.
                             _new_profile_key = _profile_dedup_key(
-                                _new_name, "", _new_desc, _new_short
+                                _new_name, _new_full, _new_desc, _new_short
                             )
                             _new_pgid = (
                                 f"profile:{_new_profile_key}"
@@ -8976,33 +9628,37 @@ class CrawlerBot:
                                         _gid,
                                         _dedup_canon,
                                     )
-                        # /notify: profile changed -> matching
-                        # event-driven. Notify only those who NOW enter the
-                        # search (new matches, old does not). The dedup above
-                        # may have marked the group as a duplicate: the hook
-                        # re-checks visibility before notifying.
-                        try:
-                            notify_group_event(
-                                _gid,
-                                is_new=False,
-                                old_row={
-                                    "name": _existing["name"] or "",
-                                    "full_name": _existing["full_name"] or "",
-                                    "description": _existing["description"] or "",
-                                    "short_descr": _existing["short_descr"] or "",
-                                },
-                            )
-                        except Exception as _e_notify:
-                            log.debug(
-                                "notify_group_event (profile update) failed: %s",
-                                _e_notify,
-                            )
-                    _conn_upd.close()
+                            try:
+                                notify_group_event(
+                                    _gid,
+                                    is_new=False,
+                                    old_row={
+                                        "name": _existing["name"] or "",
+                                        "full_name": _existing["full_name"] or "",
+                                        "description": _existing["description"] or "",
+                                        "short_descr": _existing["short_descr"] or "",
+                                    },
+                                )
+                            except Exception as _e_notify:
+                                log.debug(
+                                    "notify_group_event (profile update) failed: %s",
+                                    _e_notify,
+                                )
                 except Exception as _e:
                     log.debug("Group profile update from newChatItems failed: %s", _e)
+                finally:
+                    if _conn_upd is not None:
+                        try:
+                            _conn_upd.close()
+                        except Exception:
+                            pass
 
-        chat_item = item_wrapper.get("chatItem", {})
-        content = chat_item.get("content", {})
+        chat_item = item_wrapper.get("chatItem", {}) or {}
+        if not isinstance(chat_item, dict):
+            chat_item = {}
+        content = chat_item.get("content", {}) or {}
+        if not isinstance(content, dict):
+            content = {}
 
         # SMART CAPTCHA DETECTION (restored):
         # 1. Extract group_id EARLY from chat_info (needed for captcha capture)
@@ -9054,15 +9710,21 @@ class CrawlerBot:
                         import uuid as _uuid
 
                         _header, _, _b64_data = _img_data.partition(",")
-                        if _b64_data:
-                            _img_bytes = _b64.b64decode(_b64_data)
+                        if _b64_data and len(_b64_data) <= 4_000_000:
+                            try:
+                                _img_bytes = _b64.b64decode(_b64_data, validate=False)
+                            except Exception:
+                                _img_bytes = b""
+                            if not _img_bytes or len(_img_bytes) > 2_000_000:
+                                _img_bytes = b""
+                        else:
+                            _img_bytes = b""
+                        if _img_bytes:
                             _captcha_dir = "/app/data/captcha_captures"
                             await asyncio.to_thread(
                                 _os.makedirs, _captcha_dir, exist_ok=True
                             )
-                            _fname = (
-                                f"captcha_g{_early_gid}_{_uuid.uuid4().hex[:8]}.png"
-                            )
+                            _fname = f"captcha_g{int(_early_gid)}_{_uuid.uuid4().hex[:8]}.png"
                             _fpath = _os.path.join(_captcha_dir, _fname)
                             await asyncio.to_thread(
                                 _write_file_bytes, _fpath, _img_bytes
@@ -9103,27 +9765,31 @@ class CrawlerBot:
         sender = "unknown"
 
         if chat_type == "memberSupport":
-            # Messages from the member support chat (knocking phase)
-            # Map to the group so they appear in the group's message list
-            group = chat_info.get("groupInfo", {})
-            group_id = group.get("groupId")
-
-            member = chat_item.get("chatDir", {})
-            if isinstance(member, dict):
-                mp = member.get("groupMemberId", {})
-                if isinstance(mp, dict):
-                    sender = mp.get("localDisplayName", mp.get("displayName", "admin"))
-                else:
-                    sender = str(mp) if mp else "admin"
-            else:
-                sender = "admin"
+            group = chat_info.get("groupInfo", {}) or {}
+            if not isinstance(group, dict):
+                group = {}
+            try:
+                group_id = int(group.get("groupId"))
+            except (TypeError, ValueError):
+                group_id = None
+            sender = "admin"
         elif chat_type == "group":
-            group = chat_info.get("groupInfo", {})
-            group_id = group.get("groupId")
+            group = chat_info.get("groupInfo", {}) or {}
+            if not isinstance(group, dict):
+                group = {}
+            try:
+                group_id = int(group.get("groupId"))
+            except (TypeError, ValueError):
+                group_id = None
             member = chat_item.get("chatDir", {})
             if isinstance(member, dict):
-                mp = member.get("groupMember", {})
-                sender = mp.get("localDisplayName", mp.get("displayName", "member"))
+                mp = member.get("groupMember", {}) or {}
+                if not isinstance(mp, dict):
+                    mp = {}
+                sender = str(
+                    mp.get("localDisplayName", mp.get("displayName", "member"))
+                    or "member"
+                )
                 upsert_member_presence(
                     group_id,
                     mp.get("memberId") or mp.get("groupMemberId"),
@@ -9142,9 +9808,14 @@ class CrawlerBot:
                             hashlib.sha256(link.encode()).hexdigest()[:10],
                         )
         elif chat_type == "direct":
-            contact = chat_info.get("contact", {})
-            contact_id = contact.get("contactId")
-            sender = contact.get("localDisplayName", "?")
+            contact = chat_info.get("contact", {}) or {}
+            if not isinstance(contact, dict):
+                contact = {}
+            try:
+                contact_id = int(contact.get("contactId"))
+            except (TypeError, ValueError):
+                contact_id = None
+            sender = str(contact.get("localDisplayName", "?") or "?")
 
         if not group_id and not contact_id:
             return
@@ -9311,22 +9982,23 @@ class CrawlerBot:
                     )
                     # Queued via submitted_links; link_worker will process it
 
-        # Scrape-only contacts: extract links silently, never reply as the bot.
-        # This prevents infinite bot-war loops with external crawler/directory bots.
-        # Operator-configurable set of contact IDs that must always be
-        # treated as scrape/directory bots (links are harvested silently,
-        # no bot replies). Usually auto-detection is enough; use
-        # SCRAPE_ONLY_CONTACT_IDS="1,2,3" (env, comma-separated) to force.
-        SCRAPE_ONLY_CONTACTS = {
-            int(x)
-            for x in os.getenv("SCRAPE_ONLY_CONTACT_IDS", "")
-            .replace(" ", "")
-            .split(",")
-            if x.strip().isdigit()
-        }
-
         # Handle direct messages (search / submit link)
         if chat_type == "direct" and text and contact_id:
+            # Respect operator decisions: ignored contacts are not answered.
+            try:
+                _ic = _connect()
+                try:
+                    _ir = _ic.execute(
+                        "SELECT COALESCE(ignored,0) AS ignored FROM contacts WHERE contact_id=?",
+                        (contact_id,),
+                    ).fetchone()
+                finally:
+                    _ic.close()
+                if _ir and _ir["ignored"]:
+                    log.info("Ignoring DM from ignored contact @%s", contact_id)
+                    return
+            except Exception:
+                pass
             chat_ref = f"@{contact_id}"
             user_lang = _user_locale(contact_id)
             if is_simplex_system_notice(text):
@@ -9338,7 +10010,7 @@ class CrawlerBot:
             scrape_cfg = get_scrape_contact(contact_id)
             is_bot = is_scrape_like_profile(sender_lower)
 
-            if scrape_cfg or contact_id in SCRAPE_ONLY_CONTACTS or is_bot:
+            if scrape_cfg or contact_id in SCRAPE_ONLY_CONTACT_IDS or is_bot:
                 if is_bot and not scrape_cfg:
                     register_scrape_contact(
                         contact_id, sender, 10, "auto-detected from incoming sender"
@@ -9376,6 +10048,13 @@ class CrawlerBot:
             if dm_maintenance_mode_enabled():
                 try:
                     _now_mt = time.time()
+                    if (
+                        len(_dm_maintenance_last_sent) > 5000
+                        and contact_id not in _dm_maintenance_last_sent
+                    ):
+                        for _k in list(_dm_maintenance_last_sent.keys())[:1000]:
+                            if _now_mt - _dm_maintenance_last_sent.get(_k, 0.0) > 3600:
+                                _dm_maintenance_last_sent.pop(_k, None)
                     _last_mt = _dm_maintenance_last_sent.get(contact_id, 0.0)
                     if _now_mt - _last_mt > 600:  # 10 min cooldown per user
                         _mt_msg = get_dm_maintenance_message()
@@ -9467,25 +10146,25 @@ class CrawlerBot:
                                 cmd_name,
                             )
                             if _is_inc_rl:
-                                await send_message(
-                                    self.ws,
-                                    chat_ref,
-                                    f"⏳ Rate limit reached.\n\n"
-                                    f"The bot can send up to {_rl_max} messages every {int(RATE_LIMIT_WINDOW_SEC / 60)} minutes. "
-                                    f"Please wait {reset_str} before sending more commands.\n\n"
-                                    f"💡 Incognito profiles have a lower rate limit to prevent abuse. "
-                                    f"Use a profile with a display name and photo for a higher limit.",
-                                    bypass_rate_limit=True,
+                                _rl_text = i18n.t(
+                                    user_lang,
+                                    "bot.rate_limited_incognito",
+                                    max=_rl_max,
+                                    window=int(RATE_LIMIT_WINDOW_SEC / 60),
+                                    reset=reset_str,
                                 )
                             else:
-                                await send_message(
-                                    self.ws,
-                                    chat_ref,
-                                    f"⏳ Rate limit reached.\n\n"
-                                    f"The bot can send up to {_rl_max} messages every {int(RATE_LIMIT_WINDOW_SEC / 60)} minutes. "
-                                    f"Please wait {reset_str} before sending more commands.",
-                                    bypass_rate_limit=True,
+                                _rl_text = i18n.t(
+                                    user_lang,
+                                    "bot.rate_limited",
+                                    reset=reset_str,
                                 )
+                            await send_message(
+                                self.ws,
+                                chat_ref,
+                                _rl_text,
+                                bypass_rate_limit=True,
+                            )
                         else:
                             log.info(
                                 "Rate limit still active for contact %s — silent block",
@@ -9565,7 +10244,7 @@ class CrawlerBot:
                             user_lang, "bot.contributions", count=contrib_count
                         )
                         if not has_rank:
-                            msg += "\n\n💡 Want to appear on the leaderboard? Send /acceptrank to opt-in, or /setnamerank name to set a custom display name!"
+                            msg += i18n.t(user_lang, "bot.leaderboard_optin_tip")
                         await send_message(self.ws, chat_ref, msg)
                     return
                 if cmd_name == "/help":
@@ -9606,6 +10285,15 @@ class CrawlerBot:
                     # Direct-message only: this block already enforces direct chat
                     # and non-zero contact_id, so group chats never receive files.
                     now_src = time.time()
+                    if (
+                        len(_source_last_sent) > 5000
+                        and int(contact_id) not in _source_last_sent
+                    ):
+                        for _k in list(_source_last_sent.keys())[:1000]:
+                            if now_src - _source_last_sent.get(_k, 0.0) > max(
+                                SOURCE_COOLDOWN_SECONDS, 3600
+                            ):
+                                _source_last_sent.pop(_k, None)
                     if SOURCE_COOLDOWN_SECONDS > 0:
                         last_src = _source_last_sent.get(int(contact_id), 0.0)
                         elapsed = now_src - last_src
@@ -9680,7 +10368,12 @@ class CrawlerBot:
                             await send_message(
                                 self.ws,
                                 chat_ref,
-                                f"⏳ Export rate limit: one export every {EXPORT_RATE_LIMIT_DAYS} days. Try again in about {days}d {hours}h.",
+                                i18n.t(
+                                    user_lang,
+                                    "bot.export_rate_limited",
+                                    days=EXPORT_RATE_LIMIT_DAYS,
+                                    wait=f"{days}d {hours}h",
+                                ),
                             )
                             return
                     try:
@@ -9706,14 +10399,14 @@ class CrawlerBot:
                             await send_message(
                                 self.ws,
                                 chat_ref,
-                                "❌ I could not send the export file. Please try again later.",
+                                i18n.t(user_lang, "bot.export_failed"),
                             )
                     except Exception:
                         log.exception("/exportdatabase failed")
                         await send_message(
                             self.ws,
                             chat_ref,
-                            "❌ I could not send the export file. Please try again later.",
+                            i18n.t(user_lang, "bot.export_failed"),
                         )
                 elif cmd_name == "/notify":
                     # /notify: free for everyone like the rest
@@ -9721,7 +10414,9 @@ class CrawlerBot:
                     clean_arg = _notify_clean_arg(arg)
                     low = clean_arg.lower()
                     if not clean_arg:
-                        await send_message(self.ws, chat_ref, NOTIFY_SYNTAX_MESSAGE)
+                        await send_message(
+                            self.ws, chat_ref, i18n.t(user_lang, "bot.notify_syntax")
+                        )
                         return
                     if low == "list":
                         conn = _connect()
@@ -9739,13 +10434,11 @@ class CrawlerBot:
                                 i18n.t(user_lang, "bot.notify_list_empty"),
                             )
                         else:
-                            _lines = ["🔔 Your saved searches:", ""]
+                            _lines = [i18n.t(user_lang, "bot.notify_list_header"), ""]
                             for _i, _r in enumerate(rows, 1):
                                 _lines.append(f"{_i}. {_r['query']}")
                             _lines.append("")
-                            _lines.append(
-                                "/notify off N removes one, /notify off all removes all."
-                            )
+                            _lines.append(i18n.t(user_lang, "bot.notify_list_footer"))
                             await send_message(self.ws, chat_ref, "\n".join(_lines))
                         return
                     if low == "off" or low.startswith("off "):
@@ -9806,20 +10499,26 @@ class CrawlerBot:
                                 await send_message(
                                     self.ws,
                                     chat_ref,
-                                    f"❌ There is no saved search number {n}. Send /notify list to see your searches.",
+                                    i18n.t(
+                                        user_lang,
+                                        "bot.notify_removed_missing",
+                                        n=n,
+                                    ),
                                 )
                             return
                         await send_message(
                             self.ws,
                             chat_ref,
-                            "Usage: /notify off N (remove saved search number N) or /notify off all",
+                            i18n.t(user_lang, "bot.notify_off_usage"),
                         )
                         return
                     # new subscription
                     query = sanitize(clean_arg, 200)
                     safe_q, exact, use_regex, _srt, _hd = _parse_search_query(query)
                     if not safe_q and not exact:
-                        await send_message(self.ws, chat_ref, NOTIFY_SYNTAX_MESSAGE)
+                        await send_message(
+                            self.ws, chat_ref, i18n.t(user_lang, "bot.notify_syntax")
+                        )
                         return
                     if use_regex:
                         bad = _notify_regex_terms_invalid(query)
@@ -9827,11 +10526,17 @@ class CrawlerBot:
                             await send_message(
                                 self.ws,
                                 chat_ref,
-                                f"❌ Invalid regular expression: {bad}\n\nFix the regex and try again.",
+                                i18n.t(
+                                    user_lang,
+                                    "bot.notify_regex_invalid",
+                                    error=bad,
+                                ),
                             )
                             return
                     if len(query) > MAX_QUERY_LEN:
-                        await send_message(self.ws, chat_ref, "❌ Search is too long.")
+                        await send_message(
+                            self.ws, chat_ref, i18n.t(user_lang, "bot.notify_too_long")
+                        )
                         return
                     conn = _connect()
                     try:
@@ -9847,7 +10552,11 @@ class CrawlerBot:
                             await send_message(
                                 self.ws,
                                 chat_ref,
-                                f"❌ You already have {NOTIFY_MAX_SUBSCRIPTIONS} saved searches. Remove one with /notify off N first.",
+                                i18n.t(
+                                    user_lang,
+                                    "bot.notify_max_saved",
+                                    max=NOTIFY_MAX_SUBSCRIPTIONS,
+                                ),
                             )
                             return
                         cur = conn.execute(
@@ -9860,13 +10569,17 @@ class CrawlerBot:
                                 self.ws,
                                 chat_ref,
                                 i18n.t(user_lang, "bot.notify_saved", query=query)
-                                + "\n\n/notify list | /notify off N",
+                                + i18n.t(user_lang, "bot.notify_saved_followup"),
                             )
                         else:
                             await send_message(
                                 self.ws,
                                 chat_ref,
-                                f"ℹ️ You already have this search saved: {query}",
+                                i18n.t(
+                                    user_lang,
+                                    "bot.notify_already_saved",
+                                    query=query,
+                                ),
                             )
                     finally:
                         conn.close()
@@ -9876,7 +10589,7 @@ class CrawlerBot:
                         await send_message(
                             self.ws,
                             chat_ref,
-                            "📋 /all is disabled in DM to keep the bot reliable. Use the WebUI dashboard or /exportdatabase for full browsing.",
+                            i18n.t(user_lang, "bot.all_disabled"),
                         )
                         return
 
@@ -9903,7 +10616,7 @@ class CrawlerBot:
                         await send_message(
                             self.ws,
                             chat_ref,
-                            "❌ Invalid argument. Usage: /all [-filterresults] [-popular|-members|-name]",
+                            i18n.t(user_lang, "bot.invalid_sort_argument"),
                         )
                         return
 
@@ -9918,7 +10631,9 @@ class CrawlerBot:
                     if results:
                         self.all_offsets[contact_id] = len(results)
                         self._save_state()
-                        filter_tag = " [filtered]" if filter_b else ""
+                        filter_tag = (
+                            i18n.t(user_lang, "bot.filtered_tag") if filter_b else ""
+                        )
                         import math
 
                         total_pages = (
@@ -9927,11 +10642,23 @@ class CrawlerBot:
                         await send_message(
                             self.ws,
                             chat_ref,
-                            f"📋 Showing groups 1-{len(results)} of {total}{filter_tag} (sorted by {sort_pref}, page 1/{total_pages}):",
+                            i18n.t(
+                                user_lang,
+                                "bot.browse_header",
+                                start=1,
+                                end=len(results),
+                                total=total,
+                                filter_tag=filter_tag,
+                                sort=sort_pref,
+                                page=1,
+                                pages=total_pages,
+                            ),
                         )
                         for r in results:
                             await send_message(
-                                self.ws, chat_ref, self._format_result(r)
+                                self.ws,
+                                chat_ref,
+                                self._format_result(r, user_lang),
                             )
                             await asyncio.sleep(0.15)
                         remaining = total - len(results)
@@ -9939,22 +10666,28 @@ class CrawlerBot:
                             await send_message(
                                 self.ws,
                                 chat_ref,
-                                f"Send /next for {remaining} more result(s).",
+                                i18n.t(
+                                    user_lang,
+                                    "bot.browse_next_prompt",
+                                    remaining=remaining,
+                                ),
                             )
                         else:
                             await send_message(
                                 self.ws,
                                 chat_ref,
-                                f"✅ That's all! {total} groups total.",
+                                i18n.t(user_lang, "bot.browse_all_done", total=total),
                             )
                     else:
-                        await send_message(self.ws, chat_ref, "No groups indexed yet.")
+                        await send_message(
+                            self.ws, chat_ref, i18n.t(user_lang, "bot.no_groups")
+                        )
                 elif cmd_name == "/next":
                     if not HEAVY_DM_COMMANDS_ENABLED:
                         await send_message(
                             self.ws,
                             chat_ref,
-                            "📋 /next is disabled because /all pagination is disabled in DM. Use the WebUI dashboard or /exportdatabase.",
+                            i18n.t(user_lang, "bot.next_disabled"),
                         )
                         return
                     offset = self.all_offsets.get(contact_id, 0)
@@ -9969,7 +10702,7 @@ class CrawlerBot:
                         await send_message(
                             self.ws,
                             chat_ref,
-                            "Use /all, /new, or /hot first to start browsing groups.",
+                            i18n.t(user_lang, "bot.browse_start_required"),
                         )
                     else:
                         results, total = get_all_groups(
@@ -9982,7 +10715,11 @@ class CrawlerBot:
                         if results:
                             self.all_offsets[contact_id] = offset + len(results)
                             self._save_state()
-                            filter_tag = " [filtered]" if filter_b else ""
+                            filter_tag = (
+                                i18n.t(user_lang, "bot.filtered_tag")
+                                if filter_b
+                                else ""
+                            )
                             import math
 
                             total_pages = (
@@ -9996,11 +10733,23 @@ class CrawlerBot:
                             await send_message(
                                 self.ws,
                                 chat_ref,
-                                f"📋 Showing groups {offset + 1}-{offset + len(results)} of {total}{filter_tag} (sorted by {sort_pref}, page {current_page}/{total_pages}):",
+                                i18n.t(
+                                    user_lang,
+                                    "bot.browse_header",
+                                    start=offset + 1,
+                                    end=offset + len(results),
+                                    total=total,
+                                    filter_tag=filter_tag,
+                                    sort=sort_pref,
+                                    page=current_page,
+                                    pages=total_pages,
+                                ),
                             )
                             for r in results:
                                 await send_message(
-                                    self.ws, chat_ref, self._format_result(r)
+                                    self.ws,
+                                    chat_ref,
+                                    self._format_result(r, user_lang),
                                 )
                                 await asyncio.sleep(0.15)
                             remaining = total - (offset + len(results))
@@ -10008,19 +10757,23 @@ class CrawlerBot:
                                 await send_message(
                                     self.ws,
                                     chat_ref,
-                                    f"Send /next for {remaining} more result(s).",
+                                    i18n.t(
+                                        user_lang,
+                                        "bot.browse_next_prompt",
+                                        remaining=remaining,
+                                    ),
                                 )
                             else:
                                 await send_message(
                                     self.ws,
                                     chat_ref,
-                                    f"✅ End of list ({total} groups total).",
+                                    i18n.t(user_lang, "bot.browse_end", total=total),
                                 )
                         else:
                             await send_message(
                                 self.ws,
                                 chat_ref,
-                                "✅ No more groups. You've seen them all!",
+                                i18n.t(user_lang, "bot.browse_no_more"),
                             )
                 elif cmd_name == "/fastview":
                     # Detect -filterresults
@@ -10072,16 +10825,21 @@ class CrawlerBot:
                             lines.append(
                                 f"{idx}. {colored_name}{vote_str}{status_note}"
                             )
-                        lines.append(
-                            "\nTip: to get group links, search by group name using the search command, or use /all"
-                        )
+                        lines.append(i18n.t(user_lang, "bot.fastview_tip"))
 
                         msg_chunk = []
                         curr_len = 0
                         chunks_sent = 0
 
-                        filter_tag = " [filtered]" if filter_b else ""
-                        header = f"📋 Fast View — All {len(filtered_rows)} groups{filter_tag}:\n\n"
+                        filter_tag = (
+                            i18n.t(user_lang, "bot.filtered_tag") if filter_b else ""
+                        )
+                        header = i18n.t(
+                            user_lang,
+                            "bot.fastview_header",
+                            count=len(filtered_rows),
+                            filter_tag=filter_tag,
+                        )
                         msg_chunk.append(header)
                         curr_len += len(header)
 
@@ -10103,30 +10861,35 @@ class CrawlerBot:
                             await send_message(self.ws, chat_ref, "".join(msg_chunk))
                             chunks_sent += 1
                     else:
-                        await send_message(self.ws, chat_ref, "No groups indexed yet.")
+                        await send_message(
+                            self.ws, chat_ref, i18n.t(user_lang, "bot.no_groups")
+                        )
                 elif cmd_name == "/reportlisting":
                     conn = _connect()
                     # Select non-deleted canonical groups
                     rows = conn.execute(
-                        "SELECT name, status FROM groups WHERE status!='deleted' AND status!='deleted_by_creator' AND duplicate_of_group_id IS NULL ORDER BY name ASC"
+                        "SELECT name, status FROM groups WHERE status!='deleted' AND status!='deleted_by_creator' AND duplicate_of_group_id IS NULL ORDER BY name ASC LIMIT 1000"
                     ).fetchall()
                     conn.close()
                     if rows:
+                        if (
+                            len(self.report_lists) >= 500
+                            and contact_id not in self.report_lists
+                        ):
+                            self.report_lists.pop(next(iter(self.report_lists)), None)
                         self.report_lists[contact_id] = [dict(r) for r in rows]
                         self._save_state()
 
                         lines = []
                         for idx, r in enumerate(rows, 1):
                             lines.append(f"{idx}. {r['name']}")
-                        lines.append(
-                            "\n💡 To report any of these groups, send `/report` followed by the numbers, e.g., `/report 3 15`"
-                        )
+                        lines.append(i18n.t(user_lang, "bot.reportlisting_tip"))
 
                         msg_chunk = []
                         curr_len = 0
                         chunks_sent = 0
 
-                        header = "📋 Report listing — Choose numbers to report:\n\n"
+                        header = i18n.t(user_lang, "bot.reportlisting_header")
                         msg_chunk.append(header)
                         curr_len += len(header)
 
@@ -10148,14 +10911,16 @@ class CrawlerBot:
                             await send_message(self.ws, chat_ref, "".join(msg_chunk))
                             chunks_sent += 1
                     else:
-                        await send_message(self.ws, chat_ref, "No groups indexed yet.")
+                        await send_message(
+                            self.ws, chat_ref, i18n.t(user_lang, "bot.no_groups")
+                        )
                 elif cmd_name == "/report":
                     rep_list = self.report_lists.get(contact_id, [])
                     if not rep_list:
                         await send_message(
                             self.ws,
                             chat_ref,
-                            "❌ Use `/reportlisting` first to generate a numbered list of groups.",
+                            i18n.t(user_lang, "bot.report_use_reportlisting"),
                         )
                         return
 
@@ -10168,42 +10933,48 @@ class CrawlerBot:
                         await send_message(
                             self.ws,
                             chat_ref,
-                            "❌ Usage: /report number1 number2... (e.g., /report 3 12)",
+                            i18n.t(user_lang, "bot.report_usage"),
                         )
                         return
 
                     reported_names = []
                     conn = _connect()
-                    for n in nums:
-                        if 1 <= n <= len(rep_list):
-                            g = rep_list[n - 1]
-                            gname = g["name"]
-                            gname_low = gname.strip().lower()
-                            # Insert report silently (will hide results for this user under -filterresults)
-                            conn.execute(
-                                """
-                                INSERT INTO user_reports (contact_id, group_name_low)
-                                VALUES (?, ?)
-                                ON CONFLICT DO NOTHING
-                            """,
-                                (contact_id, gname_low),
-                            )
-                            reported_names.append(gname)
-                    conn.commit()
-                    conn.close()
+                    try:
+                        with db_layer.transaction(conn):
+                            for n in nums:
+                                if 1 <= n <= len(rep_list):
+                                    g = rep_list[n - 1]
+                                    gname = g["name"]
+                                    gname_low = gname.strip().lower()
+                                    # Insert report silently (will hide results for this user under -filterresults)
+                                    conn.execute(
+                                        """
+                                        INSERT INTO user_reports (contact_id, group_name_low)
+                                        VALUES (?, ?)
+                                        ON CONFLICT DO NOTHING
+                                    """,
+                                        (contact_id, gname_low),
+                                    )
+                                    reported_names.append(gname)
+                    finally:
+                        conn.close()
 
                     if reported_names:
                         names_str = ", ".join([f'"{name}"' for name in reported_names])
                         await send_message(
                             self.ws,
                             chat_ref,
-                            f"✅ Thank you! Group(s) reported successfully: {names_str}. They will now be hidden when using `-filterresults`.",
+                            i18n.t(
+                                user_lang,
+                                "bot.report_thanks",
+                                names=names_str,
+                            ),
                         )
                     else:
                         await send_message(
                             self.ws,
                             chat_ref,
-                            "❌ Invalid numbers selected. Check the last `/reportlisting` message.",
+                            i18n.t(user_lang, "bot.report_invalid"),
                         )
                 elif cmd_name == "/hot":
                     # /hot = same as /all but sorted by most active groups (42h query window)
@@ -10211,7 +10982,7 @@ class CrawlerBot:
                         await send_message(
                             self.ws,
                             chat_ref,
-                            "📋 /hot is disabled in DM to keep the bot reliable. Use the WebUI dashboard or /exportdatabase for full browsing.",
+                            i18n.t(user_lang, "bot.hot_disabled"),
                         )
                         return
 
@@ -10236,7 +11007,9 @@ class CrawlerBot:
                     if results:
                         self.all_offsets[contact_id] = len(results)
                         self._save_state()
-                        filter_tag = " [filtered]" if filter_b else ""
+                        filter_tag = (
+                            i18n.t(user_lang, "bot.filtered_tag") if filter_b else ""
+                        )
                         import math
 
                         total_pages = (
@@ -10245,11 +11018,20 @@ class CrawlerBot:
                         await send_message(
                             self.ws,
                             chat_ref,
-                            f"🔥 Showing groups 1-{len(results)} of {total}{filter_tag} (sorted by activity 48h, page 1/{total_pages}):",
+                            i18n.t(
+                                user_lang,
+                                "bot.hot_header",
+                                end=len(results),
+                                total=total,
+                                filter_tag=filter_tag,
+                                pages=total_pages,
+                            ),
                         )
                         for r in results:
                             await send_message(
-                                self.ws, chat_ref, self._format_result(r)
+                                self.ws,
+                                chat_ref,
+                                self._format_result(r, user_lang),
                             )
                             await asyncio.sleep(0.15)
                         remaining = total - len(results)
@@ -10257,17 +11039,23 @@ class CrawlerBot:
                             await send_message(
                                 self.ws,
                                 chat_ref,
-                                f"Send /next for {remaining} more result(s).",
+                                i18n.t(
+                                    user_lang,
+                                    "bot.browse_next_prompt",
+                                    remaining=remaining,
+                                ),
                             )
                         else:
                             await send_message(
                                 self.ws,
                                 chat_ref,
-                                f"✅ That's all! {total} groups total.",
+                                i18n.t(user_lang, "bot.browse_all_done", total=total),
                             )
                     else:
                         await send_message(
-                            self.ws, chat_ref, "No active groups in the last 48 hours."
+                            self.ws,
+                            chat_ref,
+                            i18n.t(user_lang, "bot.hot_none"),
                         )
 
                 elif cmd_name == "/searchlink":
@@ -10275,7 +11063,9 @@ class CrawlerBot:
                     link_arg = arg.strip()
                     if not link_arg:
                         await send_message(
-                            self.ws, chat_ref, "Usage: /searchlink simplex_link"
+                            self.ws,
+                            chat_ref,
+                            i18n.t(user_lang, "bot.searchlink_usage"),
                         )
                         return
                     # Extract the actual link from the message
@@ -10284,7 +11074,7 @@ class CrawlerBot:
                         await send_message(
                             self.ws,
                             chat_ref,
-                            "No valid SimpleX link found in your message.",
+                            i18n.t(user_lang, "bot.no_valid_link"),
                         )
                         return
                     link = search_links[0]
@@ -10335,12 +11125,24 @@ class CrawlerBot:
                                 else "❓"
                             )
                             await send_message(
-                                self.ws, chat_ref, f"{status_emoji} Group: {gname}"
+                                self.ws,
+                                chat_ref,
+                                i18n.t(
+                                    user_lang,
+                                    "bot.searchlink_group",
+                                    emoji=status_emoji,
+                                    name=gname,
+                                ),
                             )
                             await send_message(
                                 self.ws,
                                 chat_ref,
-                                f"   Status: {gstatus} | Members: {gcount}",
+                                i18n.t(
+                                    user_lang,
+                                    "bot.searchlink_status",
+                                    status=gstatus,
+                                    count=gcount,
+                                ),
                             )
                             # Show all known links for this group (canonical + duplicates + aliases)
                             # NOTE: deduplicate by group_link_id, prefer short https links
@@ -10352,9 +11154,9 @@ class CrawlerBot:
                                     SELECT link, submitted_at as discovered_at, group_link_id FROM submitted_links WHERE group_id = ? AND link != ''
                                     UNION
                                     SELECT link, last_updated as discovered_at, group_link_id FROM groups WHERE group_id = ? AND link != ''
-                                )
-                                ORDER BY 
-                                    CASE WHEN link LIKE 'https://%' AND link LIKE '%/g#%' THEN 0  -- short https /g# links first
+                                ) AS known_links
+                                ORDER BY
+                                    CASE WHEN link LIKE 'https://%' AND link LIKE '%/g#%' THEN 0
                                          WHEN link LIKE 'https://%' THEN 1
                                          ELSE 2 END,
                                     discovered_at DESC
@@ -10375,20 +11177,26 @@ class CrawlerBot:
                                 await send_message(
                                     self.ws,
                                     chat_ref,
-                                    f"📋 Known links ({len(unique_aliases)} — short https preferred):",
+                                    i18n.t(
+                                        user_lang,
+                                        "bot.searchlink_known_links",
+                                        count=len(unique_aliases),
+                                    ),
                                 )
                                 for a in unique_aliases[:15]:
                                     # Full link, no truncation, no bullet (copy-paste safe)
                                     await send_message(self.ws, chat_ref, a["link"])
                             else:
                                 await send_message(
-                                    self.ws, chat_ref, "📋 No alternative links known."
+                                    self.ws,
+                                    chat_ref,
+                                    i18n.t(user_lang, "bot.searchlink_no_alt"),
                                 )
                         else:
                             await send_message(
                                 self.ws,
                                 chat_ref,
-                                "Link found in DB but group record missing.",
+                                i18n.t(user_lang, "bot.searchlink_missing_group"),
                             )
                     else:
                         # Not found - absorb the link and try to join
@@ -10397,13 +11205,13 @@ class CrawlerBot:
                             await send_message(
                                 self.ws,
                                 chat_ref,
-                                "📝 New link saved! I'll try to join it.",
+                                i18n.t(user_lang, "bot.searchlink_saved"),
                             )
                         else:
                             await send_message(
                                 self.ws,
                                 chat_ref,
-                                "Link already known but no group associated yet. Still trying to connect.",
+                                i18n.t(user_lang, "bot.searchlink_known_pending"),
                             )
                     conn.close()
 
@@ -10412,7 +11220,7 @@ class CrawlerBot:
                         await send_message(
                             self.ws,
                             chat_ref,
-                            "📋 /new is disabled in DM to prevent SimpleX backlog. Use the WebUI dashboard or /exportdatabase.",
+                            i18n.t(user_lang, "bot.new_disabled"),
                         )
                         return
 
@@ -10432,7 +11240,7 @@ class CrawlerBot:
                         await send_message(
                             self.ws,
                             chat_ref,
-                            "❌ /new does not accept sort filters. Use /all [-filterresults] [-popular|-members|-name] for sorted browsing, or plain /new [-filterresults].",
+                            i18n.t(user_lang, "bot.new_no_filters"),
                         )
                         return
 
@@ -10444,19 +11252,30 @@ class CrawlerBot:
                         filter_blacklist=filter_b,
                     )
                     if results:
-                        filter_tag = " [filtered]" if filter_b else ""
+                        filter_tag = (
+                            i18n.t(user_lang, "bot.filtered_tag") if filter_b else ""
+                        )
                         await send_message(
                             self.ws,
                             chat_ref,
-                            f"🆕 {len(results)} newest groups{filter_tag}:",
+                            i18n.t(
+                                user_lang,
+                                "bot.new_header",
+                                count=len(results),
+                                filter_tag=filter_tag,
+                            ),
                         )
                         for r in results:
                             await send_message(
-                                self.ws, chat_ref, self._format_result(r)
+                                self.ws,
+                                chat_ref,
+                                self._format_result(r, user_lang),
                             )
                             await asyncio.sleep(0.15)
                     else:
-                        await send_message(self.ws, chat_ref, "No groups indexed yet.")
+                        await send_message(
+                            self.ws, chat_ref, i18n.t(user_lang, "bot.no_groups")
+                        )
                 elif cmd_name == "/acceptrank":
                     conn = _connect()
                     conn.execute(
@@ -10501,7 +11320,7 @@ class CrawlerBot:
                         await send_message(
                             self.ws,
                             chat_ref,
-                            "❌ Please provide a name. Usage: /setnamerank name (max 50 chars, spaces and links allowed).",
+                            i18n.t(user_lang, "bot.setnamerank_usage"),
                         )
                     elif len(name_arg) > 50:
                         await send_message(
@@ -10520,8 +11339,7 @@ class CrawlerBot:
                         await send_message(
                             self.ws,
                             chat_ref,
-                            f'✅ Leaderboard display name updated to: "{name_arg}"\n'
-                            f"You have been automatically enrolled/re-enrolled in the leaderboard!",
+                            i18n.t(user_lang, "bot.setnamerank_updated", name=name_arg),
                         )
                 elif cmd_name == "/rank":
                     conn = _connect()
@@ -10529,42 +11347,50 @@ class CrawlerBot:
                     # appear on the leaderboard. Previously ALL contributors were shown,
                     # even those who never ran /acceptrank.
                     rows = conn.execute("""
-                        SELECT
-                            COALESCE(NULLIF(c.rank_name, ''), c.display_name) AS name,
-                            SUM((
-                                SELECT COUNT(*) FROM submitted_links s
-                                WHERE s.submitted_by IN (
-                                    'contact:' || c.contact_id,
-                                    'scrape_contact:' || c.contact_id
-                                )
-                                AND s.status NOT IN (
-                                    'failed','failed_server','failed_quota',
-                                    'failed_channel','channel_ignored','error'
-                                )
-                            )) AS links_count
-                        FROM contacts c
-                        WHERE c.accept_rank = 1
-                          AND COALESCE(NULLIF(c.rank_name, ''), c.display_name, '') != ''
-                        GROUP BY COALESCE(NULLIF(c.rank_name, ''), c.display_name)
-                        HAVING links_count > 0
+                        SELECT name, links_count FROM (
+                            SELECT
+                                COALESCE(NULLIF(c.rank_name, ''), c.display_name) AS name,
+                                SUM((
+                                    SELECT COUNT(*) FROM submitted_links s
+                                    WHERE s.submitted_by IN (
+                                        'contact:' || c.contact_id,
+                                        'scrape_contact:' || c.contact_id
+                                    )
+                                    AND s.status NOT IN (
+                                        'failed','failed_server','failed_quota',
+                                        'failed_channel','channel_ignored','error'
+                                    )
+                                )) AS links_count
+                            FROM contacts c
+                            WHERE c.accept_rank = 1
+                              AND COALESCE(NULLIF(c.rank_name, ''), c.display_name, '') != ''
+                            GROUP BY COALESCE(NULLIF(c.rank_name, ''), c.display_name)
+                        ) ranked
+                        WHERE links_count > 0
                         ORDER BY links_count DESC, name ASC
                         LIMIT 10
                     """).fetchall()
                     conn.close()
                     if rows:
-                        out = [
-                            "🏆 crawlerbot Leaderboard — Top 10 Link Contributors:\n"
-                        ]
+                        out = [i18n.t(user_lang, "bot.rank_header")]
                         for idx, r in enumerate(rows, 1):
                             name = r["name"] or f"User {idx}"
                             count = r["links_count"]
-                            out.append(f"{idx}. {name} — {count} link(s)")
+                            out.append(
+                                i18n.t(
+                                    user_lang,
+                                    "bot.rank_entry",
+                                    index=idx,
+                                    name=name,
+                                    count=count,
+                                )
+                            )
                         await send_message(self.ws, chat_ref, "\n".join(out))
                     else:
                         await send_message(
                             self.ws,
                             chat_ref,
-                            "ℹ️ No participants on the leaderboard yet. Send `/acceptrank` to opt-in and be the first!",
+                            i18n.t(user_lang, "bot.rank_empty"),
                         )
                 elif cmd_name == "/osint":
                     if not OSINT_ENABLED:
@@ -10581,7 +11407,7 @@ class CrawlerBot:
                         await send_message(
                             self.ws,
                             chat_ref,
-                            "❌ Invalid search name (max 100 characters).",
+                            i18n.t(user_lang, "bot.osint_invalid_name"),
                         )
                         return
                     conn = _connect()
@@ -10589,17 +11415,11 @@ class CrawlerBot:
 
                     if not osint_query:
                         conn.close()
-                        msg = (
-                            "🔍 *OSINT Member Search*\n\n"
-                            "With this tool you can find out which groups a specific username is or has been in.\n\n"
+                        await send_message(
+                            self.ws,
+                            chat_ref,
+                            i18n.t(user_lang, "bot.osint_help"),
                         )
-
-                        msg += (
-                            "Command usage:\n"
-                            "/osint username (works with spaces as well)\n\n"
-                            "⚠️ Note: search is *case sensitive* — type the username exactly as it appears."
-                        )
-                        await send_message(self.ws, chat_ref, msg)
                     else:
                         # Access always allowed (free member search).
                         # EXACT match on the base name (strip SimpleX _N disambiguation suffix),
@@ -10623,7 +11443,9 @@ class CrawlerBot:
                             LEFT JOIN groups g ON g.group_id = mp.group_id
                             LEFT JOIN groups cg ON cg.group_id = COALESCE(g.duplicate_of_group_id, g.group_id)
                             WHERE COALESCE(mp.display_name,'') LIKE ? ESCAPE '\\'
-                              AND COALESCE(cg.status, g.status, '') != 'deleted'
+                              AND COALESCE(cg.status, g.status, '') NOT IN ('deleted','deleted_by_creator')
+                              AND COALESCE(cg.hidden, g.hidden, 0)=0
+                              AND COALESCE(cg.banned, g.banned, 0)=0
                             ORDER BY datetime(mp.last_seen) DESC, mp.id DESC
                             LIMIT 5000
                         """,
@@ -10634,33 +11456,59 @@ class CrawlerBot:
                         roster_count = 0
                         try:
                             oc = _osint_connect()
-                            roster_rows = oc.execute(
-                                """
-                                SELECT 0 AS id, member_id, group_id AS raw_group_id,
-                                       COALESCE(display_group_id, group_id) AS display_group_id,
-                                       COALESCE(NULLIF(group_name,''), 'Group #' || group_id) AS group_name,
-                                       COALESCE(group_status, 'unknown') AS group_status,
-                                       display_name, full_name, bio,
-                                       first_seen, last_seen,
-                                       COALESCE(last_status, '') AS last_status,
-                                       COALESCE(image_file, '') AS image_file,
-                                       COALESCE(image_hash, '') AS image_hash
-                                FROM osint_members
-                                WHERE name_base = ? OR COALESCE(display_name,'') = ?
-                                ORDER BY datetime(last_seen) DESC, member_id DESC
-                                LIMIT 5000
-                            """,
-                                (term, term),
-                            ).fetchall()
+                            try:
+                                roster_rows = oc.execute(
+                                    """
+                                    SELECT 0 AS id, member_id, group_id AS raw_group_id,
+                                           COALESCE(display_group_id, group_id) AS display_group_id,
+                                           COALESCE(NULLIF(group_name,''), 'Group #' || group_id) AS group_name,
+                                           COALESCE(group_status, 'unknown') AS group_status,
+                                           display_name, full_name, bio,
+                                           first_seen, last_seen,
+                                           COALESCE(last_status, '') AS last_status,
+                                           COALESCE(image_file, '') AS image_file,
+                                           COALESCE(image_hash, '') AS image_hash
+                                    FROM osint_members
+                                    WHERE name_base = ? OR COALESCE(display_name,'') = ?
+                                    ORDER BY datetime(last_seen) DESC, member_id DESC
+                                    LIMIT 5000
+                                """,
+                                    (term, term),
+                                ).fetchall()
+                            finally:
+                                oc.close()
                             roster_count = len(roster_rows)
                             cand_rows.extend(dict(r) for r in roster_rows)
-                            oc.close()
                         except Exception as e:
                             log.warning(
-                                "/osint roster DB query failed for %r: %s",
-                                osint_query,
-                                e,
+                                "/osint roster DB query failed: %s", type(e).__name__
                             )
+
+                        # Exclude rows from hidden/banned/deleted groups even
+                        # if member rows predate the group being hidden.
+                        try:
+                            _blocked_gids = {
+                                int(r["group_id"])
+                                for r in conn.execute(
+                                    "SELECT group_id FROM groups WHERE COALESCE(hidden,0)=1 "
+                                    "OR COALESCE(banned,0)=1 OR status IN ('deleted','deleted_by_creator')"
+                                ).fetchall()
+                            }
+                            if _blocked_gids:
+                                cand_rows = [
+                                    r
+                                    for r in cand_rows
+                                    if int(
+                                        r.get("display_group_id")
+                                        or r.get("raw_group_id")
+                                        or 0
+                                    )
+                                    not in _blocked_gids
+                                    and str(r.get("group_status") or "")
+                                    not in ("deleted", "deleted_by_creator")
+                                ]
+                        except Exception:
+                            pass
 
                         def _strip_suffix(n: str) -> str:
                             return re.sub(r"_\d+$", "", (n or "").strip())
@@ -10671,8 +11519,7 @@ class CrawlerBot:
                             if _strip_suffix(r["display_name"]) == term
                         ]
                         log.info(
-                            "/osint query=%r contact=%s candidates main=%d roster=%d exact=%d",
-                            term,
+                            "/osint candidates contact=%s main=%d roster=%d exact=%d",
                             contact_id,
                             len(main_rows),
                             roster_count,
@@ -10698,10 +11545,18 @@ class CrawlerBot:
                             if c is not None:
                                 return c
                             try:
-                                with open(os.path.join(AVATAR_DIR, fname), "rb") as fh:
-                                    h = _hashlib.sha256(fh.read()).hexdigest()[:32]
+                                safe = _safe_avatar_path(fname)
+                                if safe is None or safe.stat().st_size > 2_000_000:
+                                    h = ""
+                                else:
+                                    with safe.open("rb") as fh:
+                                        h = _hashlib.sha256(
+                                            fh.read(2_000_000)
+                                        ).hexdigest()[:32]
                             except Exception:
                                 h = ""
+                            if len(_osint_hash_cache) > 1024:
+                                _osint_hash_cache.clear()
                             _osint_hash_cache[fname] = h
                             return h
 
@@ -10782,27 +11637,36 @@ class CrawlerBot:
                             await send_message(
                                 self.ws,
                                 chat_ref,
-                                f'🔍 No profile found with the exact name "{osint_query}".',
+                                i18n.t(
+                                    user_lang,
+                                    "bot.osint_no_profile",
+                                    query=osint_query,
+                                ),
                             )
                         else:
                             conn.close()
 
-                            # Header MUST contain "Found N profile(s)" so the web-ui
-                            # /api/recent_commands parser can extract n_results.
-                            header = (
-                                f'🔍 *OSINT Results for "{osint_query}"*\n'
-                                f"Found {total_profiles} profile(s) matching exactly.\n"
+                            # Header contains the localized "Found N profile(s)"
+                            # text so the web-ui /api/recent_commands parser can
+                            # still extract n_results for English replies.
+                            header = i18n.t(
+                                user_lang,
+                                "bot.osint_results_header",
+                                query=osint_query,
+                                count=total_profiles,
                             )
                             await send_message(self.ws, chat_ref, header)
 
                             for idx, p in enumerate(profiles_list, 1):
                                 bio_line = (
-                                    f"Bio: {p['bio']}" if p["bio"] else "Bio: (none)"
+                                    i18n.t(user_lang, "bot.osint_bio", bio=p["bio"])
+                                    if p["bio"]
+                                    else i18n.t(user_lang, "bot.osint_bio_none")
                                 )
                                 pfp_line = (
-                                    "PFP: yes (sent as image above)"
+                                    i18n.t(user_lang, "bot.osint_pfp_yes")
                                     if p["image_file"]
-                                    else "PFP: (none)"
+                                    else i18n.t(user_lang, "bot.osint_pfp_none")
                                 )
                                 gcount = p["group_count"]
                                 glines = []
@@ -10817,8 +11681,9 @@ class CrawlerBot:
                                 # file before the descriptive text makes the picture
                                 # actually arrive in the chat.
                                 if p["image_file"]:
-                                    pfp_path = os.path.join(AVATAR_DIR, p["image_file"])
-                                    if os.path.isfile(pfp_path):
+                                    _pfp_safe = _safe_avatar_path(p["image_file"])
+                                    if _pfp_safe is not None:
+                                        pfp_path = str(_pfp_safe)
                                         try:
                                             # Send as an IMAGE message, not as a generic file.
                                             # Even if some SimpleX clients render the embedded preview
@@ -10828,30 +11693,42 @@ class CrawlerBot:
                                             ok, m, _ = await self._send_image_to_chat(
                                                 chat_ref,
                                                 pfp_path,
-                                                caption=f"👤 {p['primary_name']} (profile {idx}/{total_profiles})",
+                                                caption=i18n.t(
+                                                    user_lang,
+                                                    "bot.osint_pfp_caption",
+                                                    name=p["primary_name"],
+                                                    idx=idx,
+                                                    total=total_profiles,
+                                                ),
                                                 contact_id=contact_id,
                                             )
                                             log.info(
-                                                "/osint pfp sent profile=%s ok=%s method=%s",
-                                                p["primary_name"],
+                                                "/osint pfp sent profile_idx=%d ok=%s method=%s",
+                                                idx,
                                                 ok,
                                                 m,
                                             )
                                         except Exception as e:
                                             log.warning(
-                                                "/osint pfp send failed for %s: %s",
-                                                p["primary_name"],
-                                                e,
+                                                "/osint pfp send failed profile_idx=%d: %s",
+                                                idx,
+                                                type(e).__name__,
                                             )
                                         # Brief breathing room for the file event to flush
                                         # before we burst more text.
                                         await asyncio.sleep(0.5)
                                 block = (
-                                    f"👤 Profile {idx}/{total_profiles}: *{p['primary_name']}*\n"
-                                    f"{bio_line}\n"
-                                    f"{pfp_line}\n"
-                                    f"In {gcount} group(s):\n"
-                                    + "\n".join(glines)
+                                    i18n.t(
+                                        user_lang,
+                                        "bot.osint_profile_block",
+                                        idx=idx,
+                                        total=total_profiles,
+                                        name=p["primary_name"],
+                                        bio_line=bio_line,
+                                        pfp_line=pfp_line,
+                                        count=gcount,
+                                        groups="\n".join(glines),
+                                    )
                                     + more
                                 )
                                 if len(block) > 1800:
@@ -10888,11 +11765,7 @@ class CrawlerBot:
                 await send_message(
                     self.ws,
                     chat_ref,
-                    "❌ This is a personal contact link (format /a#), not a group link.\n\n"
-                    "I only index group links. To share a group, send me:\n"
-                    "- a short link like https://smp14.simplex.im/g#... (with /g#), or\n"
-                    "- a full link simplex:/contact#/?v=...&smp=...&data=... (with groupLinkId inside)\n\n"
-                    "Type /help for all supported commands.",
+                    i18n.t(user_lang, "bot.personal_contact_not_group"),
                     bypass_rate_limit=True,
                 )
             elif links:
@@ -10981,29 +11854,41 @@ class CrawlerBot:
                     await send_message(
                         self.ws,
                         chat_ref,
-                        f'!3 🔍 Found {total} groups matching "{text_clean}". Showing first {len(results)} result(s).!',
+                        i18n.t(
+                            user_lang,
+                            "bot.search_found",
+                            total=total,
+                            query=text_clean,
+                            shown=len(results),
+                        ),
                     )
                     for r in results:
-                        await send_message(self.ws, chat_ref, self._format_result(r))
+                        await send_message(
+                            self.ws, chat_ref, self._format_result(r, user_lang)
+                        )
                         await asyncio.sleep(0.15)
                     if total > len(results):
                         await send_message(
                             self.ws,
                             chat_ref,
-                            "Use more specific keywords or /all for paged browsing.",
+                            i18n.t(user_lang, "bot.search_more"),
                         )
                 else:
                     await send_message(
                         self.ws,
                         chat_ref,
-                        f'!1 🔍 No groups found for "{text_clean[:100]}".!\n\n💡 Create the group yourself and share the link here — I will index it automatically!',
+                        i18n.t(
+                            user_lang,
+                            "bot.search_none",
+                            query=text_clean[:100],
+                        ),
                     )
 
-    def _format_result(self, r: dict) -> str:
+    def _format_result(self, r: dict, lang: str = i18n.DEFAULT_LOCALE) -> str:
         name = r.get("name", "?")
         desc = r.get("description", "")
         short_desc = r.get("short_descr", "")
-        discovered = r.get("discovered_at", "recently")
+        discovered = r.get("discovered_at", i18n.t(lang, "bot.fmt_recently"))
         if discovered and " " in discovered:
             discovered = discovered.split(" ")[0]
 
@@ -11017,28 +11902,35 @@ class CrawlerBot:
         if desc or short_desc:
             entry += "\n"
 
-        entry += f"\nAdded: {discovered} |#{r.get('group_id') or r.get('id', 0)}|"
+        entry += "\n" + i18n.t(
+            lang,
+            "bot.fmt_added",
+            date=discovered,
+            gid=r.get("group_id") or r.get("id", 0),
+        )
         _m42 = r.get("msg_42h", 0) or 0
         if _m42 >= 100:
-            entry += f"\nMessages (42h): !2 {_m42}!"
+            _m42_markup = f"!2 {_m42}!"
         elif _m42 >= 10:
-            entry += f"\nMessages (42h): !3 {_m42}!"
+            _m42_markup = f"!3 {_m42}!"
         elif _m42 >= 1:
-            entry += f"\nMessages (42h): !4 {_m42}!"
+            _m42_markup = f"!4 {_m42}!"
         else:
-            entry += "\nMessages (42h): !1 0!"
+            _m42_markup = "!1 0!"
+        entry += "\n" + i18n.t(lang, "bot.fmt_messages", count=_m42_markup)
         if r.get("status") in ("pending_review", "pending_approval"):
-            entry += f"\nMembers: !1 N/A! ({r.get('status')})"
+            entry += "\n" + i18n.t(lang, "bot.fmt_members_na", status=r.get("status"))
         else:
             _mc = r.get("member_count", 0) or 0
             if _mc >= 100:
-                entry += f"\n!2 {_mc}! members"
+                _mc_markup = f"!2 {_mc}!"
             elif _mc >= 10:
-                entry += f"\n!3 {_mc}! members"
+                _mc_markup = f"!3 {_mc}!"
             elif _mc >= 1:
-                entry += f"\n!4 {_mc}! members"
+                _mc_markup = f"!4 {_mc}!"
             else:
-                entry += "\n!1 0! members"
+                _mc_markup = "!1 0!"
+            entry += "\n" + i18n.t(lang, "bot.fmt_members", count=_mc_markup)
 
         # Get all links for this group sorted by newest first
         # NOTE: if a short /g# link exists, skip long simplex:/contact# links
@@ -11319,6 +12211,7 @@ class CrawlerBot:
         queries.
         """
         while self.running:
+            conn = None
             try:
                 conn = _connect()
                 # NOTE: track broadcast state (pending -> running -> done)
@@ -11338,9 +12231,15 @@ class CrawlerBot:
                 # Filter by role to prevent cross-account processing conflicts:
                 # - scraper role processes groups (#)
                 # - frontend role processes contacts (@)
+                # Broadcast rows only run while their broadcast is 'running';
+                # queued broadcasts wait until the running one finishes.
                 prefix = "#%" if self.role == "scraper" else "@%"
                 rows = conn.execute(
-                    "SELECT id, target_ref, text, broadcast_id FROM outbox WHERE status='pending' AND target_ref LIKE ? ORDER BY id LIMIT 5",
+                    "SELECT id, target_ref, text, broadcast_id FROM outbox "
+                    "WHERE status='pending' AND target_ref LIKE ? "
+                    "AND (broadcast_id IS NULL OR broadcast_id IN "
+                    "(SELECT id FROM broadcasts WHERE status='running')) "
+                    "ORDER BY id LIMIT 5",
                     (prefix,),
                 ).fetchall()
                 for row in rows:
@@ -11380,11 +12279,11 @@ class CrawlerBot:
                                 ),
                             )
                     except Exception as e:
-                        log.error("Outbox send error: %s", e)
+                        log.error("Outbox send error: %s", type(e).__name__)
                         conn.execute(
                             "UPDATE outbox SET status='failed', last_error=? WHERE id=?",
                             (
-                                str(e)[:300],
+                                redact_sensitive_text(str(e), 300),
                                 oid,
                             ),
                         )
@@ -11393,7 +12292,6 @@ class CrawlerBot:
                     conn.execute("""
                         UPDATE broadcasts SET status='done', finished_at=datetime('now')
                         WHERE status='running'
-                          AND id IN (SELECT DISTINCT broadcast_id FROM outbox WHERE broadcast_id IS NOT NULL)
                           AND NOT EXISTS (
                             SELECT 1 FROM outbox
                             WHERE broadcast_id = broadcasts.id
@@ -11409,9 +12307,14 @@ class CrawlerBot:
                 except Exception:
                     pass
                 conn.commit()
-                conn.close()
             except Exception as e:
                 log.error("Outbox worker error: %s", e)
+            finally:
+                if conn is not None:
+                    try:
+                        conn.close()
+                    except Exception:
+                        pass
             await asyncio.sleep(2)
 
     async def notify_delivery_worker(self):
@@ -11427,12 +12330,38 @@ class CrawlerBot:
         while self.running:
             try:
                 conn = _connect()
-                rows = conn.execute(
-                    "SELECT id, contact_id, text FROM notify_outbox WHERE status='pending' ORDER BY id LIMIT 5"
-                ).fetchall()
-                conn.close()
+                try:
+                    rows = conn.execute(
+                        "SELECT id, contact_id, text FROM notify_outbox WHERE status='pending' ORDER BY id LIMIT 5"
+                    ).fetchall()
+                finally:
+                    conn.close()
                 for row in rows:
                     try:
+                        conn_chk = _connect()
+                        try:
+                            c_row = conn_chk.execute(
+                                "SELECT COALESCE(ignored,0) AS ignored, "
+                                "COALESCE(hidden,0) AS hidden, "
+                                "COALESCE(closed_at,'') AS closed_at "
+                                "FROM contacts WHERE contact_id=?",
+                                (row["contact_id"],),
+                            ).fetchone()
+                        finally:
+                            conn_chk.close()
+                        if c_row and (
+                            c_row["ignored"] or c_row["hidden"] or c_row["closed_at"]
+                        ):
+                            conn_dead = _connect()
+                            try:
+                                conn_dead.execute(
+                                    "UPDATE notify_outbox SET status='dead' WHERE id=?",
+                                    (row["id"],),
+                                )
+                                conn_dead.commit()
+                            finally:
+                                conn_dead.close()
+                            continue
                         res = await send_message(
                             self.ws,
                             f"@{row['contact_id']}",
@@ -11450,7 +12379,11 @@ class CrawlerBot:
                         conn.commit()
                         conn.close()
                     except Exception as e:
-                        log.error("Notify delivery error id=%s: %s", row["id"], e)
+                        log.error(
+                            "Notify delivery error id=%s: %s",
+                            row["id"],
+                            redact_sensitive_text(str(e), 200),
+                        )
                         try:
                             conn = _connect()
                             conn.execute(
@@ -11483,9 +12416,18 @@ class CrawlerBot:
                 flags = _glob.glob(os.path.join(flag_dir, "captcha_answer_*"))
                 for flag_path in flags:
                     try:
+                        try:
+                            if os.path.getsize(flag_path) > 8192:
+                                raise ValueError("captcha answer flag too large")
+                        except OSError:
+                            continue
                         data = await asyncio.to_thread(_read_json_file, flag_path)
-                        group_id = data.get("group_id")
-                        answer = data.get("answer", "")
+                        group_id = (
+                            data.get("group_id") if isinstance(data, dict) else None
+                        )
+                        answer = (
+                            data.get("answer", "") if isinstance(data, dict) else ""
+                        )
                         if not isinstance(answer, str) or not isinstance(
                             group_id, (int, str)
                         ):
@@ -11496,23 +12438,22 @@ class CrawlerBot:
                         except (TypeError, ValueError):
                             group_id = 0
                         if group_id and answer:
-                            # Get my_member_id for this group to send to support chat
-                            conn = _connect()
-                            row = conn.execute(
-                                "SELECT my_member_id FROM groups WHERE group_id=?",
-                                (group_id,),
-                            ).fetchone()
-                            conn.close()
-                            if row and row["my_member_id"]:
-                                chat_ref = (
-                                    f"#{group_id}(_support:{row['my_member_id']})"
-                                )
-                            else:
-                                chat_ref = f"#{group_id}"
+                            # Own member-support scope of the pending member: the
+                            # pinned CLI expects #<gid>(_support) without a member id.
+                            chat_ref = f"#{group_id}(_support)"
                             log.info("Sending captcha answer to %s", chat_ref)
-                            await send_message(
-                                self.ws, chat_ref, answer, bypass_rate_limit=True
+                            res = await send_message(
+                                self.ws,
+                                chat_ref,
+                                answer,
+                                bypass_rate_limit=True,
+                                prefix_maintenance=False,
                             )
+                            if not (isinstance(res, dict) and res.get("ok")):
+                                log.warning(
+                                    "Captcha answer not confirmed for group #%s",
+                                    group_id,
+                                )
                         os.remove(flag_path)
                     except Exception as e:
                         log.error("Captcha answer flag error: %s", e)
@@ -11530,7 +12471,6 @@ class CrawlerBot:
         while self.running:
             try:
                 prune_messages()
-                _prune_export_files()
             except Exception as e:
                 log.error("Prune worker error: %s", e)
             await asyncio.sleep(MSG_PRUNE_INTERVAL)
@@ -11552,21 +12492,23 @@ class CrawlerBot:
             rows = []
             try:
                 conn = _connect()
-                rows = conn.execute(
-                    """
-                    SELECT id, chat_item_id, group_id, contact_id
-                    FROM messages
-                    WHERE chat_item_id IS NOT NULL
-                      AND deleted_from_cli = 0
-                      AND COALESCE(sender,'') != 'Bot'
-                    ORDER BY id ASC
-                    LIMIT ?
-                """,
-                    (DELETE_BATCH,),
-                ).fetchall()
-                conn.close()
+                try:
+                    rows = conn.execute(
+                        """
+                        SELECT id, chat_item_id, group_id, contact_id
+                        FROM messages
+                        WHERE chat_item_id IS NOT NULL
+                          AND deleted_from_cli = 0
+                          AND COALESCE(sender,'') != 'Bot'
+                        ORDER BY id ASC
+                        LIMIT ?
+                    """,
+                        (DELETE_BATCH,),
+                    ).fetchall()
+                finally:
+                    conn.close()
             except Exception as e:
-                log.error("Delete worker DB fetch error: %s", e)
+                log.error("Delete worker DB fetch error: %s", type(e).__name__)
                 continue
 
             if not rows:
@@ -11577,26 +12519,40 @@ class CrawlerBot:
             for row in rows:
                 mid = row["id"]
                 item_id = row["chat_item_id"]
+                ref = ""
                 if row["group_id"]:
-                    ref = f"#{row['group_id']}"
+                    try:
+                        ref = f"#{int(row['group_id'])}"
+                    except (TypeError, ValueError):
+                        ref = ""
                 elif row["contact_id"]:
-                    ref = f"@{row['contact_id']}"
+                    try:
+                        ref = f"@{int(row['contact_id'])}"
+                    except (TypeError, ValueError):
+                        ref = ""
                 else:
                     ok_ids.append(mid)
                     continue
+                item_id_s = str(item_id)
                 try:
-                    corr = await send_cmd(
-                        self.ws, f"/_delete_chat_item {ref} {item_id} internal"
-                    )
+                    _del_cmd = build_delete_item_command(ref, item_id_s)
+                except ValueError:
+                    ok_ids.append(mid)
+                    continue
+                try:
+                    corr = await send_cmd(self.ws, _del_cmd)
                     resp = await self._wait_response(corr, timeout=12)
                     if resp is None:
                         # Timeout is not success. Try again later; do not lie to crawler.db.
                         failed += 1
-                        log.debug("delete_worker: timeout deleting %s %s", ref, item_id)
-                    elif resp.get("type") == "chatCmdError":
+                        log.debug(
+                            "delete_worker: timeout deleting %s %s", ref, item_id_s
+                        )
+                    elif _is_error_response(resp):
                         low = json.dumps(resp, default=str).lower()
                         if (
                             "not found" in low
+                            or "notfound" in low
                             or "empty" in low
                             or "no chat item" in low
                         ):
@@ -11606,15 +12562,18 @@ class CrawlerBot:
                             log.debug(
                                 "delete_worker: CLI error deleting %s %s: %s",
                                 ref,
-                                item_id,
-                                low[:300],
+                                item_id_s,
+                                redact_sensitive_text(low, 300),
                             )
                     else:
                         ok_ids.append(mid)
                 except Exception as e:
                     failed += 1
                     log.debug(
-                        "delete_worker: exception deleting %s %s: %s", ref, item_id, e
+                        "delete_worker: exception deleting %s %s: %s",
+                        ref,
+                        item_id_s,
+                        type(e).__name__,
                     )
                 # Do not flood the CLI with delete commands; it shares the same pipeline as receives/sends.
                 await asyncio.sleep(0.05)
@@ -11622,12 +12581,15 @@ class CrawlerBot:
             if ok_ids:
                 try:
                     conn = _connect()
-                    placeholders = ",".join("?" for _ in ok_ids)
-                    conn.execute(
-                        f"UPDATE messages SET deleted_from_cli=1 WHERE id IN ({placeholders})",
-                        ok_ids,
-                    )
-                    conn.close()
+                    try:
+                        placeholders = ",".join("?" for _ in ok_ids)
+                        conn.execute(
+                            f"UPDATE messages SET deleted_from_cli=1 WHERE id IN ({placeholders})",
+                            ok_ids,
+                        )
+                        conn.commit()
+                    finally:
+                        conn.close()
                     log.info(
                         "delete_worker: confirmed deleted %d CLI item(s), failed=%d",
                         len(ok_ids),
@@ -11648,13 +12610,20 @@ class CrawlerBot:
             resp = await self._wait_response(cid, timeout=20)
             if not resp or resp.get("type") != "groupsList":
                 return 0
-            groups = resp.get("groups", []) or []
+            groups = resp.get("groups", [])
+            if not isinstance(groups, list):
+                groups = []
             changed = 0
             for gi in groups:
-                gid = gi.get("groupId")
-                if not gid:
+                if not isinstance(gi, dict):
+                    continue
+                try:
+                    gid = int(gi.get("groupId"))
+                except (TypeError, ValueError):
                     continue
                 membership = gi.get("membership", {}) or {}
+                if not isinstance(membership, dict):
+                    membership = {}
                 ms = (
                     membership.get("memberStatus", "")
                     or membership.get("status", "")
@@ -11662,13 +12631,15 @@ class CrawlerBot:
                 )
                 if ms in ("left", "removed", "deleted"):
                     conn = _connect()
-                    cur = conn.execute(
-                        "UPDATE groups SET status='left', membership_status=?, last_updated=datetime('now') WHERE group_id=? AND status='leaving'",
-                        (ms, gid),
-                    )
-                    changed += cur.rowcount
-                    conn.commit()
-                    conn.close()
+                    try:
+                        cur = conn.execute(
+                            "UPDATE groups SET status='left', membership_status=?, last_updated=datetime('now') WHERE group_id=? AND status='leaving'",
+                            (ms, gid),
+                        )
+                        changed += cur.rowcount
+                        conn.commit()
+                    finally:
+                        conn.close()
             if changed:
                 log.info("reconcile_leaving_from_cli: marked left=%s", changed)
             return changed
@@ -11726,7 +12697,7 @@ class CrawlerBot:
                     SET status='executed', last_error='already_left_or_deleted'
                     WHERE status IN ('pending','in_progress')
                       AND command LIKE '/_leave #%'
-                      AND CAST(substr(command, instr(command, '#') + 1) AS INTEGER) IN (
+                      AND CAST(REPLACE(command, '/_leave #', '') AS INTEGER) IN (
                           SELECT group_id FROM groups
                           WHERE status IN ('deleted','deleted_by_creator')
                              OR (status='left' AND COALESCE(membership_status,'') IN ('left','removed','deleted','rejected'))
@@ -11763,19 +12734,24 @@ class CrawlerBot:
                 )
                 is_leave_cmd = str(command).strip().startswith("/_leave")
                 try:
-                    log.info("Executing background command: %s", command)
+                    log.info(
+                        "Executing background command id=%s kind=%s",
+                        cmd_id,
+                        str(command).split(" ", 1)[0],
+                    )
                     cid = await send_cmd(self.ws, command)
                     new_status = "executed"
                     last_error = "sent_no_wait" if is_leave_cmd else ""
                     if not is_leave_cmd:
                         resp = await self._wait_response(cid, timeout=8)
-                        if resp and resp.get("type") == "chatCmdError":
-                            last_error = json.dumps(resp, default=str)[:300]
+                        if resp and _is_error_response(resp):
+                            last_error = redact_sensitive_text(
+                                json.dumps(resp, default=str), 300
+                            )
                             log.warning(
-                                "Background command failed id=%s command=%s resp=%s",
+                                "Background command failed id=%s resp=%s",
                                 cmd_id,
-                                command,
-                                last_error,
+                                redact_sensitive_text(last_error, 200),
                             )
                             new_status = "failed"
                     # For /_leave, do not wait on corrId. Some SimpleX versions apply the leave but do not
@@ -11801,10 +12777,9 @@ class CrawlerBot:
                         processed_since_reconcile = 0
                 except Exception as e:
                     log.error(
-                        "Command execution error id=%s command=%s: %s",
+                        "Command execution error id=%s: %s",
                         cmd_id,
-                        command,
-                        e,
+                        redact_sensitive_text(str(e), 200),
                     )
                     try:
                         conn2 = _connect()
@@ -11813,17 +12788,17 @@ class CrawlerBot:
                         if str(command).strip().startswith("/_leave") and attempts >= 3:
                             conn2.execute(
                                 "UPDATE commands SET status='executed', last_error=? WHERE id=?",
-                                (str(e)[:300], cmd_id),
+                                (redact_sensitive_text(str(e), 300), cmd_id),
                             )
                         elif attempts >= 5:
                             conn2.execute(
                                 "UPDATE commands SET status='failed', last_error=? WHERE id=?",
-                                (str(e)[:300], cmd_id),
+                                (redact_sensitive_text(str(e), 300), cmd_id),
                             )
                         else:
                             conn2.execute(
                                 "UPDATE commands SET status='pending', last_error=? WHERE id=?",
-                                (str(e)[:300], cmd_id),
+                                (redact_sensitive_text(str(e), 300), cmd_id),
                             )
                         conn2.commit()
                         conn2.close()
@@ -11844,9 +12819,21 @@ class CrawlerBot:
             )
 
     async def index_worker(self):
-        """Periodically refresh the groups list from SimpleX CLI every 5 minutes."""
+        """Refresh groups periodically (5 min) or immediately when requested.
+
+        A force-rejoin on an active link sets ``_profile_refresh_requested`` so
+        the refresh happens within ~5s instead of waiting for the full period.
+        """
         while self.running:
-            await asyncio.sleep(300)
+            waited = 0
+            while self.running and waited < 300:
+                if self._profile_refresh_requested:
+                    break
+                await asyncio.sleep(5)
+                waited += 5
+            if not self.running:
+                break
+            self._profile_refresh_requested = False
             try:
                 await self._index_all_groups()
             except Exception as e:
@@ -11895,27 +12882,29 @@ class CrawlerBot:
     ):
         try:
             oc = _osint_connect()
-            oc.execute(
-                """
-                INSERT INTO osint_index_state (group_id, group_name, last_indexed_at, members_count, status, last_error)
-                VALUES (?, ?, datetime('now'), ?, ?, ?)
-                ON CONFLICT(group_id) DO UPDATE SET
-                    group_name=excluded.group_name,
-                    last_indexed_at=excluded.last_indexed_at,
-                    members_count=excluded.members_count,
-                    status=excluded.status,
-                    last_error=excluded.last_error
-            """,
-                (
-                    gid,
-                    group_name or "",
-                    int(count or 0),
-                    status,
-                    (last_error or "")[:500],
-                ),
-            )
-            oc.commit()
-            oc.close()
+            try:
+                oc.execute(
+                    """
+                    INSERT INTO osint_index_state (group_id, group_name, last_indexed_at, members_count, status, last_error)
+                    VALUES (?, ?, datetime('now'), ?, ?, ?)
+                    ON CONFLICT(group_id) DO UPDATE SET
+                        group_name=excluded.group_name,
+                        last_indexed_at=excluded.last_indexed_at,
+                        members_count=excluded.members_count,
+                        status=excluded.status,
+                        last_error=excluded.last_error
+                """,
+                    (
+                        gid,
+                        group_name or "",
+                        int(count or 0),
+                        status,
+                        (last_error or "")[:500],
+                    ),
+                )
+                oc.commit()
+            finally:
+                oc.close()
         except Exception as e:
             log.warning("_mark_osint_group_index #%s failed: %s", gid, e)
 
@@ -11923,19 +12912,21 @@ class CrawlerBot:
         """Small read-only lookup from crawler.db for group display metadata."""
         try:
             conn = _connect()
-            row = conn.execute(
-                """
-                SELECT g.group_id AS raw_group_id,
-                       COALESCE(cg.group_id, g.group_id) AS display_group_id,
-                       COALESCE(NULLIF(cg.name,''), NULLIF(g.name,''), 'Group #' || g.group_id) AS group_name,
-                       COALESCE(cg.status, g.status, 'unknown') AS group_status
-                FROM groups g
-                LEFT JOIN groups cg ON cg.group_id = COALESCE(g.duplicate_of_group_id, g.group_id)
-                WHERE g.group_id=?
-            """,
-                (gid,),
-            ).fetchone()
-            conn.close()
+            try:
+                row = conn.execute(
+                    """
+                    SELECT g.group_id AS raw_group_id,
+                           COALESCE(cg.group_id, g.group_id) AS display_group_id,
+                           COALESCE(NULLIF(cg.name,''), NULLIF(g.name,''), 'Group #' || g.group_id) AS group_name,
+                           COALESCE(cg.status, g.status, 'unknown') AS group_status
+                    FROM groups g
+                    LEFT JOIN groups cg ON cg.group_id = COALESCE(g.duplicate_of_group_id, g.group_id)
+                    WHERE g.group_id=?
+                """,
+                    (gid,),
+                ).fetchone()
+            finally:
+                conn.close()
             if row:
                 return dict(row)
         except Exception as e:
@@ -11968,7 +12959,7 @@ class CrawlerBot:
             log.warning("_index_group_members #%s (%s): %s", gid, group_name, err)
             await self._mark_osint_group_index(gid, group_name, 0, "error", err)
             return 0
-        if not resp or resp.get("type") != "groupMembers":
+        if not isinstance(resp, dict) or resp.get("type") != "groupMembers":
             err = (resp.get("message") if isinstance(resp, dict) else "") or (
                 resp.get("type") if isinstance(resp, dict) else "no response"
             )
@@ -11981,12 +12972,21 @@ class CrawlerBot:
             await self._mark_osint_group_index(gid, group_name, 0, "skip", str(err))
             return 0
 
-        members = (resp.get("group", {}) or {}).get("members", []) or []
+        resp_group = resp.get("group", {}) or {}
+        if not isinstance(resp_group, dict):
+            resp_group = {}
+        members = resp_group.get("members", []) or []
+        if not isinstance(members, list):
+            members = []
         now = datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S")
         rows = []
         for i, mm in enumerate(members, 1):
             try:
+                if not isinstance(mm, dict):
+                    continue
                 prof = mm.get("memberProfile", {}) or {}
+                if not isinstance(prof, dict):
+                    prof = {}
                 m_name = prof.get("displayName", "") or ""
                 if not m_name:
                     continue
@@ -12026,7 +13026,9 @@ class CrawlerBot:
                     )
                 )
             except Exception as e:
-                log.debug("_index_group_members #%s: member error %s", gid, e)
+                log.debug(
+                    "_index_group_members #%s: member error %s", gid, type(e).__name__
+                )
             if i % 500 == 0:
                 await asyncio.sleep(0)
 
@@ -12035,44 +13037,46 @@ class CrawlerBot:
             return 0
         try:
             oc = _osint_connect()
-            oc.executemany(
-                """
-                INSERT INTO osint_members (
-                    member_id, group_id, display_group_id, group_name, group_status,
-                    display_name, name_base, full_name, bio, image_file, image_hash,
-                    last_seen, last_status, source
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(member_id, group_id) DO UPDATE SET
-                    display_group_id=excluded.display_group_id,
-                    group_name=excluded.group_name,
-                    group_status=excluded.group_status,
-                    display_name=excluded.display_name,
-                    name_base=excluded.name_base,
-                    full_name=CASE WHEN excluded.full_name!='' THEN excluded.full_name ELSE osint_members.full_name END,
-                    bio=CASE WHEN excluded.bio!='' THEN excluded.bio ELSE osint_members.bio END,
-                    image_file=CASE WHEN excluded.image_file!='' THEN excluded.image_file ELSE osint_members.image_file END,
-                    image_hash=CASE WHEN excluded.image_hash!='' THEN excluded.image_hash ELSE osint_members.image_hash END,
-                    last_seen=excluded.last_seen,
-                    last_status=excluded.last_status,
-                    source=excluded.source
-            """,
-                rows,
-            )
-            oc.execute(
-                """
-                INSERT INTO osint_index_state (group_id, group_name, last_indexed_at, members_count, status, last_error)
-                VALUES (?, ?, datetime('now'), ?, 'ok', '')
-                ON CONFLICT(group_id) DO UPDATE SET
-                    group_name=excluded.group_name,
-                    last_indexed_at=excluded.last_indexed_at,
-                    members_count=excluded.members_count,
-                    status='ok',
-                    last_error=''
-            """,
-                (gid, group_name, len(rows)),
-            )
-            oc.commit()
-            oc.close()
+            try:
+                oc.executemany(
+                    """
+                    INSERT INTO osint_members (
+                        member_id, group_id, display_group_id, group_name, group_status,
+                        display_name, name_base, full_name, bio, image_file, image_hash,
+                        last_seen, last_status, source
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(member_id, group_id) DO UPDATE SET
+                        display_group_id=excluded.display_group_id,
+                        group_name=excluded.group_name,
+                        group_status=excluded.group_status,
+                        display_name=excluded.display_name,
+                        name_base=excluded.name_base,
+                        full_name=CASE WHEN excluded.full_name!='' THEN excluded.full_name ELSE osint_members.full_name END,
+                        bio=CASE WHEN excluded.bio!='' THEN excluded.bio ELSE osint_members.bio END,
+                        image_file=CASE WHEN excluded.image_file!='' THEN excluded.image_file ELSE osint_members.image_file END,
+                        image_hash=CASE WHEN excluded.image_hash!='' THEN excluded.image_hash ELSE osint_members.image_hash END,
+                        last_seen=excluded.last_seen,
+                        last_status=excluded.last_status,
+                        source=excluded.source
+                """,
+                    rows,
+                )
+                oc.execute(
+                    """
+                    INSERT INTO osint_index_state (group_id, group_name, last_indexed_at, members_count, status, last_error)
+                    VALUES (?, ?, datetime('now'), ?, 'ok', '')
+                    ON CONFLICT(group_id) DO UPDATE SET
+                        group_name=excluded.group_name,
+                        last_indexed_at=excluded.last_indexed_at,
+                        members_count=excluded.members_count,
+                        status='ok',
+                        last_error=''
+                """,
+                    (gid, group_name, len(rows)),
+                )
+                oc.commit()
+            finally:
+                oc.close()
         except Exception as e:
             err = f"osint db write error: {e}"
             log.error("_index_group_members #%s (%s): %s", gid, group_name, err)
@@ -12123,6 +13127,7 @@ class CrawlerBot:
                     SELECT group_id, name, member_count, last_updated
                     FROM groups
                     WHERE status='joined' AND duplicate_of_group_id IS NULL
+                      AND COALESCE(hidden,0)=0 AND COALESCE(banned,0)=0
                     ORDER BY member_count DESC, datetime(last_updated) DESC
                 """).fetchall()
                 conn.close()
@@ -12709,9 +13714,9 @@ class CrawlerBot:
 
                     if is_active:
                         log.info(
-                            "Link (id=%s glid=%s) is already joined and active, skipping rejoin.",
+                            "Link (id=%s glid_sha256=%s) is already joined and active, skipping rejoin.",
                             link_id,
-                            glid,
+                            hashlib.sha256(glid.encode()).hexdigest()[:10],
                         )
                         conn_update = _connect()
                         conn_update.execute(
@@ -12754,9 +13759,9 @@ class CrawlerBot:
                         conn_sib.close()
                         if sibling_recent:
                             log.info(
-                                "Link (id=%s glid=%s) has RECENT (<5min) in-flight sibling (id=%s) — deferring.",
+                                "Link (id=%s glid_sha256=%s) has RECENT (<5min) in-flight sibling (id=%s) — deferring.",
                                 link_id,
-                                glid,
+                                hashlib.sha256(glid.encode()).hexdigest()[:10],
                                 sibling_recent["id"],
                             )
                             # Mark this link as 'paused_sibling_in_flight' so it doesn't get picked
@@ -12791,7 +13796,7 @@ class CrawlerBot:
                     )
 
                     conn2 = _connect()
-                    if resp and resp.get("type") == "chatCmdError":
+                    if resp and _is_error_response(resp):
                         err = redact_sensitive_text(json.dumps(resp, default=str), 500)
                         log.warning("/connect failed for link %s: %s", link_id, err)
                         # Rule: retry any link whose error is NOT caused by the
@@ -12915,19 +13920,22 @@ class CrawlerBot:
                         # vs fresh sentInvitation (wait for userJoinedGroup).
                         rtype = resp.get("type") if isinstance(resp, dict) else ""
                         conn_info = (
-                            resp.get("connection", {}) if isinstance(resp, dict) else {}
+                            resp.get("connection") if isinstance(resp, dict) else {}
                         )
+                        if not isinstance(conn_info, dict):
+                            conn_info = {}
                         resp_glid = conn_info.get("groupLinkId") or glid or ""
 
                         # Also extract groupLinkId from connFullLink in connectionPlan if present
                         if not resp_glid and isinstance(resp, dict):
-                            _cl = (resp.get("connLink") or {}).get("connFullLink") or ""
+                            _cl_obj = resp.get("connLink") or {}
+                            _cl = (
+                                _cl_obj.get("connFullLink") or ""
+                                if isinstance(_cl_obj, dict)
+                                else ""
+                            )
                             if _cl:
                                 resp_glid = _extract_group_link_id(_cl) or resp_glid
-                            _glp = (resp.get("connectionPlan") or {}).get(
-                                "groupLinkPlan"
-                            ) or {}
-                            # no glid there usually
                         if resp_glid:
                             try:
                                 _cm = _connect()
@@ -12945,25 +13953,58 @@ class CrawlerBot:
                         known_gid = None
                         known_name = ""
                         known_mstatus = ""
+                        plan_failure = ""
                         if isinstance(resp, dict) and rtype == "connectionPlan":
-                            _glp = (resp.get("connectionPlan") or {}).get(
-                                "groupLinkPlan"
-                            ) or {}
-                            if (_glp.get("type") or "") == "known":
-                                _gi = _glp.get("groupInfo") or {}
-                                known_gid = _gi.get("groupId")
-                                _gp = _gi.get("groupProfile") or {}
-                                known_name = (
-                                    _gp.get("displayName")
-                                    or _gi.get("localDisplayName")
-                                    or ""
-                                )
-                                _mem = _gi.get("membership") or {}
-                                known_mstatus = (
-                                    _mem.get("memberStatus") or _mem.get("status") or ""
-                                )
-
-                        if known_gid:
+                            _plan = resp.get("connectionPlan") or {}
+                            if not isinstance(_plan, dict):
+                                _plan = {}
+                            _plan_type = str(_plan.get("type") or "")
+                            if _plan_type == "groupLink":
+                                _glp = _plan.get("groupLinkPlan") or {}
+                                if not isinstance(_glp, dict):
+                                    _glp = {}
+                                _glp_type = str(_glp.get("type") or "")
+                                if _glp_type == "known":
+                                    _gi = _glp.get("groupInfo") or {}
+                                    if isinstance(_gi, dict):
+                                        known_gid = _gi.get("groupId")
+                                        _gp = _gi.get("groupProfile") or {}
+                                        if not isinstance(_gp, dict):
+                                            _gp = {}
+                                        known_name = (
+                                            _gp.get("displayName")
+                                            or _gi.get("localDisplayName")
+                                            or ""
+                                        )
+                                        _mem = _gi.get("membership") or {}
+                                        if not isinstance(_mem, dict):
+                                            _mem = {}
+                                        known_mstatus = (
+                                            _mem.get("memberStatus")
+                                            or _mem.get("status")
+                                            or ""
+                                        )
+                                else:
+                                    plan_failure = (
+                                        f"connect_plan:{_glp_type or 'unknown'}"
+                                    )
+                            elif _plan_type == "error":
+                                plan_failure = "connect_plan:error"
+                            else:
+                                plan_failure = f"connect_plan:{_plan_type or 'unknown'}"
+                        if plan_failure:
+                            conn2.execute(
+                                "UPDATE submitted_links SET status='failed', last_error=? WHERE id=?",
+                                (plan_failure[:300], link_id),
+                            )
+                            log.warning(
+                                "Link connect plan refused id=%s reason=%s",
+                                link_id,
+                                plan_failure,
+                            )
+                            conn2.commit()
+                            conn2.close()
+                        elif known_gid:
                             _st = (
                                 "pending_review"
                                 if "pending" in (known_mstatus or "").lower()
@@ -13015,6 +14056,17 @@ class CrawlerBot:
                                         or ""
                                     ) or ""
                                     if _full:
+                                        while len(self._inflight_long_to_link) >= 800:
+                                            try:
+                                                self._inflight_long_to_link.pop(
+                                                    next(
+                                                        iter(
+                                                            self._inflight_long_to_link
+                                                        )
+                                                    )
+                                                )
+                                            except (StopIteration, KeyError):
+                                                break
                                         self._inflight_long_to_link[_full] = link
                                         self._inflight_long_to_link[
                                             _full.split("&data=")[0]
@@ -13047,12 +14099,20 @@ class CrawlerBot:
                         )
                         conn3.execute(
                             "UPDATE submitted_links SET status=?, last_error=?, processing_started_at=NULL, next_attempt_at=? WHERE id=?",
-                            (new_status, str(e)[:500], _next_at, link_id),
+                            (
+                                new_status,
+                                redact_sensitive_text(str(e), 500),
+                                _next_at,
+                                link_id,
+                            ),
                         )
                         conn3.commit()
                         conn3.close()
                     except Exception as db_err:
-                        log.error("Failed to persist link error status: %s", db_err)
+                        log.error(
+                            "Failed to persist link error status: %s",
+                            redact_sensitive_text(str(db_err), 200),
+                        )
             await asyncio.sleep(5)
 
     async def periodic_catchup_worker(self):
@@ -13429,110 +14489,6 @@ async def periodic_backfill_worker():
             log.warning("periodic_backfill_worker error: %s", e)
 
 
-async def periodic_group_refresh_worker():
-    """Periodically refresh group profiles via /_groups to detect title/desc
-    changes that were missed (groupUpdated events lost during CLI zombie/busy).
-    Runs every 5 minutes (or sooner when _profile_refresh_requested is set).
-    """
-    import __main__
-
-    while True:
-        # NOTE: 5-min INTERRUPTIBLE wait: a force-rejoin on an
-        # active link (already_active, see link_worker) sets
-        # _profile_refresh_requested, which makes the profile refresh via /_groups start
-        # IMMEDIATELY (group title changed -> visible in ~5s).
-        _waited = 0
-        while _waited < 300:
-            _b = getattr(__main__, "_bot_instance", None)
-            if _b is not None and getattr(_b, "_profile_refresh_requested", False):
-                break
-            await asyncio.sleep(5)
-            _waited += 5
-        try:
-            bot = None
-            # Find the bot instance (scraper role)
-            # This worker is registered as top-level, needs ws access
-            # Use the global bot reference set in main()
-            bot = getattr(__main__, "_bot_instance", None)
-            if not bot or not bot.ws:
-                continue
-            if bot.role != "scraper":
-                continue
-            bot._profile_refresh_requested = False
-            cid = await send_cmd(bot.ws, f"/_groups {bot.user_id}")
-            resp = await bot._wait_response(cid, timeout=60)
-            if not resp or resp.get("type") != "groupsList":
-                continue
-            groups = resp.get("groups", []) or []
-            updated = 0
-            for g in groups:
-                gi = (
-                    g
-                    if isinstance(g, dict) and "groupId" in g
-                    else g.get("groupInfo", g)
-                )
-                gid = gi.get("groupId")
-                profile = gi.get("groupProfile", {})
-                if not gid:
-                    continue
-                # Check if name/desc changed compared to DB
-                conn = _connect()
-                existing = conn.execute(
-                    "SELECT name, full_name, description, short_descr FROM groups WHERE group_id=?",
-                    (gid,),
-                ).fetchone()
-                conn.close()
-                new_name = profile.get("displayName", "")
-                new_full = profile.get("fullName", "")
-                new_desc = profile.get("description", "")
-                new_short = profile.get("shortDescr", "")
-                if existing and (
-                    existing["name"] != new_name
-                    or existing["full_name"] != new_full
-                    or existing["description"] != new_desc
-                    or existing["short_descr"] != new_short
-                ):
-                    log.info(
-                        "periodic_group_refresh: group #%s profile changed (name: '%s'->'%s')",
-                        gid,
-                        existing["name"],
-                        new_name,
-                    )
-                    updated += 1
-                # Run upsert_group in executor to update profile
-                member_count = gi.get("groupSummary", {}).get("currentMembers", 0)
-                membership = gi.get("membership", {})
-                public_group_id = (
-                    # SimpleX GroupKeys.publicGroupId — usually EMPTY on P2P; not our profile_dedup hash.
-                    gi.get("groupKeys", {}).get("publicGroupId")
-                    or profile.get("publicGroupId")
-                    or ""
-                )
-                link = (
-                    gi.get("viaGroupLinkUri")
-                    or gi.get("groupLink")
-                    or profile.get("groupLink", "")
-                    or ""
-                )
-                await asyncio.get_event_loop().run_in_executor(
-                    None,
-                    upsert_group,
-                    gid,
-                    new_name,
-                    new_full,
-                    new_desc,
-                    link,
-                    member_count,
-                    new_short,
-                    membership.get("memberStatus", "") or membership.get("status", ""),
-                    public_group_id,
-                )
-            if updated > 0:
-                log.info("periodic_group_refresh: updated %d group profiles", updated)
-        except Exception as e:
-            log.warning("periodic_group_refresh_worker error: %s", e)
-
-
 async def main():
     """Process entry point: validate config, initialize, run and reconnect.
 
@@ -13633,21 +14589,19 @@ async def main():
                     "cli_watchdog_worker": bot.cli_watchdog_worker,
                     "heartbeat_worker": bot.heartbeat_worker,
                     "ping_worker": bot.ping_worker,
-                    "periodic_backfill_worker": lambda: periodic_backfill_worker(),
-                    "periodic_repair_worker": lambda: periodic_repair_worker(),
                     "contact_sync_worker": bot.contact_sync_worker,
                     # CLI is only transport: both scraper and frontend purge
                     # processed local SimpleX chat items through the official
-                    # WebSocket API (_delete_chat_item) after copying them to
-                    # crawler.db. No direct SQLite modification is used.
+                    # WebSocket API (`/_delete item ... internal`) after copying
+                    # them to crawler.db. No direct SQLite modification is used.
                     "delete_worker": bot.delete_worker,
                 }
                 if bot.role == "frontend":
                     worker_factories.update(
                         {
-                            "captcha_answer_worker": bot.captcha_answer_worker,
                             "notify_delivery_worker": bot.notify_delivery_worker,
                             "managed_link_worker": bot.managed_link_worker,
+                            "periodic_catchup_worker": bot.periodic_catchup_worker,
                         }
                     )
 
@@ -13663,6 +14617,11 @@ async def main():
                             "directory_import_worker": bot.directory_import_worker,
                             "periodic_group_catchup_worker": bot.periodic_group_catchup_worker,
                             "managed_link_worker": bot.managed_link_worker,
+                            "captcha_answer_worker": bot.captcha_answer_worker,
+                            "periodic_backfill_worker": lambda: (
+                                periodic_backfill_worker()
+                            ),
+                            "periodic_repair_worker": lambda: periodic_repair_worker(),
                         }
                     )
 
@@ -13725,6 +14684,9 @@ async def main():
                                     nm,
                                     bot.role,
                                 )
+                                # Yield briefly so a repeatedly failing worker
+                                # cannot spin the supervisor at CPU speed.
+                                await asyncio.sleep(1.0)
                                 new_tk = asyncio.create_task(worker_factories[nm]())
                                 tasks.append(new_tk)
                                 task_name[new_tk] = nm

@@ -99,6 +99,27 @@ class ConfigTests(unittest.TestCase):
             load_security_config(
                 {"CRAWLER_DB_BACKEND": "sqlite", "RATE_LIMITS_ENABLED": "maybe"}
             )
+        with self.assertRaises(ConfigError):
+            load_security_config(
+                {"CRAWLER_DB_BACKEND": "sqlite", "SEND_MESSAGE_MIN_INTERVAL": "nan"}
+            )
+        with self.assertRaises(ConfigError):
+            load_security_config(
+                {"CRAWLER_DB_BACKEND": "sqlite", "SEND_MESSAGE_MIN_INTERVAL": "inf"}
+            )
+        # An empty boolean env falls back to the secure default instead of
+        # silently disabling the control; empty numeric values also fall back.
+        cfg_empty = load_security_config(
+            {
+                "CRAWLER_DB_BACKEND": "sqlite",
+                "RATE_LIMITS_ENABLED": "",
+                "JOIN_MAX_ATTEMPTS": "",
+                "SEND_MESSAGE_MIN_INTERVAL": "",
+            }
+        )
+        self.assertTrue(cfg_empty.rate_limits_enabled)
+        self.assertEqual(cfg_empty.join_max_attempts, 5)
+        self.assertEqual(cfg_empty.send_message_min_interval, 0.85)
 
 
 if __name__ == "__main__":

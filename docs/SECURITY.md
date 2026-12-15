@@ -11,23 +11,47 @@ credential leakage through logs/images.
 Guarantees by construction/static review:
 - SimpleX CLIs have no external network route; only Tor has `egress`, DNS
   resolves through Tor DNSPort, and entrypoint stops CLI when Tor (or enabled
-  PostgreSQL) is lost. No clearnet fallback is configured.
+  PostgreSQL) is lost. No clearnet fallback is configured (`--socks-mode always`,
+  `--smp-proxy-fallback no`; `--host-mode public` only selects preferred SMP
+  server hosts, while all connections still go through the Tor SOCKS proxy).
+  The entrypoint also rejects a runtime DB backend that differs from the
+  compiled client-store marker and rejects passwords embedded in the DSN (use
+  `SIMPLEX_DB_PASSWORD_FILE`). The scraper CLI mounts only `bot-data/exports`
+  for handoff/zombie flags, not full bot-data.
+- CLI command syntax matches the pinned SimpleX 7.2 snapshots (`simplex-chat`
+  `abff4f5` / `simplexmq` `ab2e289`, structured `/_delete item`, `/_join
+  #<gid>`, `/_create user` NewUser JSON, `/_send ... json`). Unknown
+  events/malformed payloads are ignored defensively; role changes only apply
+  when the event member matches the bot's stored member id. The pinned
+  upstream line builds with GHC 9.14.2/Cabal 3.16.1.0 and updates TLS/crypto
+  dependencies (tls 2.6, crypton/x509 2.3/1.11, TLS 1.3 group selection and
+  TCP_NODELAY behavior); it does not add a clearnet route, and crawlerbot keeps
+  every SimpleX connection behind Tor.
 - Web dashboard binds host loopback only, denies non-loopback without password
   (fail-closed), uses constant-time comparison, CSRF header/origin checks, CSP
-  and security headers, request/query/body limits and no external assets.
+  and security headers, request/query/body limits (including chunked request
+  body counting), bounded rate-limit buckets, no-store API responses, safe
+  avatar/captcha path resolution and no external assets.
 - Containers use non-root UID/keep-id, `cap_drop: ALL`, no-new-privileges,
   read-only rootfs, tmpfs, resource limits, no host network/socket or
   unminimized mount; optional PostgreSQL has no published port and separate roles.
 - Input is untrusted: link parser validates group links, regex has static
-  ReDoS guards/limits, SQL is parameterized, managed links use official
-  SimpleX operations, exports use explicit allowlists.
+  ReDoS guards/limits, SQL is parameterized (including parameterized LIKE
+  escaping), managed links use official SimpleX operations, exports use
+  explicit allowlists, `/source` ZIPs are bounded and reject VCS/env/secret/
+  database/key paths. Ignored contacts are not answered; member endpoints are
+  gated on OSINT opt-in.
 
 Limits: guarantees depend on unmodified compose topology, trusted host/runtime
 and verified secrets/source manifests; they do not replace runtime testing.
-SQLite is the default crawlerbot store; SimpleX CLI uses its SQLCipher-capable
-SQLite build (a passphrase is not injected into argv by crawlerbot). Optional
-PostgreSQL data at rest is not application-encrypted; use host disk encryption
-and encrypted backups. Member hashes are not anonymity.
+SQLite is the default crawlerbot store (Python `sqlite3`, not application-level
+SQLCipher-encrypted); SimpleX CLI uses its SQLCipher-capable SQLite build, but
+crawlerbot does not inject a passphrase into argv, so at-rest encryption of the
+default files depends on host/volume encryption. Optional PostgreSQL data at
+rest is not application-encrypted; use host disk encryption and encrypted
+backups. Raw logs/files backups must be protected as secrets. Member hashes and
+profile hashes are not anonymity; OSINT remains opt-in and subject to consent
+and retention policy.
 
 ## Secrets and configuration
 
@@ -47,6 +71,7 @@ invitations never exported/logged.
 
 Static checks cannot prove SQLite/SQLCipher, optional PostgreSQL, SimpleX or
 container runtime behavior; future manually dispatched CI runs must perform
-integration and smoke tests for both bot backends. Do not run test suites
-locally. Review `docs/PRIVACY.md`,
+integration and smoke tests for both bot backends and both SimpleX client
+builds (`sqlite` and `postgres`). Do not run test suites locally. Review
+`docs/PRIVACY.md`,
 `.agents/skills/tor-network-security/SKILL.md` and `AGENTS.md` before changes.

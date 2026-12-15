@@ -481,10 +481,11 @@ function renderLinkPanel(status, links) {
       else if(err.includes('group_left') || err.includes('left_or_removed')) errShort = 'GROUP LEFT';
       else errShort = 'FAILED';
     }
-    return `<div class="link-item" onclick="copyLink('${escapeJs(l.link||'')}')" title="Tap to copy">
+    const attempts = Number.isFinite(Number(l.attempts)) ? Number(l.attempts) : 0;
+    return `<div class="link-item" data-link="${escapeHtml(l.link||'')}" onclick="copyLink(this.dataset.link)" title="Tap to copy">
       <span class="badge ${escapeHtml(statusClass)}">${escapeHtml(l.status||'')}</span>
-      ${errShort ? '<span class="li-err">' + errShort + '</span>' : ''}
-      ${l.attempts ? '<span style="font-size:.7rem;color:var(--text-muted);margin-left:8px">attempts=' + l.attempts + '</span>' : ''}
+      ${errShort ? '<span class="li-err">' + escapeHtml(errShort) + '</span>' : ''}
+      ${attempts ? '<span style="font-size:.7rem;color:var(--text-muted);margin-left:8px">attempts=' + attempts + '</span>' : ''}
       <div class="li-link">${escapeHtml(l.link||'')}</div>
     </div>`;
   }).join('');

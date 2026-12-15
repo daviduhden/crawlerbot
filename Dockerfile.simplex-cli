@@ -13,13 +13,15 @@ FROM ubuntu:24.04 AS build
 
 # Toolchain versions, GHCUP download checksums per architecture, and the
 # immutable GHCUP metadata commit are pinned to keep builds reproducible.
+# Upstream SimpleXMQ 7.2 (commit ab2e289) builds only with GHC 9.14.2 and
+# canonical Cabal 3.16.1.0; the metadata snapshot includes both downloads.
 ARG DEBIAN_FRONTEND=noninteractive
-ARG GHC_VERSION=9.6.3
-ARG CABAL_VERSION=3.10.2.0
+ARG GHC_VERSION=9.14.2
+ARG CABAL_VERSION=3.16.1.0
 ARG GHCUP_VERSION=0.2.6.2
 ARG GHCUP_SHA256_AMD64=9ed5da5449b48043a0d17e767c05d2ef585e25a639bb934329496c6d2fad9cf8
 ARG GHCUP_SHA256_ARM64=65a5f05120288ee4f1a81d28825374b6af317456a351a586adfce90c6dc29e3b
-ARG GHCUP_METADATA=https://raw.githubusercontent.com/haskell/ghcup-metadata/ff5a77f2ee34afd9c49b970a45abfb7dac01cb8a/ghcup-0.1.0.yaml
+ARG GHCUP_METADATA=https://raw.githubusercontent.com/haskell/ghcup-metadata/a87e777ade5764a1edffa5626b1a60b9ea63edef/ghcup-0.1.0.yaml
 
 ENV DEBIAN_FRONTEND=${DEBIAN_FRONTEND} \
     TZ=Etc/UTC \
@@ -79,12 +81,14 @@ RUN set -eu; \
     git remote add origin https://github.com/simplex-chat/simplex-chat.git; \
     git fetch --depth 1 origin "$CHAT_COMMIT"; \
     git checkout --detach FETCH_HEAD; \
+    git submodule update --init --recursive --depth 1; \
     cd ..; \
     python3 scripts/verify-sources.py sources/simplex-chat.lock chat/cabal.project "$MQ_COMMIT"; \
     git init mq; cd mq; \
     git remote add origin https://github.com/simplex-chat/simplexmq.git; \
     git fetch --depth 1 origin "$MQ_COMMIT"; \
     git checkout --detach FETCH_HEAD; \
+    git submodule update --init --recursive --depth 1; \
     cd ..; \
     git -C chat rev-parse HEAD > /src/simplex-chat.commit; \
     git -C mq rev-parse HEAD > /src/simplexmq.commit

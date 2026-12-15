@@ -10,6 +10,26 @@ set -euo pipefail
 # Resolve paths from the repository root so the script works from any cwd.
 ROOT_DIR="$(cd "$(dirname "$0")/../.." && pwd)"
 cd "$ROOT_DIR"
+
+# Pinned SimpleXMQ 7.2 (ab2e289) is GHC 9.14.2-only and requires Cabal
+# 3.16.1.0 so the solver uses GHC 9.14 boot packages without rebuilding them.
+REQUIRED_GHC_VERSION="9.14.2"
+REQUIRED_CABAL_VERSION="3.16.1.0"
+if ! command -v ghc >/dev/null 2>&1 || ! command -v cabal >/dev/null 2>&1; then
+	echo "ERROR: ghc $REQUIRED_GHC_VERSION and cabal $REQUIRED_CABAL_VERSION are required" >&2
+	exit 1
+fi
+ACTUAL_GHC_VERSION="$(ghc --numeric-version)"
+ACTUAL_CABAL_VERSION="$(cabal --numeric-version)"
+if [ "$ACTUAL_GHC_VERSION" != "$REQUIRED_GHC_VERSION" ]; then
+	echo "ERROR: GHC $REQUIRED_GHC_VERSION is required (found $ACTUAL_GHC_VERSION)" >&2
+	exit 1
+fi
+if [ "$ACTUAL_CABAL_VERSION" != "$REQUIRED_CABAL_VERSION" ]; then
+	echo "ERROR: Cabal $REQUIRED_CABAL_VERSION is required (found $ACTUAL_CABAL_VERSION)" >&2
+	exit 1
+fi
+
 OUT_DIR="${1:-$ROOT_DIR/out-simplex}"
 mkdir -p "$OUT_DIR"
 CLIENT_BACKEND="${SIMPLEX_CLIENT_BACKEND:-sqlite}"

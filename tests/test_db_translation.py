@@ -51,6 +51,32 @@ class DbTranslationTests(unittest.TestCase):
         self.assertIn("LOWER(name)", out)
         self.assertNotIn("NOCASE", out.upper())
 
+    def test_executemany_can_omit_returning(self):
+        """Bulk INSERT translation omits RETURNING id for executemany."""
+        out = db.translate_sql(
+            "INSERT INTO messages (text) VALUES (?)",
+            has_params=True,
+            add_returning=False,
+        )
+        self.assertNotIn("RETURNING", out.upper())
+
+    def test_transaction_helper_rolls_back_sqlite(self):
+        """The shared transaction helper provides atomic rollback on SQLite."""
+        import sqlite3
+
+        conn = sqlite3.connect(":memory:", isolation_level=None)
+        conn.execute("CREATE TABLE t (id INTEGER PRIMARY KEY, value TEXT)")
+        try:
+            with self.assertRaises(RuntimeError), db.transaction(conn):
+                conn.execute("INSERT INTO t (value) VALUES ('a')")
+                raise RuntimeError("boom")
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM t").fetchone()[0], 0)
+            with db.transaction(conn):
+                conn.execute("INSERT INTO t (value) VALUES ('b')")
+            self.assertEqual(conn.execute("SELECT value FROM t").fetchone()[0], "b")
+        finally:
+            conn.close()
+
     def test_identifies_ignorable_ddl(self):
         """Legacy startup DDL/PRAGMA is ignored; DML is not."""
         self.assertTrue(db._is_ignorable_pg_ddl("PRAGMA journal_mode=WAL"))

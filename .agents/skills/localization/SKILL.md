@@ -9,8 +9,8 @@ Adding/changing user-facing bot strings, web labels, errors, notifications or
 placeholder interpolation.
 
 ## Procedure
-1. Add the English key to `locales/en-US.json`; add matching keys/placeholders
-   to all other catalogs.
+1. Add the English key to `locales/en-US.json`; add matching keys and exact
+   placeholder multiplicities to all other catalogs (CI validates format strings).
 2. Use `i18n.t(locale, key, **params)` in bot code; persist per-user locale in
    `contacts.language` via `/language`.
 3. For web use `/api/i18n/<locale>` and `i18n.js`/`data-i18n` attributes; keep
@@ -35,3 +35,16 @@ no missing keys, `/language` persists across restart.
 ## Limitations
 PostgreSQL text-search dictionaries are language-aware only where available;
 verify CJK/Unicode behavior in integration. See `docs/LOCALIZATION.md`.
+
+## Maintenance & Continuous Learning
+
+Before completing a change in this scope, re-read this skill, the root
+`AGENTS.md` and any affected sibling skills. When catalogs, placeholder rules, locale selection or web language persistence change, update this skill and `docs/LOCALIZATION.md`; validate all four catalogs. Remove stale guidance and
+avoid duplicating rules owned by another skill. Report the reviewed and updated
+instruction files in the final **Agent & Skills Synchronization** summary.
+
+Run `perl scripts/validate-agent-knowledge.pl --scope worktree` for local
+changes or `--scope range --base <base-ref> --head HEAD` for committed ranges.
+The structural validator and its contract tests are shared across repositories;
+semantic relevance still requires review. See
+`docs/agent-knowledge-validation.md`.

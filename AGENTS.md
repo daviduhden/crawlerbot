@@ -11,7 +11,8 @@ telemetry, centralized mandatory services, ads or monetization.
 ## Architecture and layout
 
 - `bot.py`: scraper/frontend bot (event processing, commands, join queue,
-  search, i18n dispatch, managed-link worker).
+  search, i18n dispatch, managed-link worker, pinned SimpleX CLI command
+  builders).
 - `web_ui.py`: FastAPI dashboard; never accesses SimpleX credentials or CLI
   databases.
 - `db.py`: SQLite/SQLCipher default backend and optional PostgreSQL backend;
@@ -34,6 +35,9 @@ telemetry, centralized mandatory services, ads or monetization.
   logging, parameterized SQL and context managers.
 - Keep business logic out of SQL strings and presentation layers; use explicit
   internal interfaces and small, reviewable changes.
+- Use `db.transaction(conn)` for multi-statement writes so SQLite
+  (`BEGIN IMMEDIATE`) and PostgreSQL (explicit transaction) behave atomically;
+  do not rely on the legacy autocommit `commit()` compatibility no-op alone.
 - Run `validate-python`/`validate-shell` or the equivalent Ruff/ShellCheck
   checks before proposing a change. Do not claim dynamic validation that was
   not performed.
@@ -64,6 +68,18 @@ telemetry, centralized mandatory services, ads or monetization.
   official SimpleX operations. Membership never implies permission to publish.
   Never export private one-time invitations, DMs, member identities or
   SimpleX CLI data.
+- Keep CLI command syntax aligned with the pinned SimpleX snapshots (for
+  example `/_delete item <ref> <id> internal`, `/_join #<gid>`, structured
+  `/_send ... json` payloads). Prefer structured API responses over parsing
+  human-facing text, validate every token interpolated into a CLI command,
+  and treat unknown events as harmless no-ops.
+- Validate and bound `/source` archives as public source only (no VCS/env/
+  secret/database/key paths, bounded entries and uncompressed size). Ignore
+  operator-ignored contacts and never expand member correlation without
+  explicit opt-in policy and consent.
+- Never mount the full bot data directory into SimpleX CLI containers; share
+  only the exports subdirectory needed for explicit file handoff and zombie
+  flags.
 - Member search (`/osint`) is opt-in (`OSINT_ENABLED=0` default). Do not expand
   tracking/correlation of people without consent. A profile hash is not
   anonymity.
@@ -87,7 +103,14 @@ telemetry, centralized mandatory services, ads or monetization.
   Build the default SQLite/SQLCipher client from source; optional PostgreSQL
   client builds use `+client_postgres`. Upstream supports `+server_postgres`
   for SMP/XFTP, but those services are not deployed here.
-- Do not replace source builds with prebuilt binaries in CI.
+- The pinned SimpleXMQ 7.2 commit is GHC 9.14.2-only and requires Cabal
+  3.16.1.0. Keep `Dockerfile.simplex-cli`, manual CI, and docs on GHC 9.14.2 /
+  Cabal 3.16.1.0 with the pinned GHCUP metadata snapshot; do not downgrade the
+  toolchain while the locks follow the upstream GHC 9.14 line.
+- Do not replace source builds with prebuilt binaries in CI. The manual CI
+  matrix builds both SQLite/SQLCipher and optional PostgreSQL client stores
+  and smoke-tests identity persistence for each; never trigger workflows
+  during static audits.
 
 ## Testing, Git and secrets
 
@@ -105,3 +128,35 @@ telemetry, centralized mandatory services, ads or monetization.
   Git identity; agents must never add themselves as author/co-author.
 - Keep temporary upstream checkouts in `mktemp -d` directories and clean them up.
 - Respect pre-existing local changes; do not rewrite unrelated code.
+
+## Continuous Agent & Skills Maintenance
+
+Agent instructions and skills are living repository artifacts. Every
+repository modification—code, configuration, dependencies, tests, workflows,
+documentation or architecture—must include an agent/skills synchronization
+step. A code change without corresponding agent knowledge maintenance is
+incomplete; never claim completion when that review was skipped or failed.
+
+Before finishing a task:
+
+1. Inventory `AGENTS.md`, `.agents/skills/**/SKILL.md` and any tool-specific
+   instruction files present.
+2. Map changed paths and behavior to the affected skills; read them and the
+   canonical docs they cite.
+3. Update applicable skills/instructions when procedures, commands, paths,
+   assumptions, validations or reusable knowledge changed. Remove stale or
+   contradictory guidance and keep root guidance aligned.
+4. Validate structural consistency with `perl scripts/validate-agent-knowledge.pl
+   --scope worktree` for local changes or `--scope range --base <base-ref>
+   --head HEAD` for committed ranges. The manual
+   `.github/workflows/agent-knowledge-validation.yml` workflow runs the
+   canonical contract tests and validation; structural checks do not replace
+   semantic review.
+5. Report reviewed/updated instruction files, knowledge incorporated or
+   corrected, validations actually run, and `PASS`/`FAIL` in the final
+   **Agent & Skills Synchronization** summary.
+
+See the [Agent Knowledge Validation Contract](docs/agent-knowledge-validation.md)
+for rules, JSON output, configuration and extension details. Keep the
+canonical validator and black-box contract test byte-identical across adopting
+repositories unless the shared contract is updated everywhere.

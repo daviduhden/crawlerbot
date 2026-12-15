@@ -13,7 +13,8 @@ healthchecks or resource limits.
    preserve Docker Compose compatibility notes.
 2. Require `cap_drop: ALL` (minimal justified additions), `no-new-privileges`,
    read-only rootfs with isolated tmpfs, memory/CPU/PID/nofile limits.
-3. Minimize mounts: no host root, no container sockets, no SimpleX data in web
+3. Minimize mounts: no host root, no container sockets, no full bot-data in
+   SimpleX CLIs (exports subdirectory only), no SimpleX credentials/DBs in web
    UI; use secrets files mode 0600, never credentials in image/args/logs.
 4. Keep PostgreSQL/CLI ports internal; web binds 127.0.0.1; healthchecks cover
    real dependencies (Tor/Postgres/WS).
@@ -37,3 +38,16 @@ isolation assertions pass, secrets absent from images.
 ## Limitations
 Rootless userns/tmpfs/Postgres UID behavior needs runtime validation on the
 target Podman version. See `docs/SECURITY.md`.
+
+## Maintenance & Continuous Learning
+
+Before completing a change in this scope, re-read this skill, the root
+`AGENTS.md` and any affected sibling skills. Re-review container isolation, read-only rootfs, UID and secret-mount guidance when Dockerfiles or compose topology change; update this skill before reporting completion. Remove stale guidance and
+avoid duplicating rules owned by another skill. Report the reviewed and updated
+instruction files in the final **Agent & Skills Synchronization** summary.
+
+Run `perl scripts/validate-agent-knowledge.pl --scope worktree` for local
+changes or `--scope range --base <base-ref> --head HEAD` for committed ranges.
+The structural validator and its contract tests are shared across repositories;
+semantic relevance still requires review. See
+`docs/agent-knowledge-validation.md`.

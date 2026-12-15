@@ -18,13 +18,17 @@ failures.
    and timeouts.
 3. Never embed production secrets or echo secrets; use disposable service
    containers/ephemeral passwords and permissions only.
-4. Build SimpleX from pinned source manifests; install GHC/Cabal in a
-   controlled step; do not replace source builds with prebuilt binaries.
+4. Build SimpleX from pinned source manifests; install the required GHC/Cabal
+   versions (currently GHC 9.14.2 / Cabal 3.16.1.0) from pinned, checksummed
+   GHCUP metadata in a controlled step and include toolchain versions in the
+   Cabal cache key; do not replace source builds with prebuilt binaries.
 5. Ensure integration tests use only local/dummy SMP addresses and never public
    SimpleX groups, contacts or servers.
 
 ## Relevant files
-`.github/workflows/ci.yml`, `scripts/ci/`, `sources/*.lock`, `tests/`,
+`.github/workflows/ci.yml`, `.github/workflows/agent-knowledge-validation.yml`,
+`scripts/ci/`, `scripts/validate-agent-knowledge.pl`,
+`tests/agent_knowledge_validator/`, `sources/*.lock`, `tests/`,
 `.hadolint.yaml`, `docs/DEVELOPMENT.md`.
 
 ## Mandatory requirements and common errors
@@ -39,8 +43,22 @@ Keep caches keyed by lockfiles/toolchain, and ensure every workflow has
 ## Checks and acceptance
 YAML parses, actions pinned (static scan), workflow jobs cover static checks,
 SQLite and optional PostgreSQL bot integration, source build with default
-SQLite/SQLCipher, isolated SimpleX smoke and image build/isolation; artifacts
-contain no sensitive data.
+SQLite/SQLCipher, isolated SimpleX smoke and image build/isolation, plus the
+separate manual Agent Knowledge Validation workflow; artifacts contain no
+sensitive data.
 
 ## Limitations
 Do not execute workflows during static-audit tasks. See `docs/DEVELOPMENT.md`.
+
+## Maintenance & Continuous Learning
+
+Before completing a change in this scope, re-read this skill, the root
+`AGENTS.md` and any affected sibling skills. When workflows, pinned actions, toolchain versions, cache keys or manual dispatch inputs change, update this skill and `docs/DEVELOPMENT.md`; keep every workflow `workflow_dispatch`-only and run only the agent knowledge and requested CI checks after authorization. Remove stale guidance and
+avoid duplicating rules owned by another skill. Report the reviewed and updated
+instruction files in the final **Agent & Skills Synchronization** summary.
+
+Run `perl scripts/validate-agent-knowledge.pl --scope worktree` for local
+changes or `--scope range --base <base-ref> --head HEAD` for committed ranges.
+The structural validator and its contract tests are shared across repositories;
+semantic relevance still requires review. See
+`docs/agent-knowledge-validation.md`.

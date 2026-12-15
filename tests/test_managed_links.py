@@ -106,6 +106,19 @@ class ManagedLinkTests(unittest.TestCase):
             ).fetchone()[0],
             1,
         )
+        # A different full address with an empty short link must replace the
+        # active row instead of being treated as an empty-short match.
+        changed = managed_links.record_address(
+            conn, "frontend", "simplex:/contact#/?a=2", ""
+        )
+        self.assertNotEqual(changed["id"], first["id"])
+        self.assertEqual(changed["full_link"], "simplex:/contact#/?a=2")
+        self.assertEqual(
+            conn.execute(
+                "SELECT state FROM managed_links WHERE id=?", (first["id"],)
+            ).fetchone()[0],
+            "revoked",
+        )
         self.assertEqual(managed_links.revoke_address(conn, "frontend"), 1)
         self.assertIsNone(managed_links.get_active_address(conn, "frontend"))
 

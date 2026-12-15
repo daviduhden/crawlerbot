@@ -7,6 +7,7 @@ protections.
 
 from __future__ import annotations
 
+import math
 import os
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -38,21 +39,26 @@ class SecurityConfig:
 def _bool(env: Mapping[str, str], name: str, default: str) -> bool:
     """Parse a conservative boolean, rejecting unrecognized values.
 
-    An explicitly empty environment value is treated as False rather than
-    falling back to ``default``; unknown tokens raise ConfigError instead of
-    silently disabling protections.
+    An unset or explicitly empty environment value falls back to ``default``
+    so an accidentally blanked variable cannot silently disable a security
+    control such as rate limiting. Unknown tokens raise ConfigError.
     """
-    raw = (env.get(name, default) or "").strip().lower()
+    raw = (env.get(name, "") or "").strip().lower()
+    if raw == "":
+        raw = (default or "").strip().lower()
     if raw in ("1", "true", "yes", "on", "enabled"):
         return True
-    if raw in ("0", "false", "no", "off", "disabled", ""):
+    if raw in ("0", "false", "no", "off", "disabled"):
         return False
     raise ConfigError(f"{name} must be a boolean (0/1/true/false), got {raw!r}")
 
 
 def _int(env: Mapping[str, str], name: str, default: str, low: int, high: int) -> int:
-    """Parse an integer within the closed interval [low, high]."""
-    raw = (env.get(name, default) or "").strip()
+    """Parse an integer within the closed interval [low, high].
+
+    An unset or explicitly empty value falls back to ``default``.
+    """
+    raw = (env.get(name) or "").strip() or (default or "").strip()
     try:
         value = int(raw)
     except ValueError as exc:
@@ -65,12 +71,17 @@ def _int(env: Mapping[str, str], name: str, default: str, low: int, high: int) -
 def _float(
     env: Mapping[str, str], name: str, default: str, low: float, high: float
 ) -> float:
-    """Parse a number within the closed interval [low, high]."""
-    raw = (env.get(name, default) or "").strip()
+    """Parse a finite number within the closed interval [low, high].
+
+    An unset or explicitly empty value falls back to ``default``.
+    """
+    raw = (env.get(name) or "").strip() or (default or "").strip()
     try:
         value = float(raw)
     except ValueError as exc:
         raise ConfigError(f"{name} must be a number, got {raw!r}") from exc
+    if not math.isfinite(value):
+        raise ConfigError(f"{name} must be a finite number, got {raw!r}")
     if value < low or value > high:
         raise ConfigError(f"{name} must be between {low} and {high}, got {value}")
     return value
@@ -118,8 +129,8 @@ def load_security_config(env: Mapping[str, str] | None = None) -> SecurityConfig
         raise ConfigError("BOT_ROLE must be 'scraper' or 'frontend'")
     ws_url = validate_ws_url(e.get("SIMPLEX_WS_URL", "ws://127.0.0.1:5225"))
     db_path = (e.get("BOT_DB_PATH", "/app/data/crawler.db") or "").strip()
-    if not db_path:
-        raise ConfigError("BOT_DB_PATH must not be empty")
+    if not db_path or "\x00" in db_path or "\n" in db_path or "\r" in db_path:
+        raise ConfigError("BOT_DB_PATH must be a non-empty single-line path")
     db_backend = (e.get("CRAWLER_DB_BACKEND", "sqlite") or "sqlite").strip().lower()
     if db_backend not in ("postgres", "sqlite"):
         raise ConfigError("CRAWLER_DB_BACKEND must be 'sqlite' or 'postgres'")
@@ -138,6 +149,9 @@ def load_security_config(env: Mapping[str, str] | None = None) -> SecurityConfig
     osint_enabled = _bool(e, "OSINT_ENABLED", "0")
     member_index_enabled = osint_enabled and _bool(e, "MEMBER_INDEX_ENABLED", "1")
 
+    tor_host = (e.get("TOR_SOCKS_HOST", "tor") or "").strip() or "tor"
+    if any(ch.isspace() or ord(ch) < 0x20 for ch in tor_host):
+        raise ConfigError("TOR_SOCKS_HOST must not contain whitespace/control chars")
     return SecurityConfig(
         role=role,
         ws_url=ws_url,
@@ -151,6 +165,6 @@ def load_security_config(env: Mapping[str, str] | None = None) -> SecurityConfig
         send_message_min_interval=_float(
             e, "SEND_MESSAGE_MIN_INTERVAL", "0.85", 0.05, 30.0
         ),
-        tor_socks_host=(e.get("TOR_SOCKS_HOST", "tor") or "").strip() or "tor",
+        tor_socks_host=tor_host,
         tor_socks_port=_int(e, "TOR_SOCKS_PORT", "9050", 1, 65535),
     )

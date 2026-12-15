@@ -25,6 +25,7 @@ Trust boundaries and security:
 """
 
 import asyncio
+import contextlib
 import faulthandler
 import signal
 
@@ -75,15 +76,132 @@ try:
 except ConfigError as _cfg_err:
     raise RuntimeError(f"Invalid configuration: {_cfg_err}") from _cfg_err
 
+
 # Request limits and sliding-window rate-limit state. The buckets are
 # process-local (not shared across workers) and keyed by client address.
-MAX_REQUEST_BODY_BYTES = int(os.getenv("WEBUI_MAX_BODY_BYTES", str(2 * 1024 * 1024)))
-GLOBAL_RATE_LIMIT_PER_MINUTE = int(os.getenv("WEBUI_RATE_LIMIT_PER_MINUTE", "600"))
-AUTH_FAILURE_LIMIT_PER_MINUTE = int(os.getenv("WEBUI_AUTH_FAILURE_LIMIT", "20"))
+def _env_int(name: str, default: int, low: int, high: int) -> int:
+    try:
+        value = int(os.getenv(name, str(default)) or str(default))
+    except ValueError:
+        value = default
+    return max(low, min(high, value))
+
+
+MAX_REQUEST_BODY_BYTES = _env_int(
+    "WEBUI_MAX_BODY_BYTES", 2 * 1024 * 1024, 1024, 64 * 1024 * 1024
+)
+GLOBAL_RATE_LIMIT_PER_MINUTE = _env_int("WEBUI_RATE_LIMIT_PER_MINUTE", 600, 1, 100000)
+AUTH_FAILURE_LIMIT_PER_MINUTE = _env_int("WEBUI_AUTH_FAILURE_LIMIT", 20, 1, 100000)
+MAX_PENDING_LINKS = _env_int("MAX_PENDING_LINKS", 5000, 1, 100000)
+
+
+class _BodyLimitExceeded(Exception):
+    pass
+
+
+class BodySizeLimitMiddleware:
+    """Cap request bodies for both Content-Length and chunked uploads.
+
+    The Starlette HTTP middleware only sees the Content-Length header. This
+    pure ASGI wrapper counts bytes actually received so a chunked request
+    cannot bypass WEBUI_MAX_BODY_BYTES.
+    """
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope.get("type") != "http":
+            await self.app(scope, receive, send)
+            return
+        headers = {k.lower(): v for k, v in scope.get("headers", [])}
+        limit = MAX_REQUEST_BODY_BYTES
+        raw_len = headers.get(b"content-length")
+        if raw_len is not None:
+            try:
+                declared = int(raw_len.decode("ascii"))
+            except (UnicodeDecodeError, ValueError):
+                await send(
+                    {
+                        "type": "http.response.start",
+                        "status": 400,
+                        "headers": [(b"content-type", b"text/plain")],
+                    }
+                )
+                await send(
+                    {"type": "http.response.body", "body": b"Invalid Content-Length"}
+                )
+                return
+            if declared < 0:
+                await send(
+                    {
+                        "type": "http.response.start",
+                        "status": 400,
+                        "headers": [(b"content-type", b"text/plain")],
+                    }
+                )
+                await send(
+                    {"type": "http.response.body", "body": b"Invalid Content-Length"}
+                )
+                return
+            if declared > limit:
+                await send(
+                    {
+                        "type": "http.response.start",
+                        "status": 413,
+                        "headers": [
+                            (b"content-type", b"text/plain"),
+                            (b"x-content-type-options", b"nosniff"),
+                        ],
+                    }
+                )
+                await send({"type": "http.response.body", "body": b"Payload Too Large"})
+                return
+
+        received = 0
+        response_started = False
+
+        async def limited_receive():
+            nonlocal received
+            message = await receive()
+            if message.get("type") == "http.request":
+                received += len(message.get("body", b"") or b"")
+                if received > limit:
+                    raise _BodyLimitExceeded()
+            return message
+
+        async def tracked_send(message):
+            nonlocal response_started
+            if message.get("type") == "http.response.start":
+                response_started = True
+            await send(message)
+
+        try:
+            await self.app(scope, limited_receive, tracked_send)
+        except _BodyLimitExceeded:
+            if not response_started:
+                await send(
+                    {
+                        "type": "http.response.start",
+                        "status": 413,
+                        "headers": [
+                            (b"content-type", b"text/plain"),
+                            (b"x-content-type-options", b"nosniff"),
+                        ],
+                    }
+                )
+                await send({"type": "http.response.body", "body": b"Payload Too Large"})
+            else:
+                # The response already began; let the server close the
+                # connection rather than leaving a truncated/hung stream.
+                raise
+
+
 _AUTH_FAILURES: dict[str, deque[float]] = {}
 _AUTH_LOCK = threading.Lock()
 _GLOBAL_HITS: dict[str, deque[float]] = {}
 _GLOBAL_LOCK = threading.Lock()
+app.add_middleware(BodySizeLimitMiddleware)
 
 
 def _osint_enabled() -> bool:
@@ -110,10 +228,10 @@ def _rate_hit(
     cutoff = now - window
     with lock:
         if len(bucket) > 10000:
-            # Bound memory: drop stale keys.
+            # Bound memory: drop keys whose newest hit is already stale.
             for k in list(bucket.keys())[:2000]:
                 dq = bucket.get(k)
-                if not dq or not dq or dq[-1] < cutoff:
+                if not dq or dq[-1] < cutoff:
                     bucket.pop(k, None)
         dq = bucket.get(key)
         if dq is None:
@@ -184,9 +302,9 @@ async def security_middleware(request: Request, call_next):
 
     Additional guards: query strings over 16 KiB get 414, the global
     per-client rate limit returns 429, failed Basic auth is separately rate
-    limited, and oversized ``Content-Length`` values get 413/400. The body
-    limit is checked from the header only (chunked bodies without
-    Content-Length are not measured here).
+    limited, and oversized ``Content-Length`` values get 413/400. The ASGI
+    ``BodySizeLimitMiddleware`` also counts actual bytes for chunked bodies so
+    ``WEBUI_MAX_BODY_BYTES`` cannot be bypassed by omitting Content-Length.
     """
     client_ip = (request.client.host if request.client else "") or ""
     remote = not _is_loopback(client_ip)
@@ -200,8 +318,8 @@ async def security_middleware(request: Request, call_next):
     ):
         return _apply_security_headers(Response("Too Many Requests", status_code=429))
 
-    webui_password = _webui_password()
     if remote:
+        webui_password = _webui_password()
         if not webui_password:
             return _apply_security_headers(
                 Response(
@@ -248,9 +366,23 @@ async def security_middleware(request: Request, call_next):
             try:
                 from urllib.parse import urlsplit as _urlsplit
 
-                o_host = _urlsplit(origin).netloc
-                r_host = request.headers.get("Host", "")
-                if o_host and r_host and o_host != r_host:
+                o_url = _urlsplit(origin)
+                if o_url.scheme not in ("http", "https") or not o_url.hostname:
+                    raise ValueError("invalid origin")
+                o_host = o_url.hostname.lower()
+                o_port = o_url.port
+                r_url = _urlsplit("//" + request.headers.get("Host", ""))
+                r_host = (r_url.hostname or "").lower()
+                r_port = r_url.port
+                port_mismatch = False
+                if r_port is not None and o_port is not None:
+                    port_mismatch = int(o_port) != int(r_port)
+                elif r_port is None and o_port is not None:
+                    # A reverse proxy may terminate TLS while the internal
+                    # request is HTTP, so default 80/443 origins are accepted
+                    # when Host carries no explicit port.
+                    port_mismatch = int(o_port) not in (80, 443)
+                if not r_host or o_host != r_host or port_mismatch:
                     return _apply_security_headers(
                         Response("Cross-origin request denied", status_code=403)
                     )
@@ -280,6 +412,13 @@ async def security_middleware(request: Request, call_next):
             )
 
     response = await call_next(request)
+    if request.url.path.startswith("/api/") or request.url.path in (
+        "/",
+        "/queue",
+        "/graph",
+    ):
+        response.headers.setdefault("Cache-Control", "no-store")
+        response.headers.setdefault("Pragma", "no-cache")
     return _apply_security_headers(response)
 
 
@@ -455,8 +594,75 @@ def _connect():
     """Return a crawlerbot DB connection (SQLite default, optional PostgreSQL).
 
     Callers own the connection and must close it (normally in ``finally``).
+    Ensures web-only SQLite schema (``read_state``) and PostgreSQL migrations
+    have been applied before first use.
     """
+    _ensure_web_schema()
     return db_layer.connect()
+
+
+@contextlib.contextmanager
+def _db():
+    """Context manager closing the DB connection on every exit path."""
+    conn = _connect()
+    try:
+        yield conn
+    finally:
+        try:
+            conn.close()
+        except Exception:
+            pass
+
+
+def _purge_group_member_data(conn, gid: int) -> None:
+    """Best-effort removal of member/OSINT correlation rows for a group."""
+    try:
+        conn.execute("DELETE FROM member_presence WHERE group_id=?", (int(gid),))
+        conn.execute("DELETE FROM member_name_history WHERE group_id=?", (int(gid),))
+        if db_layer.is_postgres():
+            conn.execute("DELETE FROM osint_members WHERE group_id=?", (int(gid),))
+            conn.execute("DELETE FROM osint_index_state WHERE group_id=?", (int(gid),))
+        else:
+            oc = db_layer.connect(osint=True)
+            try:
+                oc.execute("DELETE FROM osint_members WHERE group_id=?", (int(gid),))
+                oc.execute(
+                    "DELETE FROM osint_index_state WHERE group_id=?", (int(gid),)
+                )
+                oc.commit()
+            finally:
+                oc.close()
+    except Exception as exc:
+        log.warning(
+            "Could not purge OSINT rows for group #%s: %s", gid, type(exc).__name__
+        )
+
+
+def _safe_avatar_path(filename: str) -> Path | None:
+    """Resolve an avatar filename strictly inside AVATAR_DIR.
+
+    Rejects empty names, separators, dot names, unexpected parent traversal,
+    symlinks pointing outside the avatar root and non-image extensions.
+    """
+    raw = str(filename or "").strip()
+    if (
+        not raw
+        or raw in (".", "..")
+        or raw.startswith(".")
+        or not re.fullmatch(r"[A-Za-z0-9._-]{1,200}", raw)
+    ):
+        return None
+    ext = raw.rsplit(".", 1)[-1].lower() if "." in raw else ""
+    if ext not in ("png", "jpg", "jpeg", "gif", "webp", "bmp"):
+        return None
+    root = Path(AVATAR_DIR).resolve()
+    try:
+        candidate = (root / raw).resolve()
+    except OSError:
+        return None
+    if not candidate.is_relative_to(root) or candidate == root:
+        return None
+    return candidate if candidate.is_file() else None
 
 
 # ── Pages and self-hosted assets ──────────────────────────────────
@@ -580,7 +786,10 @@ async def get_stats():
             try:
                 return conn.execute(sql, args).fetchone()[0]
             except Exception as e:
-                stats.setdefault("stats_partial_error", str(e)[:180])
+                log.warning("stats query failed: %s", type(e).__name__)
+                stats.setdefault(
+                    "stats_partial_error", "partial statistics unavailable"
+                )
                 return 0
 
         stats["total_groups"] = _c(
@@ -651,9 +860,10 @@ async def get_stats():
             ) or 0
             stats["group_messages"] = (msg_split["group_msgs"] if msg_split else 0) or 0
         except Exception as e:
+            log.warning("stats message split failed: %s", type(e).__name__)
             stats["direct_messages"] = 0
             stats["group_messages"] = 0
-            stats.setdefault("stats_partial_error", str(e)[:180])
+            stats.setdefault("stats_partial_error", "partial statistics unavailable")
         stats["total_contacts"] = _c("SELECT COUNT(*) FROM contacts")
         stats["total_dm_user_messages"] = _c(
             "SELECT COUNT(*) FROM messages WHERE contact_id IS NOT NULL AND sender != 'Bot'"
@@ -703,14 +913,16 @@ async def get_stats():
                 stats["directory_import_last_finished_at"] = None
             stats["directory_import_running"] = dict(running) if running else None
         except Exception as e:
+            log.warning("stats directory query failed: %s", type(e).__name__)
             stats["directory_last_run"] = None
             stats["directory_running"] = None
             stats["directory_import_interval_hours"] = 40
             stats["directory_import_last_status"] = "not_initialized"
-            stats["directory_import_error"] = str(e)[:300]
+            stats["directory_import_error"] = "partial statistics unavailable"
     except Exception as e:
+        log.warning("stats database query failed: %s", type(e).__name__)
         stats = stats or {}
-        stats["error"] = "stats_db: " + str(e)[:200]
+        stats["error"] = "stats database unavailable"
         stats.setdefault("is_online", False)
     finally:
         if conn is not None:
@@ -735,16 +947,18 @@ async def health():
     determined from the shared database and process liveness only.
     """
     try:
-        conn = _connect()
-        try:
+        with _db() as conn:
             conn.execute("SELECT 1").fetchone()
-        finally:
-            conn.close()
         return {"status": "ok", "database": "ok", "container_introspection": "disabled"}
-    except Exception as e:
+    except Exception:
+        log.exception("health check database error")
         return JSONResponse(
             status_code=503,
-            content={"status": "degraded", "database": "error", "error": str(e)[:200]},
+            content={
+                "status": "degraded",
+                "database": "error",
+                "error": "database unavailable",
+            },
         )
 
 
@@ -760,10 +974,11 @@ async def get_analytics(days: int = Query(default=30, ge=1, le=90)):
     try:
         groups_rows = conn.execute(
             """
-            SELECT date(discovered_at) as join_date, COUNT(*) as count
+            SELECT substr(discovered_at, 1, 10) as join_date, COUNT(*) as count
             FROM groups
-            WHERE status != 'deleted' AND duplicate_of_group_id IS NULL AND discovered_at >= date('now', ?)
-            GROUP BY join_date
+            WHERE status != 'deleted' AND duplicate_of_group_id IS NULL
+              AND datetime(discovered_at) >= datetime('now', ?)
+            GROUP BY substr(discovered_at, 1, 10)
             ORDER BY join_date ASC
         """,
             (f"-{days} days",),
@@ -771,10 +986,10 @@ async def get_analytics(days: int = Query(default=30, ge=1, le=90)):
 
         msg_rows = conn.execute(
             """
-            SELECT date(ts) as msg_date, COUNT(*) as count
+            SELECT substr(ts, 1, 10) as msg_date, COUNT(*) as count
             FROM group_activity
-            WHERE ts >= date('now', ?)
-            GROUP BY msg_date
+            WHERE datetime(ts) >= datetime('now', ?)
+            GROUP BY substr(ts, 1, 10)
             ORDER BY msg_date ASC
         """,
             (f"-{days} days",),
@@ -861,7 +1076,7 @@ async def get_groups(
     sort: str = Query(default="recent"),
     filter: str = Query(default="active"),
     limit: int = Query(default=2000, ge=1, le=10000),
-    offset: int = Query(default=0, ge=0),
+    offset: int = Query(default=0, ge=0, le=1_000_000),
 ):
     """List groups for the sidebar with search, allowlisted sort/filter and derived display fields.
 
@@ -926,13 +1141,9 @@ async def get_groups(
         if filter == "deleted_by_creator"
         else ("g.status NOT IN ('deleted') AND g.duplicate_of_group_id IS NULL")
     )
-    rows = conn.execute(
-        f"""
+    base_query = f"""
         SELECT g.*, {msg_42h_subq} as msg_42h,
                (SELECT MAX(m.id) FROM messages m WHERE m.group_id=g.group_id) as last_msg_id,
-               -- NOTE: last NON-Bot message for the unread badge:
-               -- messages sent by the bot itself (e.g. captcha replies from the
-               -- webui) must not light up the group notification.
                (SELECT MAX(m.id) FROM messages m WHERE m.group_id=g.group_id AND m.sender != 'Bot') as last_user_msg_id,
                CASE WHEN g.status IN ('pending_review','pending_approval') THEN 1 ELSE 0 END AS is_review_pending,
                (SELECT ts FROM group_review_events e WHERE e.group_id=g.group_id ORDER BY e.id DESC LIMIT 1) AS review_last_seen,
@@ -941,7 +1152,6 @@ async def get_groups(
                (SELECT s.last_error FROM submitted_links s WHERE (s.group_id=g.group_id OR (g.group_link_id!='' AND s.group_link_id=g.group_link_id)) AND s.status IN ('pending','processing','requested','connecting','failed','error') ORDER BY (CASE WHEN s.group_id IS NOT NULL THEN 0 ELSE 1 END), s.id DESC LIMIT 1) AS link_last_error,
                (SELECT COUNT(*) FROM group_votes WHERE group_id=g.group_id AND vote='like') AS likes,
                (SELECT COUNT(*) FROM group_votes WHERE group_id=g.group_id AND vote='dislike') AS dislikes,
-               -- MULTI-PROFILE: count active crawler profiles in this group
                (SELECT COUNT(*) FROM groups g2
                   WHERE g2.status NOT IN ('deleted','deleted_by_creator','left','leaving')
                     AND (g2.group_id = g.group_id OR g2.duplicate_of_group_id = g.group_id)
@@ -951,127 +1161,74 @@ async def get_groups(
           AND ({filter_status_clause})
           {banned_clause}
         ORDER BY {order_by}
-        LIMIT ?
-        """,
-        (limit,),
-    ).fetchall()
+        LIMIT ? OFFSET ?
+        """
+    wanted = offset + limit
+    chunk_size = max(200, min(2000, wanted))
     out = []
-    for r in rows:
-        d = dict(r)
-        # NOTE: expose has_directory_captcha to the frontend
-        if "has_directory_captcha" not in d:
-            d["has_directory_captcha"] = 0
-        if d.get("status") in ("pending_review", "pending_approval"):
-            d["member_count_display"] = "N/A"
-            d["msg_42h_display"] = "N/A"
-            d["review_label"] = (
-                "Pending admin review"
-                if d["status"] == "pending_review"
-                else "Pending admin approval"
-            )
-        # set later from batch lookup
-        elif d.get("status") == "leaving":
-            d["member_count_display"] = d.get("member_count") or 0
-            d["msg_42h_display"] = d.get("msg_42h") or 0
-            d["review_label"] = "Leaving… (waiting for client confirmation)"
-        elif d.get("status") == "connecting":
-            d["member_count_display"] = "N/A"
-            d["msg_42h_display"] = "N/A"
-            d["review_label"] = "Connecting / invitation sent"
-        elif d.get("status") == "left":
-            # Left group. If there's a link in 'connecting' state, a rejoin is in progress.
-            d["member_count_display"] = d.get("member_count") or 0
-            d["msg_42h_display"] = d.get("msg_42h") or 0
-            if d.get("link_status") == "connecting":
-                d["review_label"] = "Connecting / rejoin in progress"
-                d["member_count_display"] = "N/A"
-                d["msg_42h_display"] = "N/A"
-            else:
-                d["review_label"] = "Left"
-        elif d.get("status") == "deleted_by_creator":
-            d["member_count_display"] = d.get("member_count") or 0
-            d["msg_42h_display"] = d.get("msg_42h") or 0
-            d["review_label"] = "Deleted by creator"
-        elif d.get("link_status") == "connecting" and d.get("status") not in (
-            "joined",
-        ):
-            # Group is in a non-left, non-joined state but a link is connecting
-            d["member_count_display"] = "N/A"
-            d["msg_42h_display"] = "N/A"
-            d["review_label"] = "Connecting / invitation sent"
-        else:
-            d["member_count_display"] = d.get("member_count") or 0
-            d["msg_42h_display"] = d.get("msg_42h") or 0
-            d["review_label"] = ""
-
-        # Bot display name (incognito name in this group) - from groups table column
-        d["bot_display_name"] = d.get("bot_display_name") or None
-        out.append(d)
-
-    # NOTE: do not show "Connecting link" rows in the Groups sidebar.
-    # They are pending links without a group_id that appear as placeholders and confuse.
-    # They are still shown on the Queue page and in the stats.
-    link_rows = []
-
-    seen_links = set()
-    for r in rows:
-        d = dict(r)
-        if d.get("link"):
-            seen_links.add(d["link"])
-        if d.get("group_link_id"):
-            seen_links.add(d["group_link_id"])
-
-    for lr in link_rows:
-        # Virtual rows are never banned/hidden - skip when filtering for those
-        if filter in ("banned", "dont_join", "hidden", "deleted_by_creator"):
-            break
-        glid = lr["group_link_id"] or ""
-        link_val = lr["link"]
-        if link_val in seen_links or (glid and glid in seen_links):
-            continue
-        if glid:
-            seen_links.add(glid)
-        seen_links.add(link_val)
-
-        status = (
-            "connecting"
-            if lr["status"] in ("requested", "connecting")
-            else "processing"
-        )
-        out.append(
-            {
-                "id": -int(lr["id"]),
-                "group_id": -int(lr["id"]),
-                "name": f"Connecting link #{lr['id']}",
-                "full_name": "",
-                "description": f"SimpleX link is {status}. No group metadata is available yet.",
-                "short_descr": "",
-                "link": lr["link"],
-                "member_count": 0,
-                "member_count_display": "N/A",
-                "msg_42h": 0,
-                "msg_42h_display": "N/A",
-                "status": status,
-                "membership_status": status,
-                "link_status": lr["status"],
-                "link_last_error": lr["last_error"],
-                "review_label": "Connecting / invitation sent"
-                if status == "connecting"
-                else "Processing join",
-                "is_review_pending": 1,
-                "review_last_seen": lr["processing_started_at"] or lr["submitted_at"],
-                "review_note": lr["last_error"],
-                "discovered_at": lr["submitted_at"],
-                "last_updated": lr["processing_started_at"] or lr["submitted_at"],
-                "duplicate_of_group_id": None,
-                "group_link_id": lr["group_link_id"] or "",
-                "banned": 0,
-                "hidden": 0,
-            }
-        )
-    result = [d for d in out if _group_match(d, raw_q, exact, use_regex)]
-    conn.close()
-    return result[offset : offset + limit]
+    sql_offset = 0
+    try:
+        # Search happens in Python (including bounded regex support), so fetch
+        # in bounded SQL chunks until enough matches for the requested page
+        # have been found instead of applying LIMIT before filtering.
+        while len(out) < wanted:
+            rows = conn.execute(base_query, (chunk_size, sql_offset)).fetchall()
+            if not rows:
+                break
+            sql_offset += len(rows)
+            for r in rows:
+                d = dict(r)
+                if "has_directory_captcha" not in d:
+                    d["has_directory_captcha"] = 0
+                if d.get("status") in ("pending_review", "pending_approval"):
+                    d["member_count_display"] = "N/A"
+                    d["msg_42h_display"] = "N/A"
+                    d["review_label"] = (
+                        "Pending admin review"
+                        if d["status"] == "pending_review"
+                        else "Pending admin approval"
+                    )
+                elif d.get("status") == "leaving":
+                    d["member_count_display"] = d.get("member_count") or 0
+                    d["msg_42h_display"] = d.get("msg_42h") or 0
+                    d["review_label"] = "Leaving… (waiting for client confirmation)"
+                elif d.get("status") == "connecting":
+                    d["member_count_display"] = "N/A"
+                    d["msg_42h_display"] = "N/A"
+                    d["review_label"] = "Connecting / invitation sent"
+                elif d.get("status") == "left":
+                    d["member_count_display"] = d.get("member_count") or 0
+                    d["msg_42h_display"] = d.get("msg_42h") or 0
+                    if d.get("link_status") == "connecting":
+                        d["review_label"] = "Connecting / rejoin in progress"
+                        d["member_count_display"] = "N/A"
+                        d["msg_42h_display"] = "N/A"
+                    else:
+                        d["review_label"] = "Left"
+                elif d.get("status") == "deleted_by_creator":
+                    d["member_count_display"] = d.get("member_count") or 0
+                    d["msg_42h_display"] = d.get("msg_42h") or 0
+                    d["review_label"] = "Deleted by creator"
+                elif d.get("link_status") == "connecting" and d.get("status") not in (
+                    "joined",
+                ):
+                    d["member_count_display"] = "N/A"
+                    d["msg_42h_display"] = "N/A"
+                    d["review_label"] = "Connecting / invitation sent"
+                else:
+                    d["member_count_display"] = d.get("member_count") or 0
+                    d["msg_42h_display"] = d.get("msg_42h") or 0
+                    d["review_label"] = ""
+                d["bot_display_name"] = d.get("bot_display_name") or None
+                if _group_match(d, raw_q, exact, use_regex):
+                    out.append(d)
+                    if len(out) >= wanted:
+                        break
+            if len(rows) < chunk_size:
+                break
+    finally:
+        conn.close()
+    return out[offset : offset + limit]
 
 
 # ── API: Messages (paginated) ────────────────────────────────────
@@ -1088,7 +1245,6 @@ async def get_messages(
     incoming group messages (no Bot/System senders, no deleted groups) are
     returned, including duplicates from multiple local profiles.
     """
-    conn = _connect()
     sql = """
         SELECT m.*, g.name as group_name, c.display_name as contact_name
         FROM messages m
@@ -1115,14 +1271,14 @@ async def get_messages(
     sql += " ORDER BY m.timestamp DESC, m.id DESC LIMIT ?"  # NOTE: timestamp instead of id (the catchup worker inserts with non-sequential ids)
     params.append(limit)
 
-    rows = conn.execute(sql, params).fetchall()
-    conn.close()
+    with _db() as conn:
+        rows = conn.execute(sql, params).fetchall()
     return [dict(r) for r in rows]
 
 
 # ── API: Live link feed (origin + status of each received link) ──
 @app.get("/api/link_feed")
-async def get_link_feed(limit: int = Query(default=50, le=200)):
+async def get_link_feed(limit: int = Query(default=50, ge=1, le=200)):
     """Recent submitted links with their processing outcome and origin.
 
     Drives the right-pane live feed when no group is selected. Derives a
@@ -1130,6 +1286,13 @@ async def get_link_feed(limit: int = Query(default=50, le=200)):
     status/error text, then keeps only the newest row per link URL.
     """
     conn = _connect()
+    try:
+        return _build_link_feed(conn, limit)
+    finally:
+        conn.close()
+
+
+def _build_link_feed(conn, limit: int):
     rows = conn.execute(
         """
         SELECT s.id, s.link, s.status, s.submitted_at, s.submitted_by,
@@ -1267,7 +1430,6 @@ async def get_link_feed(limit: int = Query(default=50, le=200)):
             seen_links[lnk] = 1
         deduped.append(item)
 
-    conn.close()
     return deduped
 
 
@@ -1399,16 +1561,15 @@ async def reset_notifications():
     """Return current max message id for every group and contact.
     The client uses this to seed last_seen_msg_id_* in localStorage,
     effectively marking everything as read."""
-    conn = _connect()
-    g_rows = conn.execute(
-        """SELECT g.group_id, COALESCE((SELECT MAX(m.id) FROM messages m WHERE m.group_id=g.group_id),0) AS max_id
-           FROM groups g WHERE g.status NOT IN ('deleted','deleted_by_creator') AND g.duplicate_of_group_id IS NULL"""
-    ).fetchall()
-    c_rows = conn.execute(
-        """SELECT c.contact_id, COALESCE((SELECT MAX(m.id) FROM messages m WHERE m.contact_id=c.contact_id),0) AS max_id
-           FROM contacts c WHERE COALESCE(c.hidden,0)=0"""
-    ).fetchall()
-    conn.close()
+    with _db() as conn:
+        g_rows = conn.execute(
+            """SELECT g.group_id, COALESCE((SELECT MAX(m.id) FROM messages m WHERE m.group_id=g.group_id),0) AS max_id
+               FROM groups g WHERE g.status NOT IN ('deleted','deleted_by_creator') AND g.duplicate_of_group_id IS NULL"""
+        ).fetchall()
+        c_rows = conn.execute(
+            """SELECT c.contact_id, COALESCE((SELECT MAX(m.id) FROM messages m WHERE m.contact_id=c.contact_id),0) AS max_id
+               FROM contacts c WHERE COALESCE(c.hidden,0)=0"""
+        ).fetchall()
     return {
         "groups": [dict(r) for r in g_rows],
         "contacts": [dict(r) for r in c_rows],
@@ -1421,16 +1582,15 @@ async def reset_notifications():
 @app.get("/api/captcha/pending")
 async def list_pending_captcha():
     """List groups with pending captchas, including image paths."""
-    conn = _connect()
-    rows = conn.execute("""
-        SELECT cp.id, cp.group_id, cp.image_path, cp.text_hint, cp.status, cp.created_at,
-               g.name as group_name
-        FROM captcha_pending cp
-        LEFT JOIN groups g ON g.group_id = cp.group_id
-        WHERE cp.status = 'pending'
-        ORDER BY cp.created_at DESC
-    """).fetchall()
-    conn.close()
+    with _db() as conn:
+        rows = conn.execute("""
+            SELECT cp.id, cp.group_id, cp.image_path, cp.text_hint, cp.status, cp.created_at,
+                   g.name as group_name
+            FROM captcha_pending cp
+            LEFT JOIN groups g ON g.group_id = cp.group_id
+            WHERE cp.status = 'pending'
+            ORDER BY cp.created_at DESC
+        """).fetchall()
     return [dict(r) for r in rows]
 
 
@@ -1438,17 +1598,16 @@ async def list_pending_captcha():
 async def get_group_captcha(gid: int):
     """Get latest pending captcha for a group, with image data URL (inline base64).
     Returns: {captcha_id, group_id, image_data_url, created_at} or {pending: false}."""
-    conn = _connect()
-    row = conn.execute(
-        """
-        SELECT id, group_id, image_path, created_at
-        FROM captcha_pending
-        WHERE group_id=? AND status='pending'
-        ORDER BY id DESC LIMIT 1
-    """,
-        (gid,),
-    ).fetchone()
-    conn.close()
+    with _db() as conn:
+        row = conn.execute(
+            """
+            SELECT id, group_id, image_path, created_at
+            FROM captcha_pending
+            WHERE group_id=? AND status='pending'
+            ORDER BY id DESC LIMIT 1
+        """,
+            (gid,),
+        ).fetchone()
     if not row:
         return {"pending": False}
     # Read image file and convert to data URL
@@ -1476,11 +1635,10 @@ async def get_group_captcha(gid: int):
 @app.get("/api/captcha/{captcha_id}/image")
 async def get_captcha_image(captcha_id: int):
     """Serve the captcha image."""
-    conn = _connect()
-    row = conn.execute(
-        "SELECT image_path FROM captcha_pending WHERE id=?", (captcha_id,)
-    ).fetchone()
-    conn.close()
+    with _db() as conn:
+        row = conn.execute(
+            "SELECT image_path FROM captcha_pending WHERE id=?", (captcha_id,)
+        ).fetchone()
     if not row:
         raise HTTPException(404, "captcha not found")
     host_path = _resolve_captcha_path(row["image_path"])
@@ -1512,44 +1670,46 @@ async def solve_captcha(captcha_id: int, req: Request):
         return JSONResponse(
             status_code=400, content={"error": "answer too long (max 1000 chars)"}
         )
-    conn = _connect()
-    row = conn.execute(
-        "SELECT group_id FROM captcha_pending WHERE id=?", (captcha_id,)
-    ).fetchone()
-    if not row:
-        conn.close()
-        raise HTTPException(404, "captcha not found")
-    group_id = row["group_id"]
     import json as _json
     import os as _os
 
-    flag_dir = _os.path.join(os.path.dirname(DB_PATH), "captcha_answers")
-    await asyncio.to_thread(_os.makedirs, flag_dir, exist_ok=True)
-    flag_path = _os.path.join(flag_dir, f"captcha_answer_{group_id}")
-    payload = _json.dumps(
-        {"group_id": group_id, "answer": answer, "captcha_id": captcha_id}
-    )
-    await asyncio.to_thread(
-        lambda: Path(flag_path).write_text(payload, encoding="utf-8")
-    )
-    conn.execute(
-        "UPDATE captcha_pending SET status='solved', text_hint=? WHERE id=?",
-        (answer, captcha_id),
-    )
-    conn.commit()
-    conn.close()
+    def _write_flag(flag_dir: str, flag_path: str, payload: str) -> None:
+        _os.makedirs(flag_dir, exist_ok=True)
+        tmp_path = f"{flag_path}.{_os.urandom(4).hex()}.tmp"
+        fd = _os.open(tmp_path, _os.O_WRONLY | _os.O_CREAT | _os.O_EXCL, 0o600)
+        with _os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(payload)
+        _os.replace(tmp_path, flag_path)
+
+    with _db() as conn:
+        row = conn.execute(
+            "SELECT group_id FROM captcha_pending WHERE id=?", (captcha_id,)
+        ).fetchone()
+        if not row:
+            raise HTTPException(404, "captcha not found")
+        group_id = int(row["group_id"])
+        flag_dir = _os.path.join(os.path.dirname(DB_PATH), "captcha_answers")
+        flag_path = _os.path.join(flag_dir, f"captcha_answer_{group_id}")
+        payload = _json.dumps(
+            {"group_id": group_id, "answer": answer, "captcha_id": captcha_id}
+        )
+        await asyncio.to_thread(_write_flag, flag_dir, flag_path, payload)
+        conn.execute(
+            "UPDATE captcha_pending SET status='solved', text_hint=? WHERE id=?",
+            (answer, captcha_id),
+        )
+        conn.commit()
     return {"ok": True, "message": f"Answer queued for group {group_id}"}
 
 
 @app.post("/api/captcha/{captcha_id}/skip")
 async def skip_captcha(captcha_id: int):
     """Mark captcha as skipped (user can't solve it)."""
-    conn = _connect()
-    conn.execute(
-        "UPDATE captcha_pending SET status='skipped' WHERE id=?", (captcha_id,)
-    )
-    conn.commit()
-    conn.close()
+    with _db() as conn:
+        conn.execute(
+            "UPDATE captcha_pending SET status='skipped' WHERE id=?", (captcha_id,)
+        )
+        conn.commit()
     return {"ok": True}
 
 
@@ -1572,106 +1732,125 @@ async def get_contacts(
 
             parsed = _json_contacts.loads(last_seen)
             if isinstance(parsed, dict):
-                last_seen_map = parsed
+                # Bound accepted baseline entries; malformed/oversized maps are
+                # ignored instead of triggering many per-contact queries.
+                last_seen_map = dict(list(parsed.items())[:500])
         except Exception:
             pass
 
-    conn = _connect()
-    # Optimized query with a LEFT JOIN instead of 5 correlated subqueries
-    # per contact (seconds -> well under a second on large contact lists).
-    rows = conn.execute(
-        """
-        SELECT
-            c.contact_id, c.display_name, c.full_name, c.description,
-            c.connected_at, c.hidden, c.accept_rank, c.rank_name,
-            COALESCE(c.ignored,0) AS ignored,
-            COALESCE(c.image_file,'') AS image_file,
-            COALESCE(c.rate_limit_exempt,0) AS rate_limit_exempt,
-            COALESCE(c.closed_at,'') AS closed_at,
-            lm.text as last_msg,
-            COALESCE(lc.links_count, 0) as links_count,
-            lm.id as last_msg_id,
-            COALESCE(lum.last_user_msg_id, 0) as last_user_msg_id,
-            lm.timestamp as last_msg_at
-        FROM contacts c
-        LEFT JOIN (
-            SELECT contact_id, MAX(id) as max_id FROM messages GROUP BY contact_id
-        ) lm_max ON lm_max.contact_id = c.contact_id
-        LEFT JOIN messages lm ON lm.id = lm_max.max_id
-        LEFT JOIN (
-            SELECT contact_id, MAX(id) as last_user_msg_id FROM messages WHERE sender != 'Bot' GROUP BY contact_id
-        ) lum ON lum.contact_id = c.contact_id
-        LEFT JOIN (
+    with _db() as conn:
+        rows = conn.execute(
+            """
             SELECT
-                CAST(REPLACE(REPLACE(submitted_by, 'contact:', ''), 'scrape_contact:', '') AS INTEGER) as cid,
-                COUNT(*) as links_count
-            FROM submitted_links
-            WHERE submitted_by LIKE 'contact:%' OR submitted_by LIKE 'scrape_contact:%'
-            GROUP BY submitted_by
-        ) lc ON lc.cid = c.contact_id
-        WHERE c.hidden = 0
-        ORDER BY
-            CASE WHEN lm.timestamp IS NOT NULL THEN 0 ELSE 1 END,
-            lm.timestamp DESC,
-            c.connected_at DESC
-        LIMIT ?
-    """,
-        (limit,),
-    ).fetchall()
+                c.contact_id, c.display_name, c.full_name, c.description,
+                c.connected_at, c.hidden, c.accept_rank, c.rank_name,
+                COALESCE(c.ignored,0) AS ignored,
+                COALESCE(c.image_file,'') AS image_file,
+                COALESCE(c.rate_limit_exempt,0) AS rate_limit_exempt,
+                COALESCE(c.closed_at,'') AS closed_at,
+                lm.text as last_msg,
+                lm.id as last_msg_id,
+                COALESCE(lum.last_user_msg_id, 0) as last_user_msg_id,
+                lm.timestamp as last_msg_at
+            FROM contacts c
+            LEFT JOIN (
+                SELECT contact_id, MAX(id) as max_id FROM messages GROUP BY contact_id
+            ) lm_max ON lm_max.contact_id = c.contact_id
+            LEFT JOIN messages lm ON lm.id = lm_max.max_id
+            LEFT JOIN (
+                SELECT contact_id, MAX(id) as last_user_msg_id FROM messages WHERE sender != 'Bot' GROUP BY contact_id
+            ) lum ON lum.contact_id = c.contact_id
+            WHERE c.hidden = 0
+            ORDER BY
+                CASE WHEN lm.timestamp IS NOT NULL THEN 0 ELSE 1 END,
+                lm.timestamp DESC,
+                c.connected_at DESC
+            LIMIT ?
+        """,
+            (limit,),
+        ).fetchall()
 
-    contacts = []
-    # NOTE: single-query unread via LEFT JOIN read_state.
-    unread_rows = conn.execute("""
-        SELECT m.contact_id, COUNT(*) AS cnt
-        FROM messages m
-        LEFT JOIN read_state rs
-          ON rs.chat_type = 'contact' AND rs.chat_id = m.contact_id
-        WHERE m.sender != 'Bot'
-          AND m.contact_id IS NOT NULL
-          AND m.id > COALESCE(rs.last_seen_msg_id, 0)
-        GROUP BY m.contact_id
-    """).fetchall()
-    unread_map = {int(r["contact_id"]): int(r["cnt"]) for r in unread_rows}
-    # NOTE: the last_seen parameter (the client's localStorage baseline)
-    # matters for contacts WITHOUT a read_state row (never opened in any
-    # browser), where the badge would otherwise count ALL
-    # messages ever received, going out of sync with the green highlight shown
-    # when opening the chat ("says 10 new but only 1 is highlighted").
-    # Badge <-> highlight consistency: if a read_state row exists it wins (source
-    # synced across browsers); otherwise the client's baseline is used,
-    # the same value openContactChat uses as the highlight threshold.
-    if last_seen_map:
-        try:
-            rs_map = {
-                int(r["chat_id"]): int(r["last_seen_msg_id"] or 0)
-                for r in conn.execute(
-                    "SELECT chat_id, last_seen_msg_id FROM read_state WHERE chat_type='contact'"
-                ).fetchall()
-            }
-        except Exception:
-            rs_map = {}
-        for _k, _v in (last_seen_map or {}).items():
+        # Per-submitter counts are parsed in Python so no backend-specific
+        # string-to-integer CAST is needed (and prefixes cannot be swallowed
+        # in the wrong order).
+        link_counts: dict[int, int] = {}
+        for lr in conn.execute(
+            "SELECT submitted_by, COUNT(*) AS cnt FROM submitted_links "
+            "WHERE submitted_by LIKE 'contact:%' OR submitted_by LIKE 'scrape_contact:%' "
+            "GROUP BY submitted_by"
+        ).fetchall():
+            sb = str(lr["submitted_by"] or "")
+            for prefix in ("scrape_contact:", "contact:"):
+                if sb.startswith(prefix):
+                    try:
+                        cid = int(sb[len(prefix) :])
+                    except ValueError:
+                        break
+                    link_counts[cid] = link_counts.get(cid, 0) + int(lr["cnt"] or 0)
+                    break
+
+        unread_rows = conn.execute("""
+            SELECT m.contact_id, COUNT(*) AS cnt
+            FROM messages m
+            JOIN read_state rs
+              ON rs.chat_type = 'contact' AND rs.chat_id = m.contact_id
+            WHERE m.sender != 'Bot'
+              AND m.contact_id IS NOT NULL
+              AND m.id > COALESCE(rs.last_seen_msg_id, 0)
+            GROUP BY m.contact_id
+        """).fetchall()
+        unread_map = {int(r["contact_id"]): int(r["cnt"]) for r in unread_rows}
+        if last_seen_map:
             try:
-                _cid = int(_k)
-                _baseline = int(_v or 0)
-            except (TypeError, ValueError):
-                continue
-            if _cid in rs_map:
-                continue  # read_state is the synced source: it wins
-            try:
-                _row = conn.execute(
-                    "SELECT COUNT(*) FROM messages WHERE contact_id=? AND sender != 'Bot' AND id > ?",
-                    (_cid, _baseline),
-                ).fetchone()
-                unread_map[_cid] = int(_row[0]) if _row else 0
+                rs_map = {
+                    int(r["chat_id"]): int(r["last_seen_msg_id"] or 0)
+                    for r in conn.execute(
+                        "SELECT chat_id, last_seen_msg_id FROM read_state WHERE chat_type='contact'"
+                    ).fetchall()
+                }
             except Exception:
-                pass
-    for r in rows:
-        d = dict(r)
-        d["unread_count"] = unread_map.get(int(d["contact_id"]), 0)
-        contacts.append(d)
-
-    conn.close()
+                rs_map = {}
+            baselines: dict[int, int] = {}
+            for _k, _v in last_seen_map.items():
+                try:
+                    _cid = int(_k)
+                    _baseline = max(0, int(_v or 0))
+                except (TypeError, ValueError):
+                    continue
+                if _cid not in rs_map:
+                    baselines[_cid] = _baseline
+            if baselines:
+                try:
+                    items = list(baselines.items())
+                    for start in range(0, len(items), 200):
+                        chunk = items[start : start + 200]
+                        values_sql = ",".join(
+                            "(CAST(? AS INTEGER), CAST(? AS INTEGER))" for _ in chunk
+                        )
+                        params: list[int] = []
+                        for cid, baseline in chunk:
+                            params.extend([int(cid), int(baseline)])
+                        for mr in conn.execute(
+                            "WITH baselines(contact_id, min_id) AS (VALUES "
+                            + values_sql
+                            + ") "
+                            "SELECT m.contact_id, COUNT(*) AS cnt "
+                            "FROM messages m JOIN baselines b "
+                            "ON m.contact_id = b.contact_id "
+                            "WHERE m.sender != 'Bot' AND m.id > b.min_id "
+                            "GROUP BY m.contact_id",
+                            tuple(params),
+                        ).fetchall():
+                            unread_map[int(mr["contact_id"])] = int(mr["cnt"] or 0)
+                except Exception:
+                    pass
+        contacts = []
+        for r in rows:
+            d = dict(r)
+            cid = int(d["contact_id"])
+            d["links_count"] = link_counts.get(cid, 0)
+            d["unread_count"] = unread_map.get(cid, 0)
+            contacts.append(d)
     return contacts
 
 
@@ -1681,16 +1860,17 @@ import os as _os_avatar
 from fastapi.responses import FileResponse
 from fastapi.responses import Response as _Resp
 
-AVATAR_DIR = _os_avatar.getenv("AVATAR_DIR", "/app/data/avatars")
+AVATAR_DIR = _os_avatar.getenv("AVATAR_DIR", str(Path(DB_PATH).parent / "avatars"))
 
-# In-process cache of "image filename → truncated SHA-256 of file bytes". Filled
-# lazily on first request when the DB row has image_file but no image_hash (many
-# pre-existing avatars have empty image_hash). This lets OSINT group "two
-# members with the same PFP across two groups" without a one-shot DB backfill:
-# the hash is computed on read once and kept in memory for the process lifetime
-# (there is currently no TTL/eviction, so regenerated avatars are not re-hashed
-# until restart).
-_OSINT_HASH_CACHE: dict[str, str] = {}
+# In-process bounded cache of "image filename -> truncated SHA-256 of bytes".
+# Computed lazily when a row has image_file but no image_hash. Regenerated
+# avatars are not re-hashed until restart; the cache is capped so arbitrary
+# filenames cannot grow memory without bound.
+from collections import OrderedDict as _OrderedDict
+
+_OSINT_HASH_CACHE: _OrderedDict[str, str] = _OrderedDict()
+_OSINT_HASH_CACHE_MAX = 1024
+_AVATAR_MAX_BYTES = 2_000_000
 
 
 def _hash_avatar_file(image_file: str) -> str:
@@ -1699,16 +1879,25 @@ def _hash_avatar_file(image_file: str) -> str:
         return ""
     cached = _OSINT_HASH_CACHE.get(image_file)
     if cached is not None:
+        _OSINT_HASH_CACHE.move_to_end(image_file)
         return cached
     try:
         import hashlib
 
-        full = _os_avatar.path.join(AVATAR_DIR, image_file)
-        with open(full, "rb") as fh:
-            digest = hashlib.sha256(fh.read()).hexdigest()[:32]
+        safe_path = _safe_avatar_path(image_file)
+        if safe_path is None or safe_path.stat().st_size > _AVATAR_MAX_BYTES:
+            digest = ""
+        else:
+            with safe_path.open("rb") as fh:
+                digest = hashlib.sha256(fh.read(_AVATAR_MAX_BYTES)).hexdigest()[:32]
     except Exception:
         digest = ""
     _OSINT_HASH_CACHE[image_file] = digest
+    try:
+        while len(_OSINT_HASH_CACHE) > _OSINT_HASH_CACHE_MAX:
+            _OSINT_HASH_CACHE.popitem(last=False)
+    except Exception:
+        pass
     return digest
 
 
@@ -1719,20 +1908,18 @@ async def get_contact_avatar(contact_id: int, request: Request):
     Returns 204 when missing, 304 on matching If-None-Match, and refuses
     image filenames containing path separators or ``..``.
     """
-    conn = _connect()
-    row = conn.execute(
-        "SELECT COALESCE(image_file,'') AS image_file FROM contacts WHERE contact_id=?",
-        (int(contact_id),),
-    ).fetchone()
-    conn.close()
+    with _db() as conn:
+        row = conn.execute(
+            "SELECT COALESCE(image_file,'') AS image_file FROM contacts WHERE contact_id=?",
+            (int(contact_id),),
+        ).fetchone()
     if not row or not row["image_file"]:
         return _Resp(status_code=204)
     fname = row["image_file"]
-    if "/" in fname or ".." in fname or "\\" in fname:
+    safe_path = _safe_avatar_path(fname)
+    if safe_path is None:
         return _Resp(status_code=204)
-    path = _os_avatar.path.join(AVATAR_DIR, fname)
-    if not _os_avatar.path.exists(path):
-        return _Resp(status_code=204)
+    path = str(safe_path)
     low = fname.lower()
     media_type = "image/jpeg"
     if low.endswith(".png"):
@@ -1760,20 +1947,18 @@ async def get_contact_avatar(contact_id: int, request: Request):
 @app.api_route("/api/avatar/group/{group_id}", methods=["GET", "HEAD"])
 async def get_group_avatar(group_id: int, request: Request):
     """Serve a group's profile picture with ETag/HEAD support; 204 if absent."""
-    conn = _connect()
-    try:
+    with _db() as conn:
         row = conn.execute(
             "SELECT COALESCE(image_file,'') AS image_file FROM groups WHERE group_id=?",
             (group_id,),
         ).fetchone()
-    finally:
-        conn.close()
     if not row or not row["image_file"]:
         return Response(status_code=204)
     fname = row["image_file"]
-    path = _os_avatar.path.join(AVATAR_DIR, fname)
-    if not _os_avatar.path.exists(path):
+    safe_path = _safe_avatar_path(fname)
+    if safe_path is None:
         return Response(status_code=204)
+    path = str(safe_path)
     low = fname.lower()
     media_type = "image/jpeg"
     if low.endswith(".png"):
@@ -1812,9 +1997,10 @@ async def get_member_avatar_by_file(filename: str):
         return Response(status_code=400)
     if not fname.startswith("member_"):
         return Response(status_code=400)
-    full_path = os.path.join(AVATAR_DIR, fname)
-    if not os.path.isfile(full_path):
+    safe_path = _safe_avatar_path(fname)
+    if safe_path is None:
         return Response(status_code=204)
+    full_path = str(safe_path)
     ext = (fname.rsplit(".", 1)[-1] or "jpg").lower()
     mime = {
         "jpg": "image/jpeg",
@@ -1840,23 +2026,20 @@ async def get_member_avatar(member_id: str):
         member_id = (member_id or "").strip()
         if not member_id:
             return JSONResponse(status_code=400, content={"error": "missing member_id"})
-        conn = _connect()
-        row = conn.execute(
-            "SELECT image_file FROM member_presence WHERE member_id=? "
-            "AND COALESCE(image_file,'') != '' "
-            "ORDER BY datetime(last_seen) DESC LIMIT 1",
-            (member_id,),
-        ).fetchone()
-        conn.close()
+        with _db() as conn:
+            row = conn.execute(
+                "SELECT image_file FROM member_presence WHERE member_id=? "
+                "AND COALESCE(image_file,'') != '' "
+                "ORDER BY datetime(last_seen) DESC LIMIT 1",
+                (member_id,),
+            ).fetchone()
         if not row or not row["image_file"]:
             return Response(status_code=204)
         fname = os.path.basename(row["image_file"])
-        # path traversal guard
-        if "/" in fname or ".." in fname or "\\" in fname:
-            return JSONResponse(status_code=400, content={"error": "bad filename"})
-        full_path = os.path.join(AVATAR_DIR, fname)
-        if not os.path.isfile(full_path):
+        safe_path = _safe_avatar_path(fname)
+        if safe_path is None:
             return Response(status_code=204)
+        full_path = str(safe_path)
         ext = (fname.rsplit(".", 1)[-1] or "jpg").lower()
         mime = {
             "jpg": "image/jpeg",
@@ -1867,25 +2050,25 @@ async def get_member_avatar(member_id: str):
             "bmp": "image/bmp",
         }.get(ext, "image/jpeg")
         return FileResponse(full_path, media_type=mime)
-    except Exception as e:
-        return JSONResponse(status_code=500, content={"error": str(e)})
+    except Exception:
+        log.exception("member avatar lookup failed")
+        return JSONResponse(status_code=500, content={"error": "avatar unavailable"})
 
 
 @app.delete("/api/contact/{contact_id}")
 async def hide_contact(contact_id: int):
     """Soft-hide a contact (``hidden=1``); messages and contact row are retained."""
-    conn = _connect()
-    try:
+    with _db() as conn:
         conn.execute(
             "UPDATE contacts SET hidden = 1 WHERE contact_id = ?", (contact_id,)
         )
         conn.commit()
-        return {"status": "ok"}
-    finally:
-        conn.close()
+    return {"status": "ok"}
 
 
-OSINT_DB_PATH = str(Path(DB_PATH).parent / "osint_roster.db")
+OSINT_DB_PATH = os.getenv(
+    "OSINT_DB_PATH", str(Path(DB_PATH).parent / "osint_roster.db")
+)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -1919,7 +2102,7 @@ def _resolve_captcha_path(img_path: str) -> Path | None:
         candidate = (base / raw).resolve()
     except OSError:
         return None
-    if not str(candidate).startswith(str(base) + os.sep):
+    if not candidate.is_relative_to(base) or candidate == base:
         return None
     if candidate.suffix.lower() not in (".png", ".jpg", ".jpeg", ".gif", ".webp"):
         return None
@@ -1977,12 +2160,24 @@ async def set_dm_maintenance_mode(request: Request):
         body = await request.json()
     except Exception:
         body = {}
+    if not isinstance(body, dict):
+        body = {}
     enabled_field = body.get("enabled")
     message_field = body.get("message")
+    if enabled_field is not None and not isinstance(enabled_field, bool):
+        return JSONResponse(
+            status_code=400,
+            content={"status": "error", "message": "enabled must be a boolean"},
+        )
+    if message_field is not None and not isinstance(message_field, str):
+        return JSONResponse(
+            status_code=400,
+            content={"status": "error", "message": "message must be a string"},
+        )
 
     # Update message if provided (and non-empty)
-    if message_field is not None and str(message_field).strip():
-        if len(str(message_field)) > 2000:
+    if message_field is not None and message_field.strip():
+        if len(message_field) > 2000:
             return JSONResponse(
                 status_code=400,
                 content={
@@ -1994,22 +2189,31 @@ async def set_dm_maintenance_mode(request: Request):
             msg_path = Path(DM_MAINTENANCE_MESSAGE_FILE)
             msg_path.parent.mkdir(parents=True, exist_ok=True)
             # Truncate to 2000 chars to match bot.py sanitize limit
-            msg_path.write_text(str(message_field).strip()[:2000], encoding="utf-8")
-        except Exception as e:
-            return {"status": "error", "message": f"Could not write message file: {e}"}
+            await asyncio.to_thread(
+                msg_path.write_text,
+                message_field.strip()[:2000],
+                encoding="utf-8",
+            )
+        except Exception:
+            log.exception("could not write DM maintenance message file")
+            return {"status": "error", "message": "Could not write message file"}
 
     # Toggle enabled state if provided
     if enabled_field is not None:
         flag = Path(DM_MAINTENANCE_MODE_FILE)
         try:
-            if bool(enabled_field):
-                flag.parent.mkdir(parents=True, exist_ok=True)
-                flag.write_text("1", encoding="utf-8")
-            else:
-                if flag.exists():
+
+            def _toggle_flag(enable: bool) -> None:
+                if enable:
+                    flag.parent.mkdir(parents=True, exist_ok=True)
+                    flag.write_text("1", encoding="utf-8")
+                elif flag.exists():
                     flag.unlink()
-        except Exception as e:
-            return {"status": "error", "message": f"Could not toggle flag: {e}"}
+
+            await asyncio.to_thread(_toggle_flag, bool(enabled_field))
+        except Exception:
+            log.exception("could not toggle DM maintenance flag")
+            return {"status": "error", "message": "Could not toggle flag"}
 
     return {
         "status": "ok",
@@ -2075,27 +2279,26 @@ def _prepend_outbox_items(results: list, ref_prefix: str, ref_id: int, conn) -> 
 
 @app.get("/api/contact/{contact_id}/messages")
 async def get_contact_messages(
-    contact_id: int, limit: int = Query(default=1000, le=5000)
+    contact_id: int, limit: int = Query(default=1000, ge=1, le=5000)
 ):
     """Return a DM history newest-first with ``file_url`` and pending outbox rows."""
-    conn = _connect()
-    rows = conn.execute(
-        """
-        SELECT * FROM messages
-        WHERE contact_id = ?
-        ORDER BY id DESC LIMIT ?
-    """,
-        (contact_id, limit),
-    ).fetchall()
-    conn.close()
-    results = []
-    for r in rows:
-        d = dict(r)
-        if d.get("file_path"):
-            d["file_url"] = f"/media/{os.path.basename(d['file_path'])}"
-        results.append(d)
-    # NOTE: pending/failed outbox rows for this chat.
-    results = _prepend_outbox_items(results, "@", contact_id, conn)
+    with _db() as conn:
+        rows = conn.execute(
+            """
+            SELECT * FROM messages
+            WHERE contact_id = ?
+            ORDER BY id DESC LIMIT ?
+        """,
+            (contact_id, limit),
+        ).fetchall()
+        results = []
+        for r in rows:
+            d = dict(r)
+            if d.get("file_path"):
+                d["file_url"] = f"/media/{os.path.basename(d['file_path'])}"
+            results.append(d)
+        # NOTE: pending/failed outbox rows for this chat.
+        results = _prepend_outbox_items(results, "@", contact_id, conn)
     return results
 
 
@@ -2114,7 +2317,7 @@ async def delete_contact_messages(contact_id: int):
 @app.get("/api/group/{group_id}/messages")
 async def get_group_messages(
     group_id: int,
-    limit: int = Query(default=1000, le=5000),
+    limit: int = Query(default=1000, ge=1, le=5000),
     profile_id: int = Query(default=0),
 ):
     """Get messages for a group chat.
@@ -2146,41 +2349,42 @@ async def get_group_messages(
     # MULTI-PROFILE: use profile_id if specified, otherwise group_id
     target_gid = profile_id if profile_id else group_id
     # NOTE: pending_review / pending_approval groups are NOT hidden any more.
-    rows = conn.execute(
-        """
-        SELECT * FROM messages
-        WHERE group_id = ?
-        ORDER BY id DESC LIMIT ?
-    """,
-        (target_gid, limit),
-    ).fetchall()
-    conn.close()
-    results = []
-    for r in rows:
-        d = dict(r)
-        if d.get("file_path"):
-            base = os.path.basename(d["file_path"])
-            d["file_url"] = f"/media/{base}"
-        results.append(d)
-    # NOTE: pending/failed outbox rows for this chat
-    # (target #gid or #gid(_support) while knocking).
-    results = _prepend_outbox_items(results, "#", group_id, conn)
-    return results
+    try:
+        rows = conn.execute(
+            """
+            SELECT * FROM messages
+            WHERE group_id = ?
+            ORDER BY id DESC LIMIT ?
+        """,
+            (target_gid, limit),
+        ).fetchall()
+        results = []
+        for r in rows:
+            d = dict(r)
+            if d.get("file_path"):
+                base = os.path.basename(d["file_path"])
+                d["file_url"] = f"/media/{base}"
+            results.append(d)
+        # NOTE: pending/failed outbox rows for this chat
+        # (target #gid or #gid(_support) while knocking).
+        results = _prepend_outbox_items(results, "#", group_id, conn)
+        return results
+    finally:
+        conn.close()
 
 
 @app.get("/api/group/{group_id}/review-events")
 async def get_group_review_events(group_id: int):
     """Return the 50 newest review/knocking events for a group."""
-    conn = _connect()
-    rows = conn.execute(
-        """
-        SELECT * FROM group_review_events
-        WHERE group_id=?
-        ORDER BY id DESC LIMIT 50
-    """,
-        (group_id,),
-    ).fetchall()
-    conn.close()
+    with _db() as conn:
+        rows = conn.execute(
+            """
+            SELECT * FROM group_review_events
+            WHERE group_id=?
+            ORDER BY id DESC LIMIT 50
+        """,
+            (group_id,),
+        ).fetchall()
     return [dict(r) for r in rows]
 
 
@@ -2230,8 +2434,15 @@ async def rejoin_left_groups(limit: int = Query(default=2000, ge=1, le=5000)):
                 key = (lnk or "").strip()
                 if not key or key in _seen:
                     return
-                # NOTE: never queue CHANNEL links (support excluded)
                 if _is_channel_link(key):
+                    return
+                # Validate stored legacy links before queueing an official CLI
+                # /connect command; invalid stored values are skipped.
+                validated = _validate_group_link(key)
+                if not validated:
+                    return
+                key = canonicalize_link_for_storage(validated)
+                if not key or key in _seen:
                     return
                 _seen.add(key)
                 _candidates.append((key, glid or ""))
@@ -2336,20 +2547,19 @@ async def delete_group_messages(group_id: int):
 # ── API: Captchas ─────────────────────────────────────────────────
 @app.get("/api/captchas")
 async def get_captchas():
-    conn = _connect()
     # Fetch messages that are captchas or from chats that recently had a captcha
     # We'll just fetch the most recent messages from any contact/group that has sent a captcha in the last 24h
-    rows = conn.execute("""
-        SELECT m.*, c.display_name as contact_name, g.name as group_name
-        FROM messages m
-        LEFT JOIN contacts c ON m.contact_id = c.contact_id
-        LEFT JOIN groups g ON m.group_id = g.group_id
-        WHERE m.group_id IN (SELECT group_id FROM messages WHERE is_captcha = 1 AND timestamp > datetime('now', '-1 day'))
-           OR m.contact_id IN (SELECT contact_id FROM messages WHERE is_captcha = 1 AND timestamp > datetime('now', '-1 day'))
-           OR m.is_captcha = 1
-        ORDER BY m.id DESC LIMIT 100
-    """).fetchall()
-    conn.close()
+    with _db() as conn:
+        rows = conn.execute("""
+            SELECT m.*, c.display_name as contact_name, g.name as group_name
+            FROM messages m
+            LEFT JOIN contacts c ON m.contact_id = c.contact_id
+            LEFT JOIN groups g ON m.group_id = g.group_id
+            WHERE m.group_id IN (SELECT group_id FROM messages WHERE is_captcha = 1 AND timestamp > datetime('now', '-1 day'))
+               OR m.contact_id IN (SELECT contact_id FROM messages WHERE is_captcha = 1 AND timestamp > datetime('now', '-1 day'))
+               OR m.is_captcha = 1
+            ORDER BY m.id DESC LIMIT 100
+        """).fetchall()
     results = []
     for r in rows:
         d = dict(r)
@@ -2364,8 +2574,8 @@ async def get_captchas():
 class ReplyMsg(BaseModel):
     """Outbox reply request: contact_id or group_id selects the chat target."""
 
-    contact_id: int = 0
-    group_id: int = 0
+    contact_id: int = Field(default=0, ge=0, le=2_147_483_647)
+    group_id: int = Field(default=0, ge=0, le=2_147_483_647)
     text: str = Field(min_length=1, max_length=4096)
 
     @field_validator("text")
@@ -2379,12 +2589,9 @@ def _group_target_ref(conn, group_id: int) -> str:
 
     For pending_review / pending_approval (knocking) groups the bot is not a
     full member yet, so a plain `#<gid>` send fails with "not current member".
-    Such messages must go into the bot's member-support chat scope. The CLI
-    sendRef syntax (SimpleX Chat v6.5.x) is:
-
-        #<groupId>(_support:<groupMemberId>)
-
-    where <groupMemberId> is the bot's own groupMemberId in that group.
+    Such messages must go into the bot's member-support chat scope. The pinned
+    CLI sendRef syntax for the bot's own support chat is ``#<groupId>(_support)``
+    without a member id.
     """
     try:
         row = conn.execute(
@@ -2410,16 +2617,16 @@ async def reply_message(req: ReplyMsg):
     pending_review/pending_approval use the support-chat scope built by
     ``_group_target_ref``. No CLI command is constructed from message text.
     """
+    if not req.text.strip():
+        raise HTTPException(status_code=400, detail="text must not be empty")
+    if not (req.contact_id or req.group_id):
+        raise HTTPException(status_code=400, detail="contact_id or group_id required")
     conn = _connect()
-    if req.contact_id:
-        target = f"@{req.contact_id}"
-    else:
-        target = _group_target_ref(conn, req.group_id)
     try:
-        if not (req.contact_id or req.group_id):
-            raise HTTPException(
-                status_code=400, detail="contact_id or group_id required"
-            )
+        if req.contact_id:
+            target = f"@{req.contact_id}"
+        else:
+            target = _group_target_ref(conn, req.group_id)
         conn.execute(
             "INSERT INTO outbox (target_ref, text) VALUES (?, ?)", (target, req.text)
         )
@@ -2471,10 +2678,12 @@ async def submit_link(req: SubmitLink):
         if not row and "/g#" in link:
             _tok = link.split("/g#", 1)[1].split("?", 1)[0].split("&", 1)[0].strip()
             if len(_tok) >= 20:
+                s_tok = escape_sql_like(_tok)
                 row = conn.execute(
                     "SELECT id, status, group_id, group_link_id, COALESCE(last_error,'') AS last_error "
-                    "FROM submitted_links WHERE link LIKE ? OR link LIKE ? ORDER BY id DESC LIMIT 1",
-                    (f"%/g#{_tok}", f"%/g#{_tok}?%"),
+                    "FROM submitted_links WHERE link LIKE ? ESCAPE '\\' OR link LIKE ? ESCAPE '\\' "
+                    "ORDER BY id DESC LIMIT 1",
+                    (f"%/g#{s_tok}", f"%/g#{s_tok}?%"),
                 ).fetchone()
         if row:
             existing_status = row["status"]
@@ -2584,7 +2793,7 @@ async def submit_link(req: SubmitLink):
         active = conn.execute(
             "SELECT COUNT(*) FROM submitted_links WHERE status IN ('pending','processing','requested','connecting')"
         ).fetchone()[0]
-        if active >= int(os.getenv("MAX_PENDING_LINKS", "5000")):
+        if active >= MAX_PENDING_LINKS:
             raise HTTPException(
                 status_code=429, detail="Join queue is full; try again later."
             )
@@ -2641,6 +2850,8 @@ async def send_chat_message(req: dict):
     if not re.match(r"^[@#][0-9]{1,20}(\(_support\))?$", target):
         raise HTTPException(status_code=400, detail="Invalid target reference")
     text = text.replace("\x00", "")
+    if not text.strip():
+        raise HTTPException(status_code=400, detail="Message must not be empty")
     conn = _connect()
     try:
         # Rewrite plain group refs to the member-support scope when the group
@@ -2673,18 +2884,19 @@ async def leave_group(gid: int):
     An immediate 'left' would make command_worker discard the
     /_leave command ('already_left_or_deleted') WITHOUT ever sending it to the
     client: the webui said left, the bot stayed in."""
-    conn = _connect()
-    try:
-        conn.execute("INSERT INTO commands (command) VALUES (?)", (f"/_leave #{gid}",))
+    with _db() as conn, db_layer.transaction(conn):
+        conn.execute(
+            "INSERT INTO commands (command, status) SELECT ?, 'pending' "
+            "WHERE NOT EXISTS (SELECT 1 FROM commands WHERE command=? "
+            "AND status IN ('pending','in_progress'))",
+            (f"/_leave #{gid}", f"/_leave #{gid}"),
+        )
         conn.execute(
             "UPDATE groups SET status='leaving', last_updated=datetime('now')"
             " WHERE group_id=? AND status NOT IN ('left','leaving','deleted','deleted_by_creator')",
             (gid,),
         )
-        conn.commit()
-        return {"status": "leaving"}
-    finally:
-        conn.close()
+    return {"status": "leaving"}
 
 
 @app.delete("/api/group/{gid}")
@@ -2693,30 +2905,36 @@ async def delete_group(gid: int):
     rejoined or listed in the active groups view. It stays in the DB so the
     bot can recognize it (by link/group_link_id) and skip it. Use the
     /unban endpoint to lift the ban."""
-    conn = _connect()
-    try:
-        row = conn.execute(
-            "SELECT status FROM groups WHERE group_id = ?", (gid,)
-        ).fetchone()
-        if row:
-            status = row["status"]
-            # NOTE: always send /_leave (even when pending_review),
-            # to exit the knocking state. Also set membership_status='blocked'.
-            if status in ("joined", "pending_review", "pending_approval", "connecting"):
+    with _db() as conn:
+        with db_layer.transaction(conn):
+            row = conn.execute(
+                "SELECT status FROM groups WHERE group_id = ?", (gid,)
+            ).fetchone()
+            if row:
+                status = row["status"]
+                # NOTE: always send /_leave (even when pending_review),
+                # to exit the knocking state. Also set membership_status='blocked'.
+                if status in (
+                    "joined",
+                    "pending_review",
+                    "pending_approval",
+                    "connecting",
+                ):
+                    conn.execute(
+                        "INSERT INTO commands (command, status) SELECT ?, 'pending' "
+                        "WHERE NOT EXISTS (SELECT 1 FROM commands WHERE command=? "
+                        "AND status IN ('pending','in_progress'))",
+                        (f"/_leave #{gid}", f"/_leave #{gid}"),
+                    )
                 conn.execute(
-                    "INSERT INTO commands (command) VALUES (?)", (f"/_leave #{gid}",)
+                    """UPDATE groups SET status='dont_join', banned=1,
+                           membership_status='blocked', last_updated=datetime('now')
+                       WHERE group_id = ?""",
+                    (gid,),
                 )
-            conn.execute(
-                """UPDATE groups SET status='dont_join', banned=1,
-                       membership_status='blocked', last_updated=datetime('now')
-                   WHERE group_id = ?""",
-                (gid,),
-            )
-            conn.execute("DELETE FROM messages WHERE group_id = ?", (gid,))
-            conn.commit()
+                conn.execute("DELETE FROM messages WHERE group_id = ?", (gid,))
+                _purge_group_member_data(conn, gid)
         return {"status": "ok"}
-    finally:
-        conn.close()
 
 
 @app.post("/api/group/{gid}/unban")
@@ -2744,6 +2962,7 @@ async def hide_group(gid: int):
             "UPDATE groups SET hidden=1, last_updated=datetime('now') WHERE group_id = ?",
             (gid,),
         )
+        _purge_group_member_data(conn, gid)
         conn.commit()
         return {"status": "ok"}
     finally:
@@ -2806,8 +3025,13 @@ async def rejoin_group(gid: int):
             key = (lnk or "").strip()
             if not key or key in seen:
                 return
-            # NOTE: never queue CHANNEL links (support excluded)
             if _is_channel_link(key):
+                return
+            validated = _validate_group_link(key)
+            if not validated:
+                return
+            key = canonicalize_link_for_storage(validated)
+            if not key or key in seen:
                 return
             seen.add(key)
             candidates.append((key, glid or ""))
@@ -3238,11 +3462,14 @@ async def get_group_links(gid: int):
 async def get_group_members(gid: int, limit: int = Query(default=300, ge=1, le=1000)):
     """List members observed in this group, with PFP info for the info panel.
 
-    Used by the WebUI group info pane to render member avatars. Members with a
-    saved image_file are returned first so the panel highlights real PFPs
-    instead of placeholder letters. Only the canonical group is considered
-    (duplicates are merged).
+    Requires opt-in OSINT member indexing; returns 403 when disabled. Members
+    with a saved image_file are returned first, canonical group only.
     """
+    if not _osint_enabled():
+        raise HTTPException(
+            status_code=403,
+            detail="Member search is disabled (set OSINT_ENABLED=1 to enable)",
+        )
     conn = _connect()
     try:
         # Resolve canonical group id (follow duplicate_of_group_id one hop).
@@ -3264,6 +3491,9 @@ async def get_group_members(gid: int, limit: int = Query(default=300, ge=1, le=1
             FROM member_presence mp
             LEFT JOIN groups g ON g.group_id = mp.group_id
             WHERE COALESCE(g.duplicate_of_group_id, mp.group_id) = ?
+              AND COALESCE(g.hidden,0)=0
+              AND COALESCE(g.banned,0)=0
+              AND COALESCE(g.status,'') NOT IN ('deleted','deleted_by_creator')
             ORDER BY (CASE WHEN COALESCE(mp.image_file,'') != '' THEN 0 ELSE 1 END),
                      datetime(mp.last_seen) DESC,
                      mp.id DESC
@@ -3433,6 +3663,11 @@ async def member_history(member_id: str, limit: int = Query(default=50, ge=1, le
                    group_id, changed_at
             FROM member_name_history
             WHERE member_id = ?
+              AND group_id NOT IN (
+                  SELECT group_id FROM groups
+                  WHERE COALESCE(hidden,0)=1 OR COALESCE(banned,0)=1
+                     OR status IN ('deleted','deleted_by_creator')
+              )
             ORDER BY changed_at DESC
             LIMIT ?
         """,
@@ -3491,12 +3726,16 @@ async def search_members(
             FROM member_presence mp
             LEFT JOIN groups g ON g.group_id = mp.group_id
             LEFT JOIN groups cg ON cg.group_id = COALESCE(g.duplicate_of_group_id, g.group_id)
-            WHERE lower(COALESCE(mp.display_name,'')) LIKE ? ESCAPE '\\'
+            WHERE (lower(COALESCE(mp.display_name,'')) LIKE ? ESCAPE '\\'
+                   OR lower(COALESCE(mp.full_name,'')) LIKE ? ESCAPE '\\'
+                   OR lower(COALESCE(mp.bio,'')) LIKE ? ESCAPE '\\')
               AND COALESCE(cg.status, g.status, '') != 'deleted'
+              AND COALESCE(cg.hidden, g.hidden, 0) = 0
+              AND COALESCE(cg.banned, g.banned, 0) = 0
             ORDER BY datetime(mp.last_seen) DESC, mp.id DESC
             LIMIT 5000
         """,
-            (like,),
+            (like, like, like),
         ).fetchall()
         cand = [dict(r) for r in main_rows]
 
@@ -3528,38 +3767,69 @@ async def search_members(
                 import os as _os_mod
 
                 if _os_mod.path.exists(OSINT_DB_PATH):
+                    try:
+                        _roster_uri = Path(OSINT_DB_PATH).resolve().as_uri()
+                    except ValueError:
+                        _roster_uri = ""
+                    if not _roster_uri:
+                        roster_rows = []
+                        raise RuntimeError("invalid OSINT roster path")
                     oc = sqlite3.connect(
-                        f"file:{OSINT_DB_PATH}?mode=ro&immutable=1",
+                        f"{_roster_uri}?mode=ro",
                         uri=True,
                         timeout=10,
                     )
-                    oc.row_factory = sqlite3.Row
-                    roster_rows = oc.execute(
-                        """
-                        SELECT 0 AS id, member_id, group_id AS raw_group_id,
-                               COALESCE(display_group_id, group_id) AS display_group_id,
-                               COALESCE(NULLIF(group_name,''), 'Group #' || group_id) AS group_name,
-                               COALESCE(group_status, 'unknown') AS group_status,
-                               display_name, full_name, bio,
-                               first_seen, last_seen,
-                               COALESCE(last_status, '') AS last_status,
-                               COALESCE(image_file, '') AS image_file,
-                               COALESCE(image_hash, '') AS image_hash
-                        FROM osint_members
-                        WHERE lower(COALESCE(display_name,'')) LIKE ? ESCAPE '\\'
-                           OR lower(COALESCE(full_name,'')) LIKE ? ESCAPE '\\'
-                           OR lower(COALESCE(bio,'')) LIKE ? ESCAPE '\\'
-                        ORDER BY datetime(last_seen) DESC, member_id DESC
-                        LIMIT 5000
-                    """,
-                        (like, like, like),
-                    ).fetchall()
-                    oc.close()
+                    try:
+                        oc.row_factory = sqlite3.Row
+                        roster_rows = oc.execute(
+                            """
+                            SELECT 0 AS id, member_id, group_id AS raw_group_id,
+                                   COALESCE(display_group_id, group_id) AS display_group_id,
+                                   COALESCE(NULLIF(group_name,''), 'Group #' || group_id) AS group_name,
+                                   COALESCE(group_status, 'unknown') AS group_status,
+                                   display_name, full_name, bio,
+                                   first_seen, last_seen,
+                                   COALESCE(last_status, '') AS last_status,
+                                   COALESCE(image_file, '') AS image_file,
+                                   COALESCE(image_hash, '') AS image_hash
+                            FROM osint_members
+                            WHERE lower(COALESCE(display_name,'')) LIKE ? ESCAPE '\\'
+                               OR lower(COALESCE(full_name,'')) LIKE ? ESCAPE '\\'
+                               OR lower(COALESCE(bio,'')) LIKE ? ESCAPE '\\'
+                            ORDER BY datetime(last_seen) DESC, member_id DESC
+                            LIMIT 5000
+                        """,
+                            (like, like, like),
+                        ).fetchall()
+                    finally:
+                        oc.close()
                 else:
                     roster_rows = []
             cand.extend(dict(r) for r in roster_rows)
         except Exception as _e:
             # Non-fatal: fall back to crawler-db-only behaviour
+            pass
+
+        # Exclude rows belonging to hidden/banned/deleted groups even if they
+        # were indexed before the group was hidden/banned.
+        try:
+            blocked_gids = {
+                int(r["group_id"])
+                for r in conn.execute(
+                    "SELECT group_id FROM groups WHERE COALESCE(hidden,0)=1 "
+                    "OR COALESCE(banned,0)=1 OR status IN ('deleted','deleted_by_creator')"
+                ).fetchall()
+            }
+            if blocked_gids:
+                cand = [
+                    r
+                    for r in cand
+                    if int(r.get("display_group_id") or r.get("raw_group_id") or 0)
+                    not in blocked_gids
+                    and str(r.get("group_status") or "")
+                    not in ("deleted", "deleted_by_creator")
+                ]
+        except Exception:
             pass
 
         def strip_suffix(n):
@@ -3713,19 +3983,31 @@ async def get_media_file(filename: str):
         "webp": "image/webp",
         "bmp": "image/bmp",
     }.get(ext, "image/jpeg")
-    for root in (
-        "/app/data/media-host",
-        "/app/data/avatars/osint-send",
-        "/app/data/captcha_captures",
-    ):
+    _data_root = Path(DB_PATH).parent
+    _media_roots = (
+        _data_root / "media-host",
+        Path(AVATAR_DIR) / "osint-send",
+        _data_root / "captcha_captures",
+        Path("/app/data/media-host"),
+        Path("/app/data/avatars/osint-send"),
+        Path("/app/data/captcha_captures"),
+    )
+    _seen_roots: set[str] = set()
+    for root in _media_roots:
+        if str(root) in _seen_roots:
+            continue
+        _seen_roots.add(str(root))
         if not os.path.isdir(root):
             continue
         try:
             root_resolved = Path(root).resolve()
-            candidate = (root_resolved / filename).resolve()
-            if not str(candidate).startswith(str(root_resolved) + os.sep):
+            raw_candidate = root_resolved / filename
+            if raw_candidate.is_symlink():
                 continue
-            if candidate.is_file() and not candidate.is_symlink():
+            candidate = raw_candidate.resolve()
+            if not candidate.is_relative_to(root_resolved):
+                continue
+            if candidate.is_file():
                 return FileResponse(str(candidate), media_type=mime)
         except OSError:
             continue
@@ -3811,20 +4093,39 @@ async def graph_data():
     # Count ALL groups from the groups table (not just submitted_links)
     # This includes groups joined via any method (direct invite, link, etc.)
     # Deduplicate by group_link_id (one entry per group)
-    cur = conn.execute("""
-        SELECT g.group_link_id, g.name as group_name, g.link, g.status,
-               sl.link as sl_link, sl.status as sl_status
-        FROM groups g
-        LEFT JOIN submitted_links sl ON g.group_link_id = sl.group_link_id
-            AND sl.link LIKE 'https:/%/g#%'
-            AND sl.status IN ('connected','connecting','sent','requested')
-        WHERE g.name IS NOT NULL AND g.name != ''
-          AND g.status NOT IN ('deleted','deleted_by_creator')
-          AND g.group_link_id IS NOT NULL AND g.group_link_id != ''
-        GROUP BY g.group_link_id
-    """)
-    rows = cur.fetchall()
-    conn.close()
+    try:
+        cur = conn.execute("""
+            SELECT g.group_link_id, g.name as group_name, g.link, g.status,
+                   (SELECT sl.link FROM submitted_links sl
+                     WHERE sl.group_link_id = g.group_link_id
+                       AND sl.link LIKE 'https:/%/g#%'
+                       AND sl.status IN ('connected','connecting','sent','requested')
+                     ORDER BY CASE WHEN sl.status='connected' THEN 0 ELSE 1 END, sl.id DESC
+                     LIMIT 1) AS sl_link,
+                   (SELECT sl.status FROM submitted_links sl
+                     WHERE sl.group_link_id = g.group_link_id
+                       AND sl.link LIKE 'https:/%/g#%'
+                       AND sl.status IN ('connected','connecting','sent','requested')
+                     ORDER BY CASE WHEN sl.status='connected' THEN 0 ELSE 1 END, sl.id DESC
+                     LIMIT 1) AS sl_status
+            FROM groups g
+            WHERE g.name IS NOT NULL AND g.name != ''
+              AND g.status NOT IN ('deleted','deleted_by_creator')
+              AND g.group_link_id IS NOT NULL AND g.group_link_id != ''
+              AND g.group_id = (
+                  SELECT g2.group_id FROM groups g2
+                  WHERE g2.group_link_id = g.group_link_id
+                    AND g2.name IS NOT NULL AND g2.name != ''
+                    AND g2.status NOT IN ('deleted','deleted_by_creator')
+                  ORDER BY CASE WHEN g2.status='joined' THEN 0 ELSE 1 END,
+                           g2.group_id ASC
+                  LIMIT 1
+              )
+            ORDER BY g.group_link_id
+        """)
+        rows = cur.fetchall()
+    finally:
+        conn.close()
 
     server_links = {}
     server_counter = Counter()
@@ -3998,12 +4299,14 @@ async def broadcast_dm(request: Request):
     """
     try:
         body = await request.json()
-        message = body.get("message", "")
+        message = body.get("message", "") if isinstance(body, dict) else ""
     except Exception:
         message = ""
-    if not isinstance(message, str) or not message.strip():
+    if not isinstance(message, str):
         return JSONResponse(status_code=400, content={"error": "message required"})
     message = message.replace("\x00", "")
+    if not message.strip():
+        return JSONResponse(status_code=400, content={"error": "message required"})
     if len(message) > 4096:
         return JSONResponse(
             status_code=400, content={"error": "message too long (max 4096 chars)"}
@@ -4012,52 +4315,48 @@ async def broadcast_dm(request: Request):
     conn = _connect()
     try:
         _init_broadcast_tables(conn)
-        # Check if a broadcast is currently running
-        running = conn.execute(
-            "SELECT id FROM broadcasts WHERE status IN ('pending','running') ORDER BY id DESC LIMIT 1"
-        ).fetchone()
-        # Get all active contacts (not closed, not ignored, not hidden)
-        rows = conn.execute("""
-            SELECT contact_id FROM contacts
-            WHERE hidden = 0 AND COALESCE(ignored, 0) = 0
-              AND COALESCE(closed_at, '') = ''
-            ORDER BY contact_id ASC
-            LIMIT 5000
-        """).fetchall()
+        with db_layer.transaction(conn):
+            # Check if a broadcast is currently running
+            running = conn.execute(
+                "SELECT id FROM broadcasts WHERE status IN ('pending','running') ORDER BY id DESC LIMIT 1"
+            ).fetchone()
+            # Get all active contacts (not closed, not ignored, not hidden)
+            rows = conn.execute("""
+                SELECT contact_id FROM contacts
+                WHERE hidden = 0 AND COALESCE(ignored, 0) = 0
+                  AND COALESCE(closed_at, '') = ''
+                ORDER BY contact_id ASC
+                LIMIT 5000
+            """).fetchall()
 
-        # Create broadcast record
-        now = datetime.now(UTC).isoformat() + "Z"
-        # NOTE: contact_ids is NOT NULL in the original schema
-        # (even though the new logic no longer uses it). Populated for safety.
-        contact_ids_str = ",".join(str(r["contact_id"]) for r in rows)
-        cur = conn.execute(
-            "INSERT INTO broadcasts (contact_ids, message, total, sent, failed, status, started_at) VALUES (?,?,?,?,?,?,?)",
-            (
-                contact_ids_str,
-                message,
-                len(rows),
-                0,
-                0,
-                "pending" if not running else "queued",
-                now,
-            ),
-        )
-        broadcast_id = cur.lastrowid
+            # Create broadcast record
+            now = datetime.now(UTC).isoformat() + "Z"
+            contact_ids_str = ",".join(str(r["contact_id"]) for r in rows)
+            cur = conn.execute(
+                "INSERT INTO broadcasts (contact_ids, message, total, sent, failed, status, started_at) VALUES (?,?,?,?,?,?,?)",
+                (
+                    contact_ids_str,
+                    message,
+                    len(rows),
+                    0,
+                    0,
+                    "pending" if not running else "queued",
+                    now,
+                ),
+            )
+            broadcast_id = cur.lastrowid
 
-        queued = 0
-        for r in rows:
-            cid = r["contact_id"]
-            target = f"@{cid}"
-            try:
+            queued = 0
+            for r in rows:
+                cid = r["contact_id"]
+                target = f"@{cid}"
                 conn.execute(
                     "INSERT INTO outbox (target_ref, text, status, broadcast_id) VALUES (?, ?, 'pending', ?)",
                     (target, message, broadcast_id),
                 )
                 queued += 1
-            except Exception as e:
-                log.warning("Failed to queue DM to contact %s: %s", cid, e)
 
-        conn.commit()
+            conn.commit()
         if running:
             return {
                 "ok": True,
@@ -4147,7 +4446,7 @@ async def broadcast_dm_progress():
 class ReadStateUpdate(BaseModel):
     """Read-receipt checkpoint for a chat (monotonic last-seen message id)."""
 
-    last_seen_msg_id: int
+    last_seen_msg_id: int = Field(ge=0, le=9_223_372_036_854_775_807)
 
 
 @app.post("/api/read_state/{chat_type}/{chat_id}")
@@ -4543,7 +4842,7 @@ async def api_permanent_address(component: str = "frontend"):
     conn = _connect()
     try:
         row = managed_links.get_active_address(conn, component)
-        if not row:
+        if not row and component == "frontend":
             stats = conn.execute(
                 "SELECT bot_address, bot_address_short FROM stats WHERE id=1"
             ).fetchone()
@@ -4613,8 +4912,9 @@ async def api_permanent_address_qr(short: bool = False):
             },
         )
     except Exception as exc:
+        log.warning("QR generation failed: %s", type(exc).__name__)
         raise HTTPException(
-            status_code=503, detail=f"QR generation unavailable: {exc}"
+            status_code=503, detail="QR generation unavailable"
         ) from exc
 
 
@@ -4622,5 +4922,5 @@ if __name__ == "__main__":
     # Default bind is loopback-only; proxy_headers=False avoids trusting
     # forwarded client-IP headers for the loopback/remote auth decision.
     host = os.getenv("WEBUI_HOST", "127.0.0.1")
-    port = int(os.getenv("WEBUI_PORT", "8000"))
+    port = _env_int("WEBUI_PORT", 8000, 1, 65535)
     uvicorn.run(app, host=host, port=port, proxy_headers=False)

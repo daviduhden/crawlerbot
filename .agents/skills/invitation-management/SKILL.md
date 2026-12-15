@@ -39,3 +39,16 @@ restarts.
 ## Limitations
 Exact CLI JSON shapes must be validated against the pinned SimpleX version in
 CI/integration. See `docs/INVITATIONS.md`.
+
+## Maintenance & Continuous Learning
+
+Before completing a change in this scope, re-read this skill, the root
+`AGENTS.md` and any affected sibling skills. When official SimpleX address/group-link commands, authorization states or export fields change, update this skill together with `docs/INVITATIONS.md` and tests. Remove stale guidance and
+avoid duplicating rules owned by another skill. Report the reviewed and updated
+instruction files in the final **Agent & Skills Synchronization** summary.
+
+Run `perl scripts/validate-agent-knowledge.pl --scope worktree` for local
+changes or `--scope range --base <base-ref> --head HEAD` for committed ranges.
+The structural validator and its contract tests are shared across repositories;
+semantic relevance still requires review. See
+`docs/agent-knowledge-validation.md`.

@@ -162,9 +162,10 @@ services:
   # internal IP. depends_on only orders startup; entrypoint-cli.sh re-checks
   # Tor and PostgreSQL fail-closed before starting simplex-chat.
   # simplex-data is the scraper identity/files store (writable, back up);
-  # bot-data is shared read-write for bot outputs/zombie flags; the entrypoint
-  # script and DB password file are read-only mounts. The DSN omits the
-  # password; entrypoint loads it from SIMPLEX_DB_PASSWORD_FILE into PGPASSWORD.
+  # only bot-data/exports is shared read-write for handoff/zombie flags (never
+  # crawler.db, avatars or media); the entrypoint script and DB password file
+  # are read-only mounts. The DSN omits the password; entrypoint loads it from
+  # SIMPLEX_DB_PASSWORD_FILE into PGPASSWORD.
   simplex-cli:
     build:
       context: .
@@ -194,7 +195,9 @@ services:
     volumes:
       - ./simplex-data:/root/.simplex-bot:Z
       - ./entrypoint-cli.sh:/entrypoint-cli.sh:ro,Z
-      - ./bot-data:/bot-data:Z
+      # Only the exports subdirectory is shared (zombie flag/export files);
+      # crawler.db, avatars and media are not exposed to the scraper CLI.
+      - ./bot-data/exports:/bot-data:Z
       - ./secrets/simplex_scraper_db_password:/run/secrets/simplex_scraper_db_password:ro,Z
     environment:
       - LANG=C.UTF-8

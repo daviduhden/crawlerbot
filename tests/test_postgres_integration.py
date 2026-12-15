@@ -119,6 +119,45 @@ class PostgresIntegrationTests(unittest.TestCase):
         finally:
             conn.close()
 
+    def test_postgres_transaction_rollback_and_atomic_commit(self):
+        """db.transaction gives atomic multi-statement writes on PostgreSQL."""
+        conn = db.connect()
+        try:
+            gid_rollback = 990077
+            gid_commit = 990078
+            conn.execute(
+                "DELETE FROM groups WHERE group_id IN (?, ?)",
+                (gid_rollback, gid_commit),
+            )
+            with self.assertRaises(RuntimeError), db.transaction(conn):
+                conn.execute(
+                    "INSERT INTO groups (group_id, name, status) VALUES (?, 'rollback', 'joined')",
+                    (gid_rollback,),
+                )
+                raise RuntimeError("rollback")
+            self.assertIsNone(
+                conn.execute(
+                    "SELECT 1 FROM groups WHERE group_id=?", (gid_rollback,)
+                ).fetchone()
+            )
+            with db.transaction(conn):
+                conn.execute(
+                    "INSERT INTO groups (group_id, name, status) VALUES (?, 'commit', 'joined')",
+                    (gid_commit,),
+                )
+            self.assertIsNotNone(
+                conn.execute(
+                    "SELECT 1 FROM groups WHERE group_id=?", (gid_commit,)
+                ).fetchone()
+            )
+            conn.execute(
+                "DELETE FROM groups WHERE group_id IN (?, ?)",
+                (gid_rollback, gid_commit),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
     def test_sqlite_migration_dry_run_and_idempotent_copy(self):
         """Dry-run preserves source; repeated copies never duplicate target rows."""
         with tempfile.TemporaryDirectory() as tmp:

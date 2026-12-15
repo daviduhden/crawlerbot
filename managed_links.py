@@ -25,6 +25,8 @@ from __future__ import annotations
 import json
 from typing import Any
 
+import db as db_layer
+
 LINK_TYPES = ("address", "group")
 COMPONENTS = ("scraper", "frontend")
 ADMIN_ROLES = ("owner", "admin")
@@ -128,56 +130,64 @@ def record_address(
     """Idempotently persist the permanent address for a component.
 
     Callers must only pass links returned by official SimpleX CLI operations.
-    An active row matching the same full or short link is refreshed in place
-    (updating short link only when provided). Otherwise the previous active
-    address is marked revoked for audit and a new active row is inserted.
+    An active row matching the same full link, or a non-empty matching short
+    link, is refreshed in place (updating provided link fields). Otherwise the
+    previous active address is marked revoked for audit and a new active row is
+    inserted.
     """
     full_link = (full_link or "").strip()
     short_link = (short_link or "").strip()
     if not full_link and not short_link:
         return None
-    existing = get_active_address(conn, component)
-    if existing and (
-        existing.get("full_link") == full_link
-        or existing.get("short_link") == short_link
-    ):
+    with db_layer.transaction(conn):
+        existing = get_active_address(conn, component)
+        if existing and (
+            (full_link and existing.get("full_link") == full_link)
+            or (short_link and existing.get("short_link") == short_link)
+        ):
+            conn.execute(
+                "UPDATE managed_links SET "
+                "full_link=CASE WHEN ?!='' THEN ? ELSE full_link END, "
+                "short_link=CASE WHEN ?!='' THEN ? ELSE short_link END, "
+                "last_checked_at=datetime('now') WHERE id=?",
+                (full_link, full_link, short_link, short_link, existing["id"]),
+            )
+            row = conn.execute(
+                "SELECT * FROM managed_links WHERE id=?", (existing["id"],)
+            ).fetchone()
+            return _as_dict(row)
+        # A changed/new address replaces the active row; previous rows remain
+        # revoked for audit. Callers are responsible for only passing addresses
+        # produced or returned by official SimpleX operations.
         conn.execute(
-            "UPDATE managed_links SET short_link=CASE WHEN ?!='' THEN ? ELSE short_link END, "
-            "last_checked_at=datetime('now') WHERE id=?",
-            (short_link, short_link, existing["id"]),
+            "UPDATE managed_links SET state='revoked', revoked_at=datetime('now') "
+            "WHERE link_type='address' AND component=? AND state='active'",
+            (component,),
         )
-        return existing
-    # A changed/new address replaces the active row; previous rows remain
-    # revoked for audit. Callers are responsible for only passing addresses
-    # produced or returned by official SimpleX operations.
-    conn.execute(
-        "UPDATE managed_links SET state='revoked', revoked_at=datetime('now') "
-        "WHERE link_type='address' AND component=? AND state='active'",
-        (component,),
-    )
-    cur = conn.execute(
-        "INSERT INTO managed_links "
-        "(link_type, component, owner_id, link_id, full_link, short_link, state, "
-        "publication_authorized, last_checked_at) "
-        "VALUES ('address', ?, ?, ?, ?, ?, 'active', 1, datetime('now'))",
-        (component, component, link_id or "address", full_link, short_link),
-    )
-    row = conn.execute(
-        "SELECT * FROM managed_links WHERE id=?",
-        (getattr(cur, "lastrowid", None),),
-    ).fetchone()
-    return _as_dict(row)
+        cur = conn.execute(
+            "INSERT INTO managed_links "
+            "(link_type, component, owner_id, link_id, full_link, short_link, state, "
+            "publication_authorized, last_checked_at) "
+            "VALUES ('address', ?, ?, ?, ?, ?, 'active', 1, datetime('now'))",
+            (component, component, link_id or "address", full_link, short_link),
+        )
+        row = conn.execute(
+            "SELECT * FROM managed_links WHERE id=?",
+            (getattr(cur, "lastrowid", None),),
+        ).fetchone()
+        return _as_dict(row)
 
 
 def revoke_address(conn: Any, component: str) -> int:
     """Mark active permanent address rows revoked; return the number affected."""
-    cur = conn.execute(
-        "UPDATE managed_links SET state='revoked', revoked_at=datetime('now'), "
-        "last_checked_at=datetime('now') "
-        "WHERE link_type='address' AND component=? AND state='active'",
-        (component,),
-    )
-    return int(cur.rowcount or 0)
+    with db_layer.transaction(conn):
+        cur = conn.execute(
+            "UPDATE managed_links SET state='revoked', revoked_at=datetime('now'), "
+            "last_checked_at=datetime('now') "
+            "WHERE link_type='address' AND component=? AND state='active'",
+            (component,),
+        )
+        return int(cur.rowcount or 0)
 
 
 def get_active_group_link(
@@ -216,21 +226,22 @@ def set_group_publication_authorization(
     """
     if component not in COMPONENTS:
         raise ValueError("invalid component")
-    conn.execute(
-        "INSERT INTO managed_group_publications "
-        "(component, group_id, publication_authorized, authorized_at, updated_at) "
-        "VALUES (?, ?, ?, CASE WHEN ? = 1 THEN datetime('now') ELSE NULL END, datetime('now')) "
-        "ON CONFLICT(component, group_id) DO UPDATE SET "
-        "publication_authorized=excluded.publication_authorized, "
-        "authorized_at=CASE WHEN excluded.publication_authorized=1 THEN datetime('now') ELSE NULL END, "
-        "updated_at=datetime('now')",
-        (component, int(group_id), 1 if authorized else 0, 1 if authorized else 0),
-    )
-    conn.execute(
-        "UPDATE managed_links SET publication_authorized=? "
-        "WHERE link_type='group' AND component=? AND group_id=?",
-        (1 if authorized else 0, component, int(group_id)),
-    )
+    with db_layer.transaction(conn):
+        conn.execute(
+            "INSERT INTO managed_group_publications "
+            "(component, group_id, publication_authorized, authorized_at, updated_at) "
+            "VALUES (?, ?, ?, CASE WHEN ? = 1 THEN datetime('now') ELSE NULL END, datetime('now')) "
+            "ON CONFLICT(component, group_id) DO UPDATE SET "
+            "publication_authorized=excluded.publication_authorized, "
+            "authorized_at=CASE WHEN excluded.publication_authorized=1 THEN datetime('now') ELSE NULL END, "
+            "updated_at=datetime('now')",
+            (component, int(group_id), 1 if authorized else 0, 1 if authorized else 0),
+        )
+        conn.execute(
+            "UPDATE managed_links SET publication_authorized=? "
+            "WHERE link_type='group' AND component=? AND group_id=?",
+            (1 if authorized else 0, component, int(group_id)),
+        )
 
 
 def record_group_link(
@@ -261,42 +272,43 @@ def record_group_link(
             "h:" + hashlib.sha256((full_link or short_link).encode()).hexdigest()[:24]
         )
     role = str(parsed.get("accept_member_role") or "")
-    existing = get_active_group_link(conn, component, group_id)
-    if existing and existing.get("link_id") == link_id:
+    with db_layer.transaction(conn):
+        existing = get_active_group_link(conn, component, group_id)
+        if existing and existing.get("link_id") == link_id:
+            conn.execute(
+                "UPDATE managed_links SET full_link=?, short_link=?, accept_member_role=?, "
+                "last_checked_at=datetime('now') WHERE id=?",
+                (full_link, short_link, role, existing["id"]),
+            )
+            return get_active_group_link(conn, component, group_id)
+        if authorized is None:
+            authorized = get_group_publication_authorization(conn, component, group_id)
         conn.execute(
-            "UPDATE managed_links SET full_link=?, short_link=?, accept_member_role=?, "
-            "last_checked_at=datetime('now') WHERE id=?",
-            (full_link, short_link, role, existing["id"]),
+            "UPDATE managed_links SET state='revoked', revoked_at=datetime('now') "
+            "WHERE link_type='group' AND component=? AND group_id=? AND state='active'",
+            (component, int(group_id)),
         )
-        return get_active_group_link(conn, component, group_id)
-    if authorized is None:
-        authorized = get_group_publication_authorization(conn, component, group_id)
-    conn.execute(
-        "UPDATE managed_links SET state='revoked', revoked_at=datetime('now') "
-        "WHERE link_type='group' AND component=? AND group_id=? AND state='active'",
-        (component, int(group_id)),
-    )
-    cur = conn.execute(
-        "INSERT INTO managed_links "
-        "(link_type, component, owner_id, group_id, link_id, full_link, short_link, "
-        "state, publication_authorized, accept_member_role, last_checked_at) "
-        "VALUES ('group', ?, ?, ?, ?, ?, ?, 'active', ?, ?, datetime('now'))",
-        (
-            component,
-            str(int(group_id)),
-            int(group_id),
-            link_id,
-            full_link,
-            short_link,
-            1 if authorized else 0,
-            role,
-        ),
-    )
-    row = conn.execute(
-        "SELECT * FROM managed_links WHERE id=?",
-        (getattr(cur, "lastrowid", None),),
-    ).fetchone()
-    return _as_dict(row)
+        cur = conn.execute(
+            "INSERT INTO managed_links "
+            "(link_type, component, owner_id, group_id, link_id, full_link, short_link, "
+            "state, publication_authorized, accept_member_role, last_checked_at) "
+            "VALUES ('group', ?, ?, ?, ?, ?, ?, 'active', ?, ?, datetime('now'))",
+            (
+                component,
+                str(int(group_id)),
+                int(group_id),
+                link_id,
+                full_link,
+                short_link,
+                1 if authorized else 0,
+                role,
+            ),
+        )
+        row = conn.execute(
+            "SELECT * FROM managed_links WHERE id=?",
+            (getattr(cur, "lastrowid", None),),
+        ).fetchone()
+        return _as_dict(row)
 
 
 def mark_group_link_revoked(
@@ -306,13 +318,14 @@ def mark_group_link_revoked(
 
     The metadata column is replaced with ``{"revoked_reason": reason}``.
     """
-    cur = conn.execute(
-        "UPDATE managed_links SET state='revoked', revoked_at=datetime('now'), "
-        "last_checked_at=datetime('now'), metadata=? "
-        "WHERE link_type='group' AND component=? AND group_id=? AND state='active'",
-        (json.dumps({"revoked_reason": reason}), component, int(group_id)),
-    )
-    return int(cur.rowcount or 0)
+    with db_layer.transaction(conn):
+        cur = conn.execute(
+            "UPDATE managed_links SET state='revoked', revoked_at=datetime('now'), "
+            "last_checked_at=datetime('now'), metadata=? "
+            "WHERE link_type='group' AND component=? AND group_id=? AND state='active'",
+            (json.dumps({"revoked_reason": reason}), component, int(group_id)),
+        )
+        return int(cur.rowcount or 0)
 
 
 def has_group_admin_permission(conn: Any, group_id: int) -> bool:
@@ -363,22 +376,23 @@ def enqueue_action(
                 raise PermissionError("bot is not a joined admin/owner of this group")
             if not get_group_publication_authorization(conn, component, gid):
                 raise PermissionError("group publication is not authorized")
-    # Idempotency: do not queue duplicate pending actions. This is a read-then-
-    # insert check (not a cross-process transaction); completed/error actions
-    # may be queued again.
-    existing = conn.execute(
-        "SELECT id FROM managed_link_actions WHERE component=? AND action=? "
-        "AND COALESCE(group_id, 0)=COALESCE(?, 0) AND status IN ('pending','processing') "
-        "ORDER BY id DESC LIMIT 1",
-        (component, action, group_id),
-    ).fetchone()
-    if existing:
-        return int(existing["id"])
-    cur = conn.execute(
-        "INSERT INTO managed_link_actions (component, action, group_id) VALUES (?, ?, ?)",
-        (component, action, group_id),
-    )
-    return int(getattr(cur, "lastrowid", 0) or 0)
+    # Idempotency: duplicate pending/processing actions return the existing
+    # id. The transaction plus SQLite BEGIN IMMEDIATE serialize concurrent
+    # enqueues within a deployment; completed/error actions may be queued again.
+    with db_layer.transaction(conn):
+        existing = conn.execute(
+            "SELECT id FROM managed_link_actions WHERE component=? AND action=? "
+            "AND COALESCE(group_id, 0)=COALESCE(?, 0) AND status IN ('pending','processing') "
+            "ORDER BY id DESC LIMIT 1",
+            (component, action, group_id),
+        ).fetchone()
+        if existing:
+            return int(existing["id"])
+        cur = conn.execute(
+            "INSERT INTO managed_link_actions (component, action, group_id) VALUES (?, ?, ?)",
+            (component, action, group_id),
+        )
+        return int(getattr(cur, "lastrowid", 0) or 0)
 
 
 def list_managed_links(

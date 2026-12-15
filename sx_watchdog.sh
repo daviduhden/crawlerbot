@@ -194,9 +194,11 @@ chk_crawler
 chk_webui
 chk_disk
 
-# save state (overwrite)
-: >"$STATE_FILE"
-for k in "${!CUR[@]}"; do echo "$k|${CUR[$k]}" >>"$STATE_FILE"; done
+# save state atomically so an interrupted run cannot corrupt prior state
+STATE_TMP="$STATE_FILE.tmp.$$"
+: >"$STATE_TMP"
+for k in "${!CUR[@]}"; do echo "$k|${CUR[$k]}" >>"$STATE_TMP"; done
+mv -f "$STATE_TMP" "$STATE_FILE"
 
 # first run: one-shot confirmation that the monitor is alive
 if [ "$FIRST_RUN" = "1" ]; then
@@ -236,4 +238,14 @@ $STATS" "low" "bar_chart"
 fi
 
 log "cycle completed: $(for k in "${!CUR[@]}"; do printf '%s=%s ' "$k" "${CUR[$k]%%|*}"; done)"
+# Bound the local run log (best effort) so cron never grows it without limit.
+if [ -f "$LOG" ]; then
+	if [ "$(wc -c <"$LOG" 2>/dev/null || echo 0)" -gt 262144 ]; then
+		if tail -n 500 "$LOG" >"$LOG.tmp.$$" 2>/dev/null; then
+			mv -f "$LOG.tmp.$$" "$LOG" 2>/dev/null || rm -f "$LOG.tmp.$$" 2>/dev/null
+		else
+			rm -f "$LOG.tmp.$$" 2>/dev/null
+		fi
+	fi
+fi
 exit 0

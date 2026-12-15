@@ -5,21 +5,35 @@
 `sources/simplex-chat.lock` and `sources/simplexmq.lock` record official URL,
 branch, full 40-hex commit, version, snapshot date and dependency pin. Current
 pinned snapshots:
-- simplex-chat `93d90fa1555a1a34fab40f4bd12aacbfe7a3a714` (v7.2.0.0, master,
-  2026-12-15) — `cabal.project` pins simplexmq commit
-  `81da81c90c2c6889937968bcce7d90b324b7d2f8`.
-- simplexmq `81da81c90c2c6889937968bcce7d90b324b7d2f8` (v7.2.0.0, master,
-  2026-12-12).
+- simplex-chat `abff4f5eae92cae39eaaca393a07462d74da7f12` (v7.2.0.0,
+  branch `master-914`, 2026-12-15) — the upstream GHC 9.14.2 line, whose
+  `cabal.project` pins simplexmq commit
+  `ab2e289de9d02ca229c26c05df2660c3075819e6`.
+- simplexmq `ab2e289de9d02ca229c26c05df2660c3075819e6` (v7.2.0.0, master,
+  2026-12-15) — upstream commit "core: build with GHC 9.14.2 only (#2116)".
+  It requires GHC 9.14.2 and Cabal 3.16.1.0 (base 4.22, bytestring 0.12,
+  containers 0.8, filepath 1.5, template-haskell 2.24, text 2.1, time 1.15),
+  uses `index-state: 2026-11-28`, and pins updated dependency forks in
+  `cabal.project` (aeson `ffd6c0d8`, hs-socks `d57ec130`, wai `5642f69c`,
+  cborg/serialise `60b6b2fe`, and postgresql-simple `b82b7742` with the base
+  4.22 bounds needed for GHC 9.14). The update brings upstream TLS 2.6,
+  crypton/x509 dependency updates and TCP_NODELAY changes; SimpleX CLI command
+  syntax remains compatible with the crawlerbot command builders.
 
 `scripts/ci/verify-sources.py` verifies the `source-repository-package` tag
 matches the manifest before building; incompatible pairs are rejected.
+`scripts/ci/build-simplex-source.sh` also fails fast unless GHC 9.14.2 and
+Cabal 3.16.1.0 are the active toolchain.
 
 ## Docker build
 
 `Dockerfile.simplex-cli` is multi-stage Ubuntu 24.04:
-1. Install pinned GHCUP (SHA-256 verified), GHC 9.6.3 and Cabal 3.10.2.0.
+1. Install pinned GHCUP 0.2.6.2 (SHA-256 verified), GHC 9.14.2 and Cabal
+   3.16.1.0 from the pinned GHCUP metadata commit
+   `a87e777ade5764a1edffa5626b1a60b9ea63edef` (which contains those downloads).
 2. Fetch both commits with `git fetch --depth 1 <sha>` (no floating refs),
-   verify simplexmq pin. Default build compiles upstream SQLite/SQLCipher
+   initialize the pinned submodules (`git submodule update --init --recursive
+   --depth 1`), and verify the simplexmq pin. Default build compiles upstream SQLite/SQLCipher
    (`--constraint 'direct-sqlcipher +openssl' exe:simplex-chat`); optional
    PostgreSQL builds use build arg `SIMPLEX_CLIENT_BACKEND=postgres`
    (`+client_postgres` constraints).
@@ -33,27 +47,35 @@ matches the manifest before building; incompatible pairs are rejected.
 ## CI build
 
 `.github/workflows/ci.yml` is manual-only (`workflow_dispatch` is its sole
-trigger). Job `build-simplex` installs GHC/Cabal on `ubuntu-latest`, runs
-`scripts/ci/build-simplex-source.sh`, builds
-`simplex-chat` with the default SQLite/SQLCipher store and `simplexmq
-smp-server` with `+server_postgres`, verifies versions/commit/backend metadata
-and uploads short-lived artifacts without publishing releases/images.
-`simplex-integration` runs an isolated SQLite/SQLCipher smoke test (including
-SQLCipher key handling and identity persistence) using a dummy localhost SMP
-address only. The `unit-tests` and `postgres-integration` jobs exercise the
-bot with both SQLite and optional PostgreSQL.
+trigger). Job `build-simplex` is a matrix over `sqlite` and `postgres`: it
+installs GHC 9.14.2/Cabal 3.16.1.0 on `ubuntu-latest` from the pinned GHCUP
+metadata commit, runs `scripts/ci/build-simplex-source.sh`,
+builds `simplex-chat` with the selected client store and `simplexmq smp-server`
+with `+server_postgres`, verifies versions/commit/backend metadata and uploads
+short-lived artifacts without publishing releases/images. The Cabal cache key
+includes the lock files, toolchain versions and build script. `simplex-integration`
+runs an isolated SQLite/SQLCipher smoke test (including SQLCipher key handling
+and identity persistence) using a dummy localhost SMP address only;
+`simplex-integration-postgres` runs the equivalent restart/identity smoke test
+against a disposable PostgreSQL service for the `+client_postgres` build. The
+`unit-tests` and `postgres-integration` jobs exercise the bot with both SQLite
+and optional PostgreSQL.
 
 ## Updating snapshots
 
 Use `./update-simplex.sh --check/--update/--build`: manifests only change on
 explicit update after compatibility check; backups stored under
-`sources/backups/`; builds use immutable commits. Never claim a version is
-latest without querying upstream; never substitute prebuilt binaries.
+`sources/backups/`; builds use immutable commits. `--check` and default
+`--update` follow the official upstream branches recorded in the lock manifests
+(currently `master-914` for simplex-chat and `master` for simplexmq), and
+`--update` accepts explicit commits/branch names while refusing incompatible
+pairs. Never claim a version is latest without querying upstream; never
+substitute prebuilt binaries.
 
 Limitations: builds/downloads require network access to official GitHub and
 Hackage/Cabal sources; optional PostgreSQL CLI builds use the same Dockerfile
-build arg. Manual CI validates default SQLite/SQLCipher compilation and bot
-tests with SQLite and PostgreSQL, while full runtime SimpleX protocol behavior
-still requires future isolated integration tests in manual CI. Do not run tests
-locally. See
+build arg. Manual CI validates SQLite/SQLCipher and PostgreSQL SimpleX client
+compilation/smoke tests plus bot tests with SQLite and PostgreSQL, while full
+runtime SimpleX protocol behavior still requires future isolated integration
+tests in manual CI. Do not run tests locally. See
 `AGENTS.md` and `.agents/skills/simplex-upstream/SKILL.md`.

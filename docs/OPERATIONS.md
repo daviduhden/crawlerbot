@@ -37,12 +37,17 @@ building/starting; existing SQLite identities are not converted automatically.
 
 ```bash
 ./update-simplex.sh --show
-./update-simplex.sh --check      # queries official master branches
+./update-simplex.sh --check      # queries branches recorded in the lock manifests
 ./update-simplex.sh --update     # refuses incompatible commit pairs
 ./update-simplex.sh --build      # rebuild images + recreate CLI pair safely
 ```
 
-`--update` preserves backups in `sources/backups/`. `--build` stops bots,
+The current manifests follow the upstream GHC 9.14.2 line: simplex-chat
+branch `master-914` paired with simplexmq commit `ab2e289de9d02ca229c26c05df2660c3075819e6`.
+Source builds require GHC 9.14.2 and Cabal 3.16.1.0 (GHCUP metadata is pinned
+in `Dockerfile.simplex-cli` and CI). `--update` preserves backups in
+`sources/backups/` and refuses pairs where simplex-chat's `cabal.project` does
+not pin the selected simplexmq commit. `--build` stops bots,
 recreates only CLI containers, waits for ports and restarts bots; SQLite files,
 optional PostgreSQL data and identity data are never removed. Roll back by
 restoring manifests from `sources/backups/` and rebuilding.
@@ -57,7 +62,10 @@ Treat as secrets:
   `simplex_frontend`) — PostgreSQL is not SQLCipher-encrypted at rest by
   default; use encrypted storage/backups and host disk encryption.
 - `secrets/` — optional PostgreSQL and dashboard passwords.
-- `bot-data/exports`, `bot-data/avatars`, `simplex-data*/files` — files.
+- `bot-data/exports`, `bot-data/avatars`, `bot-data/media-host`,
+  `bot-data/captcha_captures`, `simplex-data*/files` — files. `MEDIA_RETENTION_DAYS`
+  and `CAPTCHA_RETENTION_DAYS` prune old media/captcha copies; `/source` and
+  export temp files follow `EXPORT_MAX_AGE_HOURS`.
 
 ```bash
 # Default SQLite/SQLCipher backup (stop stack first)
@@ -78,9 +86,16 @@ and are not auto-converted to PostgreSQL (see `docs/MIGRATION.md`).
   pair only if unhealthy after checks and verifies recovery.
 - `sx_watchdog.sh`: alert-only container/health/log/disk monitor with optional
   ntfy topic/URL/proxy; no destructive action.
-- CLI entrypoint: Tor readiness (and optional PostgreSQL readiness when
-  enabled), graceful TERM, backoff restarts, and stops the CLI on Tor loss or
-  enabled PostgreSQL loss. No journal/WAL deletion or SQL DB edits.
+- CLI entrypoint: validates numeric/backend options, waits for Tor (and
+  optional PostgreSQL when enabled), forces `--socks-mode always` and
+  `--smp-proxy-fallback no`, handles TERM gracefully, applies backoff restarts,
+  and stops the CLI on Tor loss or enabled PostgreSQL loss. No journal/WAL
+  deletion or SQL DB edits. The scraper CLI shares only `bot-data/exports`,
+  not crawler.db/avatars/media.
+- CLI command compatibility: pinned SimpleX 7.2 uses `/_delete item <ref> <id>
+  internal` (not legacy `_delete_chat_item`), `/_join #<gid>`, structured
+  `/_send ... json` payloads, and `/_create user <NewUser JSON>`. Verify against
+  the pinned snapshot before upgrades; `ws_check.sh` probes `/user`.
 - Dashboard `/api/health` reports DB health only; container introspection is
   intentionally disabled (no Podman socket).
 - Logs are bounded/rotated; private message content and links are redacted.
@@ -103,7 +118,7 @@ and are not auto-converted to PostgreSQL (see `docs/MIGRATION.md`).
    profile startup in a lab.
 3. Verify SimpleX CLI SQLite/SQLCipher and optional PostgreSQL schema
    creation/migrations, identity/address persistence across container recreate,
-   WS events/commands and `_delete_chat_item` against the pinned snapshot.
+   WS events/commands and `/_delete item ... internal` against the pinned snapshot.
 4. Verify managed address/group link actions against CLI JSON responses and
    permission errors; confirm no automatic regeneration after revocation.
 5. Verify SQLite->PostgreSQL migration on synthetic data, idempotence,

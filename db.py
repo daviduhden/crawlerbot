@@ -15,10 +15,12 @@ statements remain parameterized; no user data is interpolated into SQL.
 
 from __future__ import annotations
 
+import contextlib
 import os
 import re
 import sqlite3
 import threading
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -339,7 +341,9 @@ def _rewrite_placeholders(sql: str, has_params: bool) -> str:
     return "".join(out)
 
 
-def translate_sql(sql: str, has_params: bool = False) -> str:
+def translate_sql(
+    sql: str, has_params: bool = False, *, add_returning: bool = True
+) -> str:
     """Translate SQLite-flavored DML to PostgreSQL.
 
     Public for static tests; keeps queries parameterized. Handles the
@@ -349,7 +353,8 @@ def translate_sql(sql: str, has_params: bool = False) -> str:
     known serial tables. This is a targeted statement rewriter, not a SQL
     parser; continuation/complex expressions and already-quoted identifiers
     are rewritten by simple pattern matching. ``None`` is returned unchanged
-    and blank input returns the original string.
+    and blank input returns the original string. ``add_returning=False`` is
+    used for executemany batches where a RETURNING clause is not meaningful.
     """
     if sql is None:
         return sql
@@ -377,7 +382,9 @@ def translate_sql(sql: str, has_params: bool = False) -> str:
     # Ask PostgreSQL to return the serial id for INSERTs so existing code that
     # relies on cursor.lastrowid keeps working. PGConnection consumes this row
     # to populate lastrowid; callers should not also fetch it from the cursor.
-    if re.match(r"(?is)^\s*INSERT\s+INTO\s+([A-Za-z_][A-Za-z0-9_]*)", stripped):
+    if add_returning and re.match(
+        r"(?is)^\s*INSERT\s+INTO\s+([A-Za-z_][A-Za-z0-9_]*)", stripped
+    ):
         m = re.match(r"(?is)^\s*INSERT\s+INTO\s+([A-Za-z_][A-Za-z0-9_]*)", stripped)
         table = m.group(1).lower() if m else ""
         if table in _SERIAL_ID_TABLES and "RETURNING" not in stripped.upper():
@@ -437,8 +444,41 @@ class PGConnection:
         self._conn = conn
         self._pool_ref = pool_ref
         self._closed = False
+        self._tx_depth = 0
         self._total_changes = 0
         self.row_factory = None
+
+    @contextlib.contextmanager
+    def transaction(self) -> Iterator[PGConnection]:
+        """Group statements in a real transaction on this pooled connection.
+
+        psycopg connections run in autocommit mode by default so read-only
+        calls never hold a transaction open. This context manager explicitly
+        starts BEGIN / COMMIT (or ROLLBACK on failure) only for multi-statement
+        write operations. Nested calls reuse the outer transaction.
+        """
+        if self._closed:
+            raise sqlite3.ProgrammingError("Cannot operate on a closed database.")
+        if self._tx_depth > 0:
+            self._tx_depth += 1
+            try:
+                yield self
+            finally:
+                self._tx_depth -= 1
+            return
+        self._tx_depth = 1
+        try:
+            with self._conn.transaction():
+                yield self
+        finally:
+            self._tx_depth = 0
+
+    def __del__(self) -> None:
+        # Best-effort safety net for a missed close: return the pooled
+        # connection instead of leaking a pool slot. Explicit close remains
+        # the normal path.
+        with contextlib.suppress(OSError, RuntimeError, sqlite3.Error):
+            self.close()
 
     @property
     def total_changes(self) -> int:
@@ -475,7 +515,9 @@ class PGConnection:
             if isinstance(params, (tuple, list))
             else params is not None
         )
-        translated = translate_sql(sql, has_params=bool(has_params))
+        translated = translate_sql(
+            sql, has_params=bool(has_params), add_returning=not many
+        )
         try:
             cur = self._conn.cursor()
             if many:
@@ -493,7 +535,7 @@ class PGConnection:
             if rc > 0:
                 self._total_changes += rc
             lastrowid = None
-            if re.search(r"(?is)\bRETURNING\s+id\s*$", translated):
+            if not many and re.search(r"(?is)\bRETURNING\s+id\s*$", translated):
                 # Consume the RETURNING row to emulate lastrowid; the same row
                 # is no longer available to fetchone() on the returned cursor.
                 row = cur.fetchone()
@@ -607,6 +649,37 @@ def _get_pool():
         return pool
 
 
+@contextlib.contextmanager
+def transaction(conn: Any) -> Iterator[Any]:
+    """Run a multi-statement write atomically on either supported backend.
+
+    SQLite connections are opened in autocommit mode, so ``BEGIN IMMEDIATE``
+    is issued for the critical section (write lock acquired up front) and
+    committed/rolled back on exit. PostgreSQL pooled connections use an
+    explicit transaction on the underlying psycopg connection. If the caller
+    is already inside a SQLite transaction the outer transaction is reused,
+    matching PostgreSQL's nested-reuse behavior.
+    """
+    if isinstance(conn, PGConnection):
+        with conn.transaction():
+            yield conn
+        return
+    if isinstance(conn, sqlite3.Connection):
+        if conn.in_transaction:
+            yield conn
+            return
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            yield conn
+        except BaseException:
+            conn.rollback()
+            raise
+        else:
+            conn.commit()
+        return
+    yield conn
+
+
 def connect(*, osint: bool = False) -> Any:
     """Return a DB connection for the configured backend.
 
@@ -642,13 +715,12 @@ def ensure_migrations() -> None:
 
     Safe for concurrent startup of scraper, frontend, and web containers.
     Migrations are applied in sorted filename order and recorded in
-    ``schema_migrations``. The advisory lock is held on one pooled connection
-    for the whole run, but connections are autocommit: each statement commits
-    immediately and there is no transaction spanning a migration file. A
-    failure mid-file can therefore leave earlier statements applied while the
-    version remains unrecorded; migrations are expected to be idempotent
-    (``IF NOT EXISTS``/``OR REPLACE``). The in-process ``_MIGRATIONS_DONE``
-    memo skips repeat calls until ``close_pool()`` resets it.
+    ``schema_migrations``. A session-level advisory lock is held on one pooled
+    connection for the whole run. Each migration file and its
+    ``schema_migrations`` record run inside one explicit transaction; a
+    failure rolls the whole file back and leaves it unrecorded (migrations
+    should still remain idempotent). The in-process ``_MIGRATIONS_DONE`` memo
+    skips repeat calls until ``close_pool()`` resets it.
     """
     global _MIGRATIONS_DONE
     if BACKEND != "postgres":
@@ -690,13 +762,15 @@ def ensure_migrations() -> None:
                         if version in applied:
                             continue
                         sql_text = path.read_text(encoding="utf-8")
-                        # psycopg executes multi-statement migration files as
-                        # a simple query; each statement still auto-commits.
-                        cur.execute(sql_text)
-                        cur.execute(
-                            "INSERT INTO schema_migrations (version) VALUES (%s) ON CONFLICT DO NOTHING",
-                            (version,),
-                        )
+                        # Apply each versioned migration and its version record
+                        # atomically: a failure rolls the whole file back so a
+                        # partially applied migration is never marked current.
+                        with conn.transaction():
+                            cur.execute(sql_text)
+                            cur.execute(
+                                "INSERT INTO schema_migrations (version) VALUES (%s) ON CONFLICT DO NOTHING",
+                                (version,),
+                            )
                         applied.add(version)
                 finally:
                     cur.execute(

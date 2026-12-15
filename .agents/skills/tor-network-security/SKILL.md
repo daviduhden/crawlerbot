@@ -11,6 +11,9 @@ fetches/notifications or healthchecks.
 ## Procedure
 1. Verify only `tor` attaches to `egress`; SimpleX CLIs attach only internal
    networks; bots share CLI netns; optional PostgreSQL/web networks are internal.
+   The scraper CLI mounts only `bot-data/exports` (handoff/zombie flags), never
+   the full `bot-data` directory; entrypoint passes explicit `--socks-mode
+   always` and `--smp-proxy-fallback no` with fail-closed Tor/PostgreSQL gates.
 2. Ensure CLI DNS points to Tor DNSPort and Postgres uses internal IP/static
    mapping; verify no leak via local resolver.
 3. Entrypoint waits for Tor (and optional PostgreSQL when enabled) and stops
@@ -36,3 +39,16 @@ Tor is down; DNS resolver is Tor; all services reach only intended networks.
 ## Limitations
 Actual runtime routing and Tor startup need integration validation. See
 `docs/ARCHITECTURE.md`, `docs/SECURITY.md`.
+
+## Maintenance & Continuous Learning
+
+Before completing a change in this scope, re-read this skill, the root
+`AGENTS.md` and any affected sibling skills. When compose networks, DNS/proxy flags, entrypoint Tor checks or external fetch/notification paths change, update this skill and `docs/ARCHITECTURE.md`/`docs/SECURITY.md`. Remove stale guidance and
+avoid duplicating rules owned by another skill. Report the reviewed and updated
+instruction files in the final **Agent & Skills Synchronization** summary.
+
+Run `perl scripts/validate-agent-knowledge.pl --scope worktree` for local
+changes or `--scope range --base <base-ref> --head HEAD` for committed ranges.
+The structural validator and its contract tests are shared across repositories;
+semantic relevance still requires review. See
+`docs/agent-knowledge-validation.md`.

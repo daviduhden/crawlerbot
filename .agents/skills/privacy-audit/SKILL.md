@@ -15,8 +15,11 @@ member indexing or notification features.
    never log messages, private links, credentials or DMs.
 3. Check exports use explicit allowlists and include only authorized managed
    group links; never include DM/SimpleX DBs/tokens.
-4. Enforce retention (`DM_RETENTION_DAYS`, `OSINT_RETENTION_DAYS`) and
-   subscription deletion (`/notify off all`).
+4. Enforce retention (`DM_RETENTION_DAYS`, `OSINT_RETENTION_DAYS`,
+   `EXPORT_MAX_AGE_HOURS`, `MEDIA_RETENTION_DAYS`, `CAPTCHA_RETENTION_DAYS`) and
+   subscription deletion (`/notify off all`). Do not answer ignored contacts;
+   gate member endpoints on `OSINT_ENABLED`; validate `/source` archives exclude
+   secrets/VCS/DB/key files.
 5. Do not expand correlation of people; hashes are not anonymity.
 
 ## Relevant files
@@ -35,3 +38,16 @@ documented and tested.
 ## Limitations
 Operator policy and legal consent remain deployment responsibilities. See
 `docs/PRIVACY.md`.
+
+## Maintenance & Continuous Learning
+
+Before completing a change in this scope, re-read this skill, the root
+`AGENTS.md` and any affected sibling skills. When data retention, OSINT gates, exports, logging or notification fields change, update this skill and `docs/PRIVACY.md`/`docs/SECURITY.md`. Remove stale guidance and
+avoid duplicating rules owned by another skill. Report the reviewed and updated
+instruction files in the final **Agent & Skills Synchronization** summary.
+
+Run `perl scripts/validate-agent-knowledge.pl --scope worktree` for local
+changes or `--scope range --base <base-ref> --head HEAD` for committed ranges.
+The structural validator and its contract tests are shared across repositories;
+semantic relevance still requires review. See
+`docs/agent-knowledge-validation.md`.
