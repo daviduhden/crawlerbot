@@ -16,7 +16,11 @@ When updating `sources/simplex-chat.lock` / `sources/simplexmq.lock`, changing
    simplexmq commit. Reject incompatible pairs.
 4. Record full commit SHAs, branch, version, snapshot date and dependencies;
    update with `./update-simplex.sh --update` (it refuses incompatible
-   combinations and follows branches recorded in the lock manifests). Keep
+   combinations and follows branches recorded in the lock manifests). If
+   upstream `simplexmq` master has moved ahead but latest simplex-chat's
+   `cabal.project` still pins the previous simplexmq commit, run `--check`,
+   then pass the pinned simplexmq SHA via `--mq-commit` together with the
+   latest simplex-chat SHA; never advance simplexmq independently. Keep
    GHC/Cabal aligned with the pinned simplexmq requirements (current pinned
    commit ab2e289 requires GHC 9.14.2 and Cabal 3.16.1.0, including the pinned
    GHCUP metadata commit in `Dockerfile.simplex-cli` and CI). Prefer an active

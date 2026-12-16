@@ -19,7 +19,7 @@ Guarantees by construction/static review:
   `SIMPLEX_DB_PASSWORD_FILE`). The scraper CLI mounts only `bot-data/exports`
   for handoff/zombie flags, not full bot-data.
 - CLI command syntax matches the pinned SimpleX 7.2 snapshots (`simplex-chat`
-  `f596a3c` / `simplexmq` `ab2e289`, structured `/_delete item`, `/_join
+  `0777fb0` / `simplexmq` `ab2e289`, structured `/_delete item`, `/_join
   #<gid>`, `/_create user` NewUser JSON, `/_send ... json`). Unknown
   events/malformed payloads are ignored defensively; role changes only apply
   when the event member matches the bot's stored member id. The pinned

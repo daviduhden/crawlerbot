@@ -2,9 +2,9 @@
   "name": "simplex-chat",
   "url": "https://github.com/simplex-chat/simplex-chat",
   "branch": "master",
-  "commit": "f596a3cacd06cc4a4dd2e66973d0d368e9fcad65",
+  "commit": "0777fb0d08f1d1f941e0627ecf264905dea097fa",
   "version": "7.2.0.0",
-  "snapshot_date": "2026-12-16T19:55:19Z",
+  "snapshot_date": "2026-12-16T23:54:17Z",
   "runtime_binary": "simplex-chat",
   "cabal_flags": [
     "+client_postgres"

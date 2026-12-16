@@ -72,7 +72,7 @@ semantics and remain bounded/parameterized.
 ## Upstream SimpleX support
 
 At pinned snapshots (GHC 9.14.2 / Cabal 3.16.1.0 line):
-- SimpleX Chat commit `f596a3cacd06cc4a4dd2e66973d0d368e9fcad65` (v7.2.0.0,
+- SimpleX Chat commit `0777fb0d08f1d1f941e0627ecf264905dea097fa` (v7.2.0.0,
   branch `master`) has compile-time flag `client_postgres`. Default builds
   select SQLite/SQLCipher (no flag); optional PostgreSQL builds use
   `SIMPLEX_CLIENT_BACKEND=postgres` with
