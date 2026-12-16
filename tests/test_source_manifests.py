@@ -25,7 +25,7 @@ class SourceManifestTests(unittest.TestCase):
                 manifest.get("branch", ""), r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$"
             )
         self.assertEqual(chat["dependencies"]["simplexmq"]["commit"], mq["commit"])
-        self.assertEqual(chat["branch"], "master-914")
+        self.assertEqual(chat["branch"], "master")
         self.assertTrue(re.search(r"[0-9a-f]{40}", chat["notes"]))
 
     def test_ghc914_toolchain_is_pinned_consistently(self):

@@ -42,8 +42,9 @@ building/starting; existing SQLite identities are not converted automatically.
 ./update-simplex.sh --build      # rebuild images + recreate CLI pair safely
 ```
 
-The current manifests follow the upstream GHC 9.14.2 line: simplex-chat
-branch `master-914` paired with simplexmq commit `ab2e289de9d02ca229c26c05df2660c3075819e6`.
+The current manifests track upstream `master`: simplex-chat commit
+`f596a3cacd06cc4a4dd2e66973d0d368e9fcad65` paired with simplexmq commit
+`ab2e289de9d02ca229c26c05df2660c3075819e6` (GHC 9.14.2 line).
 Source builds require GHC 9.14.2 and Cabal 3.16.1.0 (GHCUP metadata is pinned
 in `Dockerfile.simplex-cli` and CI). `--update` preserves backups in
 `sources/backups/` and refuses pairs where simplex-chat's `cabal.project` does

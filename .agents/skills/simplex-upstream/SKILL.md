@@ -22,6 +22,9 @@ When updating `sources/simplex-chat.lock` / `sources/simplexmq.lock`, changing
    GHCUP metadata commit in `Dockerfile.simplex-cli` and CI). Prefer an active
    exact version; if missing, use the GHCup-managed exact versions via
    `scripts/ci/build-simplex-source.sh` rather than system/Homebrew versions.
+   When an upstream staging branch merges into `master` (such as the
+   simplex-chat GHC 9.14.2 branch merged by commit `676efa9`), change the
+   recorded branch field to `master` and re-run compatibility verification.
 5. Verify the default SQLite/SQLCipher client build (`SIMPLEX_CLIENT_BACKEND=sqlite`,
    `direct-sqlcipher +openssl`), optional `+client_postgres` builds, and
    `+server_postgres` smp-server compilation in CI
@@ -34,6 +37,9 @@ When updating `sources/simplex-chat.lock` / `sources/simplexmq.lock`, changing
    JSON>`, `/_send <ref> json <ComposedMessage[]>`, and `/_show_address`,
    `/_address`, `/_delete_address`, `/_get link`, `/_create link`,
    `/_delete link`. Avoid parsing human-facing text; tolerate unknown events.
+   Pinned simplex-chat (since `676efa9`) also suppresses errors for events of
+   a cancelled file receipt (`SERcvFileNotFoundXFTP`), so keep
+   `rcvFileComplete` handling tolerant of a missing/cancelled local file.
 
 ## Relevant files
 `sources/*.lock`, `Dockerfile.simplex-cli`, `entrypoint-cli.sh`,

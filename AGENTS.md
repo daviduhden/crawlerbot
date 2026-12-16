@@ -98,7 +98,10 @@ telemetry, centralized mandatory services, ads or monetization.
 
 - Update snapshots only with `./update-simplex.sh --update` (explicit,
   compatibility-checked, immutable commits). Never use floating `master`
-  references in builds.
+  references in builds. Keep each lock's recorded branch accurate for
+  `--check`/`--update`; when an upstream staging branch merges into `master`
+  (for example the simplex-chat GHC 9.14.2 branch merged in commit `676efa9`),
+  update the branch field to `master` and re-verify the simplexmq pin.
 - Preserve the simplexmq commit pinned by simplex-chat's `cabal.project`.
   Build the default SQLite/SQLCipher client from source; optional PostgreSQL
   client builds use `+client_postgres`. Upstream supports `+server_postgres`

@@ -4,7 +4,7 @@
   "branch": "master",
   "commit": "ab2e289de9d02ca229c26c05df2660c3075819e6",
   "version": "7.2.0.0",
-  "snapshot_date": "2026-12-15T22:04:55Z",
+  "snapshot_date": "2026-12-16T19:55:19Z",
   "runtime_components": {
     "client_library": {
       "cabal_flags": [

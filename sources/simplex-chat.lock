@@ -1,10 +1,10 @@
 {
   "name": "simplex-chat",
   "url": "https://github.com/simplex-chat/simplex-chat",
-  "branch": "master-914",
-  "commit": "abff4f5eae92cae39eaaca393a07462d74da7f12",
+  "branch": "master",
+  "commit": "f596a3cacd06cc4a4dd2e66973d0d368e9fcad65",
   "version": "7.2.0.0",
-  "snapshot_date": "2026-12-15T22:04:55Z",
+  "snapshot_date": "2026-12-16T19:55:19Z",
   "runtime_binary": "simplex-chat",
   "cabal_flags": [
     "+client_postgres"
@@ -15,5 +15,5 @@
       "commit": "ab2e289de9d02ca229c26c05df2660c3075819e6"
     }
   },
-  "notes": "Upstream master-914 cabal.project pins exact simplexmq commit ab2e289de9d02ca229c26c05df2660c3075819e6 and additional source-repository-package commits for the GHC 9.14.2 / Cabal 3.16.1.0 line; builds use those pinned dependencies unchanged."
+  "notes": "Upstream master cabal.project pins exact simplexmq commit ab2e289de9d02ca229c26c05df2660c3075819e6 and additional source-repository-package commits for the GHC 9.14.2 / Cabal 3.16.1.0 line; builds use those pinned dependencies unchanged."
 }

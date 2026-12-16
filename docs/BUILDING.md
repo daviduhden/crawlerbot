@@ -5,12 +5,16 @@
 `sources/simplex-chat.lock` and `sources/simplexmq.lock` record official URL,
 branch, full 40-hex commit, version, snapshot date and dependency pin. Current
 pinned snapshots:
-- simplex-chat `abff4f5eae92cae39eaaca393a07462d74da7f12` (v7.2.0.0,
-  branch `master-914`, 2026-12-15) — the upstream GHC 9.14.2 line, whose
-  `cabal.project` pins simplexmq commit
-  `ab2e289de9d02ca229c26c05df2660c3075819e6`.
+- simplex-chat `f596a3cacd06cc4a4dd2e66973d0d368e9fcad65` (v7.2.0.0,
+  branch `master`, 2026-12-16) — current upstream master head (UI read-more
+  change after the GHC 9.14.2 core merge `676efa9`); its `cabal.project`
+  continues to pin simplexmq commit
+  `ab2e289de9d02ca229c26c05df2660c3075819e6`. The GHC 9.14.2 line also fixes
+  cancelled XFTP file-receipt event handling (`processAgentMsgRcvFile` ignores
+  a missing cancelled file) without changing crawlerbot's CLI command syntax.
 - simplexmq `ab2e289de9d02ca229c26c05df2660c3075819e6` (v7.2.0.0, master,
-  2026-12-15) — upstream commit "core: build with GHC 9.14.2 only (#2116)".
+  2026-12-15) — current upstream master head, commit "core: build with GHC
+  9.14.2 only (#2116)".
   It requires GHC 9.14.2 and Cabal 3.16.1.0 (base 4.22, bytestring 0.12,
   containers 0.8, filepath 1.5, template-haskell 2.24, text 2.1, time 1.15),
   uses `index-state: 2026-11-28`, and pins updated dependency forks in
@@ -70,9 +74,8 @@ Use `./update-simplex.sh --check/--update/--build`: manifests only change on
 explicit update after compatibility check; backups stored under
 `sources/backups/`; builds use immutable commits. `--check` and default
 `--update` follow the official upstream branches recorded in the lock manifests
-(currently `master-914` for simplex-chat and `master` for simplexmq), and
-`--update` accepts explicit commits/branch names while refusing incompatible
-pairs. Never claim a version is latest without querying upstream; never
+(both locks track `master`), and `--update` accepts explicit commits/branch
+names while refusing incompatible pairs. Never claim a version is latest without querying upstream; never
 substitute prebuilt binaries.
 
 Limitations: builds/downloads require network access to official GitHub and
