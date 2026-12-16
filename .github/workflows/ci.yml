@@ -133,26 +133,12 @@ jobs:
       - name: Run unit tests
         run: python -m unittest discover -s tests -p 'test_*.py' -v
 
-  # PostgreSQL migration/integration tests against an ephemeral service
-  # container with test-only credentials (discarded when the job ends; never
-  # reaches operator databases). Port 5432 is exposed only on the runner.
+  # PostgreSQL migration/integration tests against the runner's preinstalled
+  # local PostgreSQL service with ephemeral test-only credentials (never
+  # operator databases and no external image pull).
   postgres-integration:
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    services:
-      postgres:
-        image: postgres:17-alpine
-        env:
-          POSTGRES_USER: postgres
-          POSTGRES_PASSWORD: postgres_test_password
-          POSTGRES_DB: crawlerbot_test
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U postgres -d crawlerbot_test"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 12
     env:
       CRAWLER_DB_BACKEND: postgres
       CRAWLER_DATABASE_URL: postgresql://postgres:postgres_test_password@127.0.0.1:5432/crawlerbot_test
@@ -169,6 +155,18 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           python -m pip install -r requirements.txt -r requirements-web.txt
+      - name: Start local PostgreSQL
+        run: |
+          sudo systemctl start postgresql.service
+          for _ in $(seq 1 30); do
+            if pg_isready -h 127.0.0.1 -p 5432 >/dev/null 2>&1; then break; fi
+            sleep 1
+          done
+          pg_isready -h 127.0.0.1 -p 5432
+          sudo -u postgres psql -v ON_ERROR_STOP=1 -c "ALTER USER postgres WITH PASSWORD 'postgres_test_password';"
+          if [ "$(sudo -u postgres psql -tAc "SELECT 1 FROM pg_database WHERE datname='crawlerbot_test'")" != "1" ]; then
+            sudo -u postgres createdb crawlerbot_test
+          fi
       - name: PostgreSQL migrations and integration tests
         run: python -m unittest tests.test_postgres_integration -v
       - name: PostgreSQL bot integration tests
@@ -285,25 +283,11 @@ jobs:
         run: bash scripts/ci/test-simplex-local.sh
 
   # Optional PostgreSQL client-store build and isolated restart/identity smoke
-  # test against a disposable ephemeral service container.
+  # test against the runner's preinstalled local PostgreSQL service.
   simplex-integration-postgres:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     needs: build-simplex
-    services:
-      postgres:
-        image: postgres:17-alpine
-        env:
-          POSTGRES_USER: postgres
-          POSTGRES_PASSWORD: postgres_test_password
-          POSTGRES_DB: simplex_test
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U postgres -d simplex_test"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 12
     steps:
       - name: Checkout repository
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
@@ -323,6 +307,18 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libpq5 libgmp10 zlib1g libssl3 libnuma1 libffi8 libsqlite3-0
           python -m pip install websockets==12.0
+      - name: Start local PostgreSQL
+        run: |
+          sudo systemctl start postgresql.service
+          for _ in $(seq 1 30); do
+            if pg_isready -h 127.0.0.1 -p 5432 >/dev/null 2>&1; then break; fi
+            sleep 1
+          done
+          pg_isready -h 127.0.0.1 -p 5432
+          sudo -u postgres psql -v ON_ERROR_STOP=1 -c "ALTER USER postgres WITH PASSWORD 'postgres_test_password';"
+          if [ "$(sudo -u postgres psql -tAc "SELECT 1 FROM pg_database WHERE datname='simplex_test'")" != "1" ]; then
+            sudo -u postgres createdb simplex_test
+          fi
       - name: Run isolated SimpleX PostgreSQL smoke test
         env:
           SIMPLEX_BIN: ${{ runner.temp }}/simplex-out/simplex-chat

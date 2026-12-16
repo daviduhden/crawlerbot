@@ -16,8 +16,10 @@ failures.
    automatic triggers. Pin every external action to a full commit SHA with a
    version comment; set `permissions: contents: read`, concurrency cancellation
    and timeouts.
-3. Never embed production secrets or echo secrets; use disposable service
-   containers/ephemeral passwords and permissions only.
+3. Never embed production secrets or echo secrets; use ephemeral test-only
+   passwords and either disposable service containers or the runner's
+   preinstalled PostgreSQL service with local-only credentials. Avoid
+   unnecessary external image pulls that can fail on registry authentication.
 4. Build SimpleX from pinned source manifests; install the required GHC/Cabal
    versions (currently GHC 9.14.2 / Cabal 3.16.1.0) from pinned, checksummed
    GHCUP metadata in a controlled step and include toolchain versions in the

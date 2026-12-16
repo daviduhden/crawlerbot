@@ -64,9 +64,10 @@ includes the lock files, toolchain versions and build script. `simplex-integrati
 runs an isolated SQLite/SQLCipher smoke test (including SQLCipher key handling
 and identity persistence) using a dummy localhost SMP address only;
 `simplex-integration-postgres` runs the equivalent restart/identity smoke test
-against a disposable PostgreSQL service for the `+client_postgres` build. The
-`unit-tests` and `postgres-integration` jobs exercise the bot with both SQLite
-and optional PostgreSQL.
+against the runner's preinstalled local PostgreSQL service using ephemeral
+test-only credentials for the `+client_postgres` build (avoiding external
+container image pulls). The `unit-tests` and `postgres-integration` jobs
+exercise the bot with both SQLite and optional PostgreSQL.
 
 ## Updating snapshots
 
