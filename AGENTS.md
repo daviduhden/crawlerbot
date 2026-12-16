@@ -17,14 +17,23 @@ telemetry, centralized mandatory services, ads or monetization.
   databases.
 - `db.py`: SQLite/SQLCipher default backend and optional PostgreSQL backend;
   SQL translation and optional versioned migrations in `migrations/postgres/`.
-- `managed_links.py`: permanent address and reusable group link persistence
-  and action orchestration using only official SimpleX CLI commands.
+- `community_model.py`: shared group/channel/unknown model, join-role matrix
+  (`member`/`observer`/`contributor`), CLI role mapping, search filters and
+  publication policy (authorized public links only; channel `contributor`
+  requires an extra explicit contributor consent).
+- `managed_links.py`: permanent address and reusable community (group or
+  channel) link persistence, discovery provenance, multi-link relation,
+  conflict-safe rotation/role actions and publication policy using only
+  official SimpleX CLI commands.
 - `i18n.py`, `locales/`: centralized localization (`en-US`, `es-ES`,
   `ru-RU`, `zh-Hans`).
 - `simplex_link_parser.py`: untrusted link extraction/validation.
 - `podman-compose.yml`, `Dockerfile*`, `postgres/init/`, `secrets/`:
   rootless Podman topology, SQLite/SQLCipher default with optional PostgreSQL
   profile, SimpleX isolation and Tor-only network.
+- `migrations/postgres/`: versioned schema including `005` community types,
+  join roles, link provenance/verification/availability and multi-link
+  constraints; keep SQLite startup migrations and PostgreSQL parity aligned.
 - `sources/simplex-chat.lock`, `sources/simplexmq.lock`: immutable source pins.
 - `scripts/`, `entrypoint-cli.sh`, `update-simplex.sh`, `setup.sh`:
   administration and recovery. `tests/`, `.github/workflows/ci.yml`: validation.
@@ -88,8 +97,25 @@ telemetry, centralized mandatory services, ads or monetization.
 ## Invitations and i18n
 
 - Managed links live in `managed_links`; explicit operator authorization lives
-  in `managed_group_publications`; CLI operations are asynchronous requests in
-  `managed_link_actions`. Keep operations idempotent and audit-friendly.
+  in `managed_group_publications` and per-link publication/contributor flags;
+  CLI operations are asynchronous requests in `managed_link_actions`. Keep
+  operations idempotent and audit-friendly.
+- Channels are supported communities: channel links use `/c#` and join roles
+  `observer` (default) or `contributor` (CLI role `member`; requires explicit
+  per-link contributor publication consent in addition to publication
+  authorization). Groups use `member` (default) or `observer`; unknown
+  communities never auto-publish. Discovered links are stored unpublished with
+  unknown role. One active managed link per identity/community is enforced in
+  application logic with conflict errors and explicit `set_group_link_role` /
+  `rotate_group_link` actions (never silent replacement/revocation or consent
+  transfer across links/type changes).
+- Bot search accepts `type:group|channel|unknown` and
+  `role:member|observer|contributor|unknown` filters over authorized public
+  links only, including grouped boolean queries; `/groups`, `/channels`,
+  `/new groups|channels` and `/hot groups|channels` expose the same policy.
+  Public exports (`crawlerbot-groups-export` v2), notifications, rankings and
+  dashboard/public APIs exclude private, revoked and unauthorized contributor
+  links; channel subscriber counts use `publicMemberCount` when available.
 - Add user-facing strings to all four catalogs with matching placeholders.
   Never store translated command names; keep `/language` and command names
   language-independent. Validate catalogs via `i18n.validate_catalogs()`.

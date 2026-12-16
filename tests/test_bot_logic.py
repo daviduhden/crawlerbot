@@ -69,6 +69,12 @@ class BotLogicTests(unittest.TestCase):
         self.assertTrue(bot._row_matches_search(row, "linux OR bsd", None, False))
         self.assertTrue(bot._row_matches_search(row, "linux NOT ubuntu", None, False))
         self.assertTrue(bot._row_matches_search(row, "", "linux arch", False))
+        self.assertTrue(
+            bot._row_matches_search(row, "(linux OR bsd) AND arch", None, False)
+        )
+        self.assertFalse(
+            bot._row_matches_search(row, "(bsd OR plan9) AND arch", None, False)
+        )
 
     def test_search_regex_is_safe(self):
         """Pathological regexes are rejected while simple patterns still match."""
@@ -142,31 +148,132 @@ class BotLogicTests(unittest.TestCase):
         self.assertTrue(all(v >= 0 for v in values))
         self.assertLessEqual(max(values), bot.JOIN_BACKOFF_MAX_SECONDS)
 
-    def test_save_submitted_link_rejects_contact_and_keeps_channel_ignored(self):
-        """Personal contacts are not stored; channels are recorded but not queued."""
+    def test_save_submitted_link_rejects_contact_and_accepts_channel(self):
+        """Personal contacts are rejected; channels queue and stay unpublished."""
         self.assertFalse(
             bot.save_submitted_link(
                 "https://203.0.113.7/a#tAKEesrXArisTK3ZrLzscwahWa_lhZ0Vus3k8dUUd_4",
                 "test",
             )
         )
-        # Channel links may be recorded for visibility but never queued.
-        self.assertTrue(
-            bot.save_submitted_link(
-                "https://smp4.simplex.im/c#abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG",
-                "test",
-            )
+        channel_link = (
+            "https://smp4.simplex.im/c#abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG"
         )
+        self.assertTrue(bot.save_submitted_link(channel_link, "test"))
         conn = bot._connect()
-        n_pending = conn.execute(
-            "SELECT COUNT(*) FROM submitted_links WHERE status='pending'"
-        ).fetchone()[0]
-        n_channel = conn.execute(
-            "SELECT COUNT(*) FROM submitted_links WHERE status='channel_ignored'"
-        ).fetchone()[0]
-        conn.close()
-        self.assertEqual(n_pending, 0)
-        self.assertEqual(n_channel, 1)
+        try:
+            n_pending = conn.execute(
+                "SELECT COUNT(*) FROM submitted_links WHERE link=? AND status='pending'",
+                (channel_link,),
+            ).fetchone()[0]
+            n_ignored = conn.execute(
+                "SELECT COUNT(*) FROM submitted_links WHERE status='channel_ignored'"
+            ).fetchone()[0]
+            managed = conn.execute(
+                "SELECT provenance, publication_authorized, join_role, community_type "
+                "FROM managed_links WHERE short_link=? AND link_type='group'",
+                (channel_link,),
+            ).fetchone()
+        finally:
+            conn.close()
+        self.assertEqual(n_pending, 1)
+        self.assertEqual(n_ignored, 0)
+        self.assertIsNotNone(managed)
+        self.assertEqual(managed["provenance"], "discovered")
+        self.assertEqual(managed["publication_authorized"], 0)
+        self.assertEqual(managed["join_role"], "unknown")
+        self.assertEqual(managed["community_type"], "channel")
+
+    def test_search_type_and_role_use_only_authorized_public_links(self):
+        """Type/role filters ignore unauthorized contributor channel links."""
+        import managed_links
+
+        gid = 880001
+        conn = bot._connect()
+        try:
+            conn.execute("DELETE FROM groups WHERE group_id=?", (gid,))
+            conn.execute(
+                "DELETE FROM managed_links WHERE group_id=? OR full_link LIKE ?",
+                (gid, "%bot-test-channel-role%"),
+            )
+            conn.execute(
+                "DELETE FROM managed_group_publications WHERE group_id=?", (gid,)
+            )
+            conn.commit()
+        finally:
+            conn.close()
+        try:
+            bot.upsert_group(
+                gid,
+                "Community Filter Test",
+                "",
+                "",
+                link="",
+                member_count=12,
+                short_descr="",
+                membership_status="connected",
+                public_group_id="",
+                image_file="",
+                member_role="admin",
+                community_type="channel",
+                member_count_known=True,
+            )
+            conn = bot._connect()
+            try:
+                managed_links.set_group_publication_authorization(
+                    conn, "scraper", gid, True
+                )
+                row = managed_links.record_group_link(
+                    conn,
+                    "scraper",
+                    gid,
+                    {
+                        "full_link": "simplex:/contact#/?g=bot-test-channel-role",
+                        "short_link": "https://smp.example/c#bot-test-channel-role",
+                        "link_id": "bot-test-channel-role-link",
+                        "accept_member_role": "member",
+                    },
+                    community_type="channel",
+                    expected_join_role="contributor",
+                    contributor_publication_authorized=False,
+                )
+                conn.commit()
+            finally:
+                conn.close()
+            rows, total = bot.search_groups(
+                "Community Filter Test type:channel role:contributor", limit=10
+            )
+            self.assertEqual(total, 0)
+            self.assertEqual(rows, [])
+            conn = bot._connect()
+            try:
+                managed_links.set_link_publication_authorization(
+                    conn,
+                    int(row["id"]),
+                    True,
+                    contributor_publication_authorized=True,
+                )
+                conn.commit()
+            finally:
+                conn.close()
+            rows, total = bot.search_groups(
+                "Community Filter Test type:channel role:contributor", limit=10
+            )
+            self.assertGreaterEqual(total, 1)
+            self.assertTrue(any(int(r["group_id"]) == gid for r in rows))
+            rows, total = bot.search_groups(
+                "Community Filter Test type:group", limit=10
+            )
+            self.assertEqual(total, 0)
+        finally:
+            conn = bot._connect()
+            conn.execute("DELETE FROM groups WHERE group_id=?", (gid,))
+            conn.execute("DELETE FROM managed_links WHERE group_id=?", (gid,))
+            conn.execute(
+                "DELETE FROM managed_group_publications WHERE group_id=?", (gid,)
+            )
+            conn.commit()
+            conn.close()
 
     def test_fresh_db_has_retry_columns(self):
         """Fresh-schema initialization includes join retry metadata columns."""

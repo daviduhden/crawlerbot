@@ -2,8 +2,11 @@
 
 ## Data categories and minimization
 
-- Public group metadata: names, descriptions, member counts, activity counts,
-  public group links — indexed for catalog search.
+- Public community metadata: group/channel type, names, descriptions,
+  member/subscriber counts when known, activity counts and authorized public
+  links with explicit join role — indexed for catalog search. Discovered and
+  unpublished links stay internal; channel contributor links additionally need
+  explicit contributor publication consent before any public surface.
 - Private group information, one-time invite links, DMs and member rosters are
   not treated as public authorization. DMs retained for bounded period;
   full member indexing is opt-in OSINT only. Contact profile image data URIs
@@ -33,12 +36,18 @@ opt-in. Leaderboard counts only non-failed submissions to discourage spam.
 ## Exports
 
 `/exportdatabase` and dashboard `/api/exportdatabase` return versioned JSON
-(`format`, `version`, groups with explicit allowlisted fields and links). They
-exclude DMs, member identifiers, internal numeric IDs, timestamps, credentials
-and SimpleX CLI databases; exports include only visible groups and active
-group links explicitly authorized for publication (`managed_links`), with
-group count limits, file permissions 0600, per-user rate limit and stale-file
-pruning.
+(`format`, `version` 2, communities with explicit allowlisted fields:
+`community_type`, name/full_name/bio/description, `member_count` only when
+known, public discovery/update dates and links with URL/community type/join
+role). They exclude DMs, member identifiers, internal numeric IDs, credentials,
+aliases and SimpleX CLI databases; exports include only visible communities and
+active policy-compatible links explicitly authorized for publication
+(`managed_links`), where channel contributor links additionally require
+`contributor_publication_authorized`. Discovered/private/revoked links and
+unauthorized contributor links never appear in exports, search results,
+notifications, rankings or public APIs/QR; notifications require a matching
+authorized public link. Group count limits, file permissions 0600, per-user
+rate limit and stale-file pruning remain in force.
 
 ## Logging and notifications
 

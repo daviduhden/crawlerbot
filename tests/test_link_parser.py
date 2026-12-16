@@ -16,10 +16,12 @@ class LinkParserTests(unittest.TestCase):
         link = "https://203.0.113.7/a#tAKEesrXArisTK3ZrLzscwahWa_lhZ0Vus3k8dUUd_4"
         self.assertEqual(p.extract_simplex_links(link), [])
 
-    def test_channel_link_ignored(self):
-        """/c# channel links are filtered out of group extraction."""
+    def test_channel_link_accepted(self):
+        """/c# channel links are extracted and accepted as community links."""
         link = "https://smp4.simplex.im/c#abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG"
-        self.assertEqual(p.extract_simplex_links(link), [])
+        self.assertEqual(p.extract_simplex_links(link), [link])
+        self.assertEqual(p.validate_group_link(link), link)
+        self.assertEqual(p.classify_link_kind(link), "channel")
 
     def test_glued_prose_trimmed(self):
         """Trailing prose glued to a key/query is trimmed from recovered links."""

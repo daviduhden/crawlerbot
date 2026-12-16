@@ -21,9 +21,15 @@ visibility and control over the crawl.
   `cabal.project`.
 - **Tor-only SimpleX traffic** with fail-closed container networking, Tor DNS,
   and no clearnet fallback.
+- **Community catalog (groups and channels)**: verified group/channel type,
+  explicit join-role policy (`member`/`observer`/`contributor`), multiple
+  links per community, `type:`/`role:` search filters, channel subscriber
+  counts and a groups/channels dashboard view.
 - **Permanent invitations**: stable frontend contact address, QR/text export,
-  explicit operator revocation/rotation, and authorized reusable group links
-  managed only through official SimpleX CLI operations.
+  explicit operator revocation/rotation, and authorized reusable community
+  links managed only through official SimpleX CLI operations. Channel
+  contributor links need explicit additional consent and conflicts/rotations
+  are never silent.
 - **Internationalization**: English (en-US), Spanish (es-ES), Russian
   (ru-RU), Simplified Chinese (zh-Hans) for bot and web UI.
 - **Privacy-first defaults**: OSINT member indexing disabled by default,
@@ -69,12 +75,13 @@ Never expose the dashboard without setting `WEBUI_PASSWORD_FILE` (or
 
 | Command | Description |
 |---|---|
-| `<keyword>` | Search groups (`AND`/`OR`/`NOT`, `"exact phrase"`, `-regex`, `-filterresults`, `-hidedead`) |
-| `/add link` | Submit a group link |
-| `/new`, `/all`, `/next`, `/fastview`, `/hot` | Browse the catalog |
-| `/searchlink link` | Find a group by link (or add it) |
+| `<keyword>` | Search communities (`AND`/`OR`/`NOT` with parentheses, `"exact phrase"`, `type:group\|channel`, `role:member\|observer\|contributor`, `-regex`, `-filterresults`, `-hidedead`) |
+| `/add link` | Submit a group or channel link |
+| `/groups [query]`, `/channels [query]` | Browse or search only groups/channels |
+| `/new [groups\|channels]`, `/all`, `/next`, `/fastview [groups\|channels]`, `/hot [groups\|channels]` | Browse the catalog |
+| `/searchlink link` | Find a community by link (or add it) |
 | `/osint username` | Member search (only with `OSINT_ENABLED=1`) |
-| `/notify query` | Saved search notifications (bounded) |
+| `/notify query` | Saved search notifications with `type:`/`role:` filters, only for matching authorized public links |
 | `/rank`, `/acceptrank`, `/declinerank`, `/setnamerank` | Opt-in leaderboard |
 | `/requestlink` | Get the permanent frontend address |
 | `/exportdatabase` | Versioned public catalog export |

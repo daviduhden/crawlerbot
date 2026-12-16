@@ -62,10 +62,15 @@ configuration. Logs redact messages/private links/DSN/passwords.
 
 ## Invitation permissions
 
-Address/group link operations require explicit admin actions; group link
-creation requires publication authorization and joined admin/owner role plus
-CLI permission enforcement. Revocation never auto-regenerates; private
-invitations never exported/logged.
+Address/community link operations require explicit admin actions; link
+creation requires publication authorization, verified community type/role and
+joined admin/owner role plus CLI permission enforcement. Channel contributor
+links (CLI role `member`) require explicit per-link contributor publication
+consent in addition to publication authorization and are excluded from all
+public surfaces without it. Discovered links stay unpublished/unknown-role,
+link conflicts require explicit role-change/rotation actions, consent never
+transfers across links/community type changes, and revocation never
+auto-regenerates. Private invitations are never exported or logged.
 
 ## Observations and residual risks
 

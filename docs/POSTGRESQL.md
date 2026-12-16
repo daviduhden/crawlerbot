@@ -51,12 +51,20 @@ tables; `executemany` omits `RETURNING id`). Multi-statement writes use
 are versioned, non-destructive, applied per file atomically (file statements
 plus schema_migrations record) under `pg_advisory_lock(hashtext('crawlerbot_migrations'))`.
 Queries avoid SQLite-only `date()`/HAVING aliases and string-to-int CASTs;
-group-graph and rank queries use backend-neutral subqueries.
+group-graph and rank queries use backend-neutral subqueries. Migration `005`
+adds community type and member-count-known columns to `groups`, join role/
+provenance/verification/availability/contributor consent to `managed_links`,
+role/consent columns to `managed_link_actions`, and replaces the single-active-
+link unique index with non-unique query indexes (the one-active-managed-link
+rule is enforced in application logic, allowing multiple discovered links).
+SQLite `init_db()` applies equivalent non-destructive columns/index changes.
 
 ## Search and multilingual text
 
-Group search preserves AND/OR/NOT/exact phrase/filter/ bounded regex semantics
-and Unicode NFKD normalization. PostgreSQL stores original UTF-8 group names
+Community search preserves AND/OR/NOT/parentheses/exact phrase/type:/role:/
+bounded regex semantics and Unicode NFKD normalization; type/role filters only
+consult authorized public links (channel contributor requires explicit extra
+consent). PostgreSQL stores original UTF-8 group names
 and descriptions. CJK/non-Latin segmentation is not assumed from standard
 dictionaries; if FTS/`pg_trgm` is introduced later it must preserve substring
 semantics and remain bounded/parameterized.

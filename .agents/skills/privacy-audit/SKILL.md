@@ -13,8 +13,15 @@ member indexing or notification features.
    member data, operational data, consented publication.
 2. Verify OSINT remains default-off; minimize/redact private identifiers and
    never log messages, private links, credentials or DMs.
-3. Check exports use explicit allowlists and include only authorized managed
-   group links; never include DM/SimpleX DBs/tokens.
+3. Check exports use explicit allowlists (v2 `crawlerbot-groups-export`:
+   community type, name/descriptions, known member count, public dates, link
+   URL/type/join role) and include only active policy-compatible links with
+   publication_authorized. Channel contributor links additionally require
+   contributor_publication_authorized; discovered/private/revoked links and
+   unauthorized contributor links must stay out of search results,
+   notifications, rankings, exports and public APIs/QR. Notifications require
+   a matching authorized public link and per-community deduplication; never
+   include DM/SimpleX DBs/tokens.
 4. Enforce retention (`DM_RETENTION_DAYS`, `OSINT_RETENTION_DAYS`,
    `EXPORT_MAX_AGE_HOURS`, `MEDIA_RETENTION_DAYS`, `CAPTCHA_RETENTION_DAYS`) and
    subscription deletion (`/notify off all`). Do not answer ignored contacts;
@@ -23,12 +30,15 @@ member indexing or notification features.
 5. Do not expand correlation of people; hashes are not anonymity.
 
 ## Relevant files
-`bot.py`, `web_ui.py`, `managed_links.py`, `config.py`, retention/prune code,
-export APIs, `docs/PRIVACY.md`.
+`bot.py`, `web_ui.py`, `community_model.py`, `managed_links.py`,
+`config.py`, retention/prune code, export APIs, `docs/PRIVACY.md`.
 
 ## Mandatory requirements and common errors
-Do not log untrusted content, add trackers/telemetry, expose full links in
-metrics/public exports, or enable OSINT by default. Redact errors before logging.
+Do not log untrusted content, add trackers/telemetry, expose full links or
+unpublished/contributor-unauthorized channel links in results/notifications/
+rankings/exports/public APIs/QR, or enable OSINT by default. Absent channel
+subscriber counts stay `N/A` rather than being fabricated as zero. Redact
+errors before logging.
 
 ## Checks and acceptance
 Static grep for logs/exports, i18n/no-new-tracking review, test fixtures only.

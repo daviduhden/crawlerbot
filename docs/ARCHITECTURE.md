@@ -7,7 +7,7 @@
 | `postgres` | Optional PostgreSQL 17 behind Compose profile `postgres`; separate databases `crawlerbot`, `simplex_scraper`, `simplex_frontend` and least-privilege roles; internal `db` network only |
 | `tor` | Tor SOCKS5 + DNSPort; only container on external `egress`; internal networks `simplex_scraper`/`simplex_frontend` |
 | `simplex-cli` | SimpleX Chat CLI scraper profile built from pinned source; default SQLite/SQLCipher store, optional `+client_postgres`, WS 5225 |
-| `crawler-bot` | `bot.py BOT_ROLE=scraper`; group metadata, link queue, managed group links, OSINT opt-in |
+| `crawler-bot` | `bot.py BOT_ROLE=scraper`; group/channel community metadata, link queue, managed community links/roles, OSINT opt-in |
 | `simplex-cli-frontend` | SimpleX Chat CLI frontend profile; default SQLite/SQLCipher store, optional PostgreSQL, WS 5226 |
 | `crawler-bot-frontend` | `bot.py BOT_ROLE=frontend`; DMs, commands, i18n, permanent address worker, managed link address actions |
 | `web-ui` | FastAPI dashboard on `web` + `db` internal networks, published only `127.0.0.1:8000` |
@@ -55,7 +55,11 @@ required.
   and backend-specific CASTs.
 - `migrations/postgres/001` defines crawlerbot tables; `002` managed links and
   language preference; `003` SQLite-compatible UTC `datetime()/strftime()`
-  functions; `004` managed-link actions and group publication authorization.
+  functions; `004` managed-link actions and group publication authorization;
+  `005` community types/join roles, link provenance/verification/availability,
+  per-link contributor consent and multi-link indexes. All existing SQLite
+  startup migrations are mirrored non-destructively (`ALTER TABLE ... ADD
+  COLUMN` if missing) for SQLite databases.
 - SQLite/SQLCipher is the default (`CRAWLER_DB_BACKEND=sqlite`); PostgreSQL is
   optional (`CRAWLER_DB_BACKEND=postgres`, Compose profile `postgres`).
 - SimpleX Chat/SimpleXMQ manage their own SQLite/SQLCipher files or optional
@@ -66,15 +70,27 @@ required.
   `/_send` JSON); worker factories cover frontend catch-up and scraper
   index/captcha/repair backfill without duplicate concurrent writers.
 
-## Search
+## Communities, search and presentation
 
-Group search keeps existing boolean semantics (`AND`, `OR`, `NOT`, exact
-phrases, bounded regex and filters) in Python over bounded candidate rows
-(`MAX_GROUP_SCAN_ROWS`), with static ReDoS screening. SQLite and PostgreSQL
-store UTF-8 text; Unicode NFKD normalization is used for matching Latin/accented and
-case variants. CJK tokenization is intentionally substring-based unless a
-future FTS dictionary is justified and verified; original group names are never
-translated. All queries are parameterized and bounded.
+Communities are groups (`group`), channels (`channel`) or explicit `unknown`.
+Channel detection uses official `GroupInfo` (`groupProfile.publicGroup.groupType
+== "channel"`), non-relay groups or `groupType == "group"`; unknown/new relay
+types remain unknown. Search keeps boolean semantics (`AND`, `OR`, `NOT`,
+parentheses with `NOT > AND > OR`, exact phrases, bounded regex and flags) in
+Python over bounded candidate rows (`MAX_GROUP_SCAN_ROWS`), plus
+`type:group|channel|unknown` and `role:member|observer|contributor|unknown`
+filters evaluated against authorized public links only. `/groups`, `/channels`,
+`/new groups|channels`, `/hot groups|channels` and `/all`/`/fastview` scope
+expose the same matrix. SQLite and PostgreSQL store UTF-8 text; Unicode NFKD
+normalization is used for matching Latin/accented and case variants. CJK
+tokenization is intentionally substring-based unless a future FTS dictionary
+is justified and verified; original group names are never translated. All
+queries are parameterized and bounded. Result formatting shows community
+type, member/subscriber labels (unknown channel counts as N/A) and only
+publicly authorized links with their explicit join role; notifications require
+a matching authorized public link and deduplicate per community cluster.
+Channel contributor links require both per-link publication authorization and
+explicit contributor consent before appearing in any public surface.
 
 ## Invitations and identity
 
@@ -82,14 +98,24 @@ translated. All queries are parameterized and bounded.
   Existing addresses are recovered unchanged; creation occurs only on explicit
   no-address response or explicit admin action. Address rows are persisted in
   `managed_links` with audit state.
-- Group link operations: `/_get link`, `/_create link`, `/_delete link`.
-  Creation requires an operator `publication_authorized` flag and bot joined
-  admin/owner role; SimpleX CLI enforces role permissions itself.
+- Community link operations: `/_get link #gid`, `/_create link #gid [role]`,
+  `/_set link role #gid <role>`, `/_delete link #gid`. Creation requires an
+  operator `publication_authorized` flag, known community type and bot joined
+  admin/owner role; SimpleX CLI enforces role permissions itself. Group links
+  use default `member`/allowed `member|observer`; channel links default to
+  `observer`/allowed `observer|contributor`, mapping contributor to CLI
+  `member`.
 - Administrative web requests are persisted in `managed_link_actions` and
   executed by the matching bot worker; results never include full private
-  links. Revocation marks links revoked and never auto-regenerates them.
-- Public export/API only includes active managed group links explicitly
-  authorized for publication.
+  links. Conflicts with an existing active managed link require explicit
+  role-change or rotation actions; rotation deletes and recreates with audit
+  revocation of the old row. Revocation marks links revoked and never
+  auto-regenerates them.
+- Public export/API (v2 `crawlerbot-groups-export`) includes community type,
+  aggregate member/subscriber count when known, public dates and only active
+  managed links explicitly authorized for publication; channel contributor
+  requires the additional contributor consent. Discovered/private/revoked
+  links, aliases and internal IDs are excluded.
 
 ## Localization and UI
 

@@ -11,7 +11,10 @@ Workflow:
 1. Stop writes (stop scraper/frontend/web) or use a consistent SQLite backup.
 2. Test first:
    `./migrate_sqlite_to_pg.py --sqlite bot-data/crawler.db --postgres <DSN> --dry-run --report /tmp/migration-plan.json`
-   Inspect tables, row counts, skipped columns and warnings.
+   Inspect tables, row counts, skipped columns and warnings. The tool copies
+   columns common to source and target; run PostgreSQL migrations first so
+   newer community/link columns from `005_community_links_and_roles.sql` are
+   available and copied (older SQLite columns not present are simply skipped).
 3. Apply to an empty/new PostgreSQL crawlerbot database (migrations run under
    advisory lock; a session advisory lock serializes the whole copy across
    processes; rows inserted transactionally per batch with `ON CONFLICT DO

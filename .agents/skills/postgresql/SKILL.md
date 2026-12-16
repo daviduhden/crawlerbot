@@ -18,7 +18,13 @@ connection/secret/role configuration.
    only when parity is preserved.
 2. Keep SQLite/SQLCipher as the default and test both bot backends in manual CI; add non-destructive versioned SQL under `migrations/postgres/`; never edit an
    applied migration. Use `BIGSERIAL` ids, explicit constraints/indexes and UTC
-   text timestamps matching existing semantics.
+   text timestamps matching existing semantics. Migration `005` adds
+   `community_type`/`member_count_known` to `groups`, link role/provenance/
+   verification/availability/contributor columns to `managed_links`, action
+   `join_role`/contributor consent, replaces the single-active-link unique
+   index with non-unique query indexes (singleton enforced in application
+   logic) and extends the action check constraint; mirror any new SQLite
+   startup `ALTER TABLE` statements in a new versioned migration.
 3. Keep queries parameterized and bounded; avoid ORM additions, unbounded
    result sets, `SELECT *` in new APIs and long transactions.
 4. Use separate databases/roles for crawlerbot, simplex_scraper and

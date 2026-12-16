@@ -412,9 +412,9 @@ def extract_simplex_links(text):
     Input is treated as untrusted: input length and token count are truncated,
     tokens containing control/space characters are rejected, query/link
     lengths are bounded, and at most
-    MAX_LINKS_PER_MESSAGE links are returned. Only group links are returned
-    (personal contact links, invitations without groupLinkId and channel links
-    are dropped). The space-obfuscated second pass runs only when the normal
+    MAX_LINKS_PER_MESSAGE links are returned. Group and channel join links are
+    returned; personal contact links and invitations without groupLinkId are
+    dropped. The space-obfuscated second pass runs only when the normal
     pass finds nothing and only recognizes /g# short links. Duplicates and
     links that are prefixes of another found link are removed.
     """
@@ -472,10 +472,10 @@ def extract_simplex_links(text):
         # Try the short link first
         result = _parse_short_link(clean)
         if result:
-            # Filter: only /g# (group). /a# personal contacts and /c# channels
-            # must never be queued as joinable group links.
+            # Keep group (/g#) and channel (/c#) join links; personal /a#,
+            # invitation /i# and relay /r# links are not community join links.
             low = result.lower()
-            if "/g#" in low:
+            if "/g#" in low or "/c#" in low:
                 links.append(result)
                 continue
             if (
@@ -484,7 +484,6 @@ def extract_simplex_links(text):
             ):
                 links.append(result)
                 continue
-            # Skip /a#, /i#, /c#, /invitation and channel links
             continue
 
         # Try the full link
@@ -492,7 +491,7 @@ def extract_simplex_links(text):
         if result:
             low = result.lower()
             decoded = urllib.parse.unquote(low)
-            if "grouplinkid" in decoded and "/channel" not in decoded:
+            if "grouplinkid" in decoded:
                 links.append(result)
                 continue
         # If both short link and full link failed, do NOT use the raw token
@@ -504,7 +503,7 @@ def extract_simplex_links(text):
         no_spaces = text.replace(" ", "")
         if len(no_spaces) <= MAX_INPUT_LEN:
             for m in re.finditer(
-                r"(?:simplex:/|https?://[a-zA-Z0-9.-]+/)(?:[gG])#[A-Za-z0-9_-]+(?:\?[a-zA-Z0-9%._~+-=&]+)?",
+                r"(?:simplex:/|https?://[a-zA-Z0-9.-]+/)(?:[gGcC])#[A-Za-z0-9_-]+(?:\?[a-zA-Z0-9%._~+-=&]+)?",
                 no_spaces,
             ):
                 if len(links) >= MAX_LINKS_PER_MESSAGE:
@@ -530,12 +529,10 @@ def extract_simplex_links(text):
 def validate_group_link(link: str) -> str:
     """Validate and return a single group link, or '' if unsafe/invalid.
 
-    Rejects control characters, whitespace, command-looking tokens, channel
-    links, personal contact links and overlong values. This is the final gate
-    before a link is stored or passed to the SimpleX CLI. Strips surrounding
-    whitespace, requires an http(s)/simplex scheme, rejects quote/shell
-    metacharacters, and requires the extractor's result to match the whole
-    candidate (equal or suffix relationship); returns the cleaned link.
+    Accepts validated SimpleX group (/g#) and channel (/c# or full public
+    group) join links; rejects control characters, whitespace, command-looking
+    tokens, personal contact/invitation links and overlong values. This is the
+    final gate before a link is stored or passed to the SimpleX CLI.
     """
     if not link or not isinstance(link, str):
         return ""
@@ -561,9 +558,6 @@ def validate_group_link(link: str) -> str:
             or link_out.endswith(candidate)
             or candidate.endswith(link_out)
         ):
-            decoded = urllib.parse.unquote(link_out.lower())
-            if "/channel" in decoded or "simplex:/channel" in decoded:
-                return ""
             return link_out
     return ""
 
@@ -585,18 +579,22 @@ def classify_link_kind(link: str) -> str:
         or "simplex:/channel" in low
         or "type=channel" in decoded
         or '"type":"channel"' in decoded
+        or '"grouptype":"channel"' in decoded.replace(" ", "")
     ):
         return "channel"
     if "/a#" in low or "simplex:/a#" in low:
         return "contact"
+    if "/g#" in low:
+        return "group"
     if "grouplinkid" in decoded:
+        group_type = re.search(r'"grouptype"\s*:\s*"([^"]+)"', decoded)
+        if group_type and group_type.group(1).lower() != "group":
+            return "channel" if group_type.group(1).lower() == "channel" else "unknown"
         return "group"
     if "/invitation#" in low:
         return "invitation"
     if "/contact#" in low:
         return "contact"
-    if "/g#" in low:
-        return "group"
     return "unknown"
 
 

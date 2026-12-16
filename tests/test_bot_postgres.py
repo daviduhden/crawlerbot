@@ -61,6 +61,11 @@ class BotPostgresTests(unittest.TestCase):
                 "DELETE FROM group_alias_links WHERE group_id=? OR canonical_group_id=?",
                 (gid, gid),
             )
+            conn.execute(
+                "DELETE FROM managed_links WHERE link_type='group' "
+                "AND (group_id=? OR short_link=? OR full_link=?)",
+                (gid, link, link),
+            )
             conn.execute("DELETE FROM groups WHERE group_id=?", (gid,))
             conn.commit()
             conn.close()

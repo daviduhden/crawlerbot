@@ -10,19 +10,38 @@ publication authorization.
 
 ## Procedure
 1. Use only official SimpleX CLI operations: `/_show_address`, `/_address`,
-   `/_delete_address`, `/_get link`, `/_create link`, `/_delete link`.
-2. Persist metadata in `managed_links`; queue explicit actions in
-   `managed_link_actions`; record operator authorization in
-   `managed_group_publications`.
-3. Verify admin/owner role and publication_authorized before creating a group
-   link; rely on CLI role enforcement too. Never treat membership as consent.
-4. Detect absent/revoked links and mark state revoked; never auto-regenerate.
-5. On startup recover existing address; create only on explicit no-address
+   `/_delete_address`, `/_get link #gid`, `/_create link #gid [role]`,
+   `/_set link role #gid <role>`, `/_delete link #gid`.
+2. Persist metadata in `managed_links` and validate type/role/publication via
+   `community_model.py`; queue explicit actions in `managed_link_actions`;
+   record operator authorization in `managed_group_publications` and per-link
+   publication/contributor flags.
+3. Verify admin/owner role, known community type and publication_authorized
+   before creating a link; rely on CLI role enforcement too. Never treat
+   membership as consent.
+4. Enforce the role matrix: group default `member` (`member`/`observer`);
+   channel default `observer` (`observer`/`contributor`, mapping contributor
+   to CLI role `member`, validated against returned `acceptMemberRole`).
+   Channel contributor publication requires BOTH publication_authorized and
+   `contributor_publication_authorized`; otherwise exclude it from search,
+   notifications, rankings, exports, APIs and QR.
+5. Discovered links are stored `provenance='discovered'`,
+   `publication_authorized=0`, `join_role='unknown'`; never auto-publish them.
+   Never replace/revoke silently: raise `GroupLinkConflictError` on a different
+   active managed link and offer explicit `set_group_link_role` or destructive
+   `rotate_group_link` (verify delete before create, revoke old row for audit).
+   Never transfer consent across links or community type changes; reconciliation
+   clears consent.
+6. Detect absent/revoked links and mark state revoked; never auto-regenerate.
+7. On startup recover existing address; create only on explicit no-address
    response. Never create identity/address on timeout/database outage.
 
 ## Relevant files
-`managed_links.py`, `bot.py` (`initialize`, `managed_link_worker`, `/requestlink`),
-`web_ui.py` (`/api/address`, `/api/managed-links`), `migrations/postgres/004_*`,
+`community_model.py`, `managed_links.py`, `bot.py` (`initialize`,
+`managed_link_worker`, `_execute_managed_action`, search/formatting commands),
+`web_ui.py` (`/api/address`, `/api/managed-links`, `/api/groups`),
+`migrations/postgres/004_*`, `migrations/postgres/005_*`,
+`tests/test_managed_links.py`, `tests/test_community_model.py`,
 `docs/INVITATIONS.md`.
 
 ## Mandatory requirements and common errors

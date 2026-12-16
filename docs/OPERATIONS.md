@@ -109,8 +109,12 @@ and are not auto-converted to PostgreSQL (see `docs/MIGRATION.md`).
   tables) deliberately.
 - Retention env vars prune DMs/OSINT/activity/notifications; `/notify off all`
   deletes subscriptions/sent/outbox for that contact.
-- Managed group links: use dashboard authorization + explicit actions; never
-  publish private one-time invitations.
+- Managed community links (groups/channels): use dashboard authorization +
+  explicit actions (`check_group_link`, `create_group_link`,
+  `set_group_link_role`, `rotate_group_link`, `revoke_group_link`); channels
+  default to `observer`, and contributor links need explicit contributor
+  consent. Rotating revokes the old link immediately (confirmation required);
+  never publish private one-time invitations or discovered links.
 
 ## Validation checklist (not performed by static audit)
 
@@ -120,8 +124,10 @@ and are not auto-converted to PostgreSQL (see `docs/MIGRATION.md`).
 3. Verify SimpleX CLI SQLite/SQLCipher and optional PostgreSQL schema
    creation/migrations, identity/address persistence across container recreate,
    WS events/commands and `/_delete item ... internal` against the pinned snapshot.
-4. Verify managed address/group link actions against CLI JSON responses and
-   permission errors; confirm no automatic regeneration after revocation.
+4. Verify managed address/community link actions (including channel
+   observer/contributor mapping, conflict/role errors and explicit rotation)
+   against CLI JSON responses and permission errors; confirm no automatic
+   regeneration after revocation.
 5. Verify SQLite->PostgreSQL migration on synthetic data, idempotence,
    verification and backups; never migrate SimpleX SQLite identities without
    an upstream-supported procedure.

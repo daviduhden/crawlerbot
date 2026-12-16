@@ -54,6 +54,7 @@ from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import BaseModel, Field, field_validator
 from starlette.responses import Response
 
+import community_model
 import db as db_layer
 import i18n
 import managed_links
@@ -427,24 +428,30 @@ async def security_middleware(request: Request, call_next):
 DB_PATH = os.getenv("BOT_DB_PATH", "/app/data/crawler.db")
 
 
-def _trim_short_group_link_tail(link: str) -> str:
-    """Trim prose / glued URLs after short /g# group links.
+def _is_short_community_link(link: str) -> bool:
+    """True for SimpleX short group (/g#) or channel (/c#) links."""
+    low = (link or "").lower()
+    return "/g#" in low or "/c#" in low
 
-    SimpleX short group links pack fixed-length base64url values:
-      - the group token after /g# : 43 chars (32-byte base64url)
-      - the ?c= correlation value  : 43 chars (32-byte base64url)
-      - the ?h= onion host value   : 56 chars
+
+def _trim_short_group_link_tail(link: str) -> str:
+    """Trim prose / glued URLs after short /g# or /c# community links.
+
+    SimpleX short community links pack fixed-length base64url values:
+      - the community token after /g# or /c# : 43 chars (32-byte base64url)
+      - the ?c= correlation value            : 43 chars
+      - the ?h= onion host value             : 56 chars
     When such a link appears inside free text with no whitespace after it,
     following words (or a second pasted URL) get glued on. Because each value
     has a known fixed length, we cut glued prose off every base64url parameter
     while preserving the real link + query string. A final pass also strips a
     glued trailing protocol fragment such as "+https" or "https://...".
     """
-    if "/g#" not in link:
+    if not _is_short_community_link(link):
         return link
 
     # 1) Cut prose glued to the 43-char token when there is NO query string.
-    m = re.search(r"(/g#)([A-Za-z0-9_-]{43})(.*)$", link, flags=re.IGNORECASE)
+    m = re.search(r"(/(?:g|c)#)([A-Za-z0-9_-]{43})(.*)$", link, flags=re.IGNORECASE)
     if m:
         tail = m.group(3)
         if not (
@@ -478,7 +485,7 @@ def _trim_short_group_link_tail(link: str) -> str:
     #    fixed-length cuts (e.g. "?c=<43>+https" or "...?c=<43>https://other").
     #    Operate only on the query tail (after the /g# token) so we never strip
     #    the link's own leading "https://" scheme.
-    _mtail = re.search(r"(/g#[A-Za-z0-9_-]{43})(.*)$", link, flags=re.IGNORECASE)
+    _mtail = re.search(r"(/(?:g|c)#[A-Za-z0-9_-]{43})(.*)$", link, flags=re.IGNORECASE)
     if _mtail:
         _t = _mtail.group(2)
         _t = re.sub(
@@ -580,6 +587,23 @@ def _ensure_web_schema() -> None:
                     updated_at TEXT DEFAULT (datetime('now')),
                     PRIMARY KEY (chat_type, chat_id)
                 )""",
+                # Non-destructive parity with bot.init_db() for web-only starts.
+                "ALTER TABLE groups ADD COLUMN community_type TEXT DEFAULT 'unknown'",
+                "ALTER TABLE groups ADD COLUMN member_count_known INTEGER DEFAULT 0",
+                "ALTER TABLE managed_links ADD COLUMN community_type TEXT DEFAULT 'unknown'",
+                "ALTER TABLE managed_links ADD COLUMN join_role TEXT DEFAULT 'unknown'",
+                "ALTER TABLE managed_links ADD COLUMN provenance TEXT DEFAULT 'managed'",
+                "ALTER TABLE managed_links ADD COLUMN is_managed INTEGER DEFAULT 1",
+                "ALTER TABLE managed_links ADD COLUMN verification_state TEXT DEFAULT 'unknown'",
+                "ALTER TABLE managed_links ADD COLUMN availability_state TEXT DEFAULT 'unknown'",
+                "ALTER TABLE managed_links ADD COLUMN contributor_publication_authorized INTEGER DEFAULT 0",
+                "ALTER TABLE managed_links ADD COLUMN public_evidence TEXT DEFAULT ''",
+                "ALTER TABLE managed_link_actions ADD COLUMN join_role TEXT DEFAULT ''",
+                "ALTER TABLE managed_link_actions ADD COLUMN contributor_publication_authorized INTEGER DEFAULT 0",
+                "DROP INDEX IF EXISTS idx_managed_links_active_group",
+                "CREATE INDEX IF NOT EXISTS idx_managed_links_group_active ON managed_links(component, group_id, state)",
+                "CREATE INDEX IF NOT EXISTS idx_managed_links_public ON managed_links(link_type, state, publication_authorized)",
+                "CREATE INDEX IF NOT EXISTS idx_groups_community_type ON groups(community_type)",
             ):
                 try:
                     conn.execute(stmt)
@@ -1075,14 +1099,20 @@ async def get_groups(
     q: str = Query(default=""),
     sort: str = Query(default="recent"),
     filter: str = Query(default="active"),
+    community_type: str = Query(default="all"),
+    join_role: str = Query(default=""),
+    publication: str = Query(default="all"),
     limit: int = Query(default=2000, ge=1, le=10000),
     offset: int = Query(default=0, ge=0, le=1_000_000),
 ):
-    """List groups for the sidebar with search, allowlisted sort/filter and derived display fields.
+    """List communities for the sidebar with allowlisted sort/filter fields.
 
-    Includes latest user/non-Bot message ids, alias counts, review labels and
-    pending link status used by the UI badges. Invalid filters fall back to
-    ``active``; filtering by search happens after the SQL query.
+    Supports groups/channels (``community_type``), public join-role filtering
+    over authorized public links only (``join_role``), and publication status
+    (``published``/``unpublished``). Includes latest user/non-Bot message ids,
+    review labels, pending link status, and public-link role metadata. Invalid
+    filters fall back to permissive defaults; text search happens in Python
+    after the bounded SQL query.
     """
     allowed_filters = (
         "active",
@@ -1097,6 +1127,28 @@ async def get_groups(
         filter = "active"
     if len(q) > MAX_QUERY_LEN:
         q = q[:MAX_QUERY_LEN]
+    ctype_filter = (
+        community_model.normalize_community_type(community_type)
+        if community_type
+        and community_type.strip().lower()
+        in (
+            community_model.COMMUNITY_GROUP,
+            community_model.COMMUNITY_CHANNEL,
+            community_model.COMMUNITY_UNKNOWN,
+        )
+        else ""
+    )
+    role_filter = (join_role or "").strip().lower()
+    if role_filter not in (
+        community_model.JOIN_ROLE_MEMBER,
+        community_model.JOIN_ROLE_OBSERVER,
+        community_model.JOIN_ROLE_CONTRIBUTOR,
+        community_model.JOIN_ROLE_UNKNOWN,
+    ):
+        role_filter = ""
+    pub_filter = (publication or "").strip().lower()
+    if pub_filter not in ("published", "unpublished"):
+        pub_filter = ""
     conn = _connect()
     msg_42h_subq = "(SELECT COUNT(*) FROM group_activity WHERE group_activity.group_id=g.group_id AND datetime(group_activity.ts) >= datetime('now','-42 hours'))"
 
@@ -1112,6 +1164,37 @@ async def get_groups(
         # current canonical row — on rejoin the canonical row is NEW and with
         # g.id DESC already-known groups jumped back to the top of the list.
         order_by = "(SELECT MIN(c.id) FROM groups c WHERE c.group_id = g.group_id OR c.duplicate_of_group_id = g.group_id) DESC, g.id DESC"
+
+    public_roles_by_key: dict[tuple[int, str], set[str]] = {}
+    public_types_by_gid: dict[int, set[str]] = {}
+    managed_link_counts: dict[int, int] = {}
+    try:
+        for pub in managed_links.search_authorized_group_links(conn):
+            if pub.get("group_id") is None:
+                continue
+            try:
+                pgid = int(pub["group_id"])
+            except (TypeError, ValueError):
+                continue
+            ctype = community_model.normalize_community_type(
+                pub.get("community_type")
+            )
+            role = community_model.normalize_join_role(
+                pub.get("join_role"), pub.get("community_type")
+            )
+            if role != community_model.JOIN_ROLE_UNKNOWN:
+                public_roles_by_key.setdefault((pgid, ctype), set()).add(role)
+                public_types_by_gid.setdefault(pgid, set()).add(ctype)
+        for mr in conn.execute(
+            "SELECT group_id, COUNT(*) AS c FROM managed_links "
+            "WHERE link_type='group' AND group_id IS NOT NULL GROUP BY group_id"
+        ).fetchall():
+            try:
+                managed_link_counts[int(mr["group_id"])] = int(mr["c"] or 0)
+            except (TypeError, ValueError):
+                continue
+    except Exception as exc:
+        log.debug("group filter metadata lookup failed: %s", type(exc).__name__)
 
     raw_q, exact, use_regex = _parse_group_query(q)
     # filter: active (default) hides hidden/deleted; banned/dont_join; hidden;
@@ -1180,6 +1263,37 @@ async def get_groups(
                 d = dict(r)
                 if "has_directory_captcha" not in d:
                     d["has_directory_captcha"] = 0
+                d["community_type"] = community_model.normalize_community_type(
+                    d.get("community_type")
+                )
+                d["bot_effective_role"] = community_model.normalize_effective_role(
+                    d.get("member_role")
+                )
+                d["is_admin"] = (
+                    d["bot_effective_role"] in community_model.ADMIN_ROLES
+                    and d.get("status") == "joined"
+                )
+                try:
+                    _gid_val = int(d.get("group_id") or 0)
+                except (TypeError, ValueError):
+                    _gid_val = 0
+                if ctype_filter and d["community_type"] != ctype_filter:
+                    continue
+                _pub_roles = public_roles_by_key.get(
+                    (_gid_val, d["community_type"]), set()
+                )
+                _has_public = d["community_type"] in public_types_by_gid.get(
+                    _gid_val, set()
+                )
+                if role_filter and role_filter not in _pub_roles:
+                    continue
+                if pub_filter == "published" and not _has_public:
+                    continue
+                if pub_filter == "unpublished" and _has_public:
+                    continue
+                d["public_roles"] = sorted(_pub_roles)
+                d["has_public_links"] = _has_public
+                d["managed_link_count"] = managed_link_counts.get(_gid_val, 0)
                 if d.get("status") in ("pending_review", "pending_approval"):
                     d["member_count_display"] = "N/A"
                     d["msg_42h_display"] = "N/A"
@@ -1219,6 +1333,19 @@ async def get_groups(
                     d["member_count_display"] = d.get("member_count") or 0
                     d["msg_42h_display"] = d.get("msg_42h") or 0
                     d["review_label"] = ""
+                _mc_known = bool(d.get("member_count_known")) or int(
+                    d.get("member_count") or 0
+                ) > 0
+                if (
+                    d["community_type"] == community_model.COMMUNITY_CHANNEL
+                    and not _mc_known
+                ):
+                    d["member_count_display"] = "N/A"
+                d["member_count_label"] = (
+                    "Subscribers"
+                    if d["community_type"] == community_model.COMMUNITY_CHANNEL
+                    else "Members"
+                )
                 d["bot_display_name"] = d.get("bot_display_name") or None
                 if _group_match(d, raw_q, exact, use_regex):
                     out.append(d)
@@ -2389,8 +2516,7 @@ async def get_group_review_events(group_id: int):
 
 
 def _is_channel_link(lnk: str) -> bool:
-    """NOTE: web-ui replica of bot.classify_simplex_link=='channel'.
-    The crawler must never queue channel links (support excluded)."""
+    """Return True for a /c# channel link (channels are supported communities)."""
     low = (lnk or "").lower()
     return "/c#" in low
 
@@ -2404,8 +2530,9 @@ async def rejoin_left_groups(limit: int = Query(default=2000, ge=1, le=5000)):
 
     Default limit raised to 2000 so every left group can be retried: the
     bot rejoins and (with REVIEW_INTRO_AUTO=1) sends the knocking intro to
-    admins it had previously missed. Channel links are skipped and existing
-    submitted_links rows in listed statuses are reset to pending via upsert.
+    admins it had previously missed. Group and channel links are both eligible;
+    existing submitted_links rows in listed statuses are reset to pending via
+    upsert.
     """
     conn = _connect()
     try:
@@ -2433,8 +2560,6 @@ async def rejoin_left_groups(limit: int = Query(default=2000, ge=1, le=5000)):
                     return
                 key = (lnk or "").strip()
                 if not key or key in _seen:
-                    return
-                if _is_channel_link(key):
                     return
                 # Validate stored legacy links before queueing an official CLI
                 # /connect command; invalid stored values are skipped.
@@ -2674,17 +2799,30 @@ async def submit_link(req: SubmitLink):
             "SELECT id, status, group_id, group_link_id, COALESCE(last_error,'') AS last_error FROM submitted_links WHERE link = ?",
             (link,),
         ).fetchone()
-        # Same /g#TOKEN with different ?h=/?c= is the same invitation
-        if not row and "/g#" in link:
-            _tok = link.split("/g#", 1)[1].split("?", 1)[0].split("&", 1)[0].strip()
-            if len(_tok) >= 20:
-                s_tok = escape_sql_like(_tok)
-                row = conn.execute(
-                    "SELECT id, status, group_id, group_link_id, COALESCE(last_error,'') AS last_error "
-                    "FROM submitted_links WHERE link LIKE ? ESCAPE '\\' OR link LIKE ? ESCAPE '\\' "
-                    "ORDER BY id DESC LIMIT 1",
-                    (f"%/g#{s_tok}", f"%/g#{s_tok}?%"),
-                ).fetchone()
+        # Same short /g# or /c# token with different ?h=/?c= is the same invite.
+        _short_tok = None
+        _short_prefix = ""
+        for _prefix in ("/g#", "/c#"):
+            if _prefix in link:
+                _short_prefix = _prefix
+                _short_tok = (
+                    link.split(_prefix, 1)[1]
+                    .split("?", 1)[0]
+                    .split("&", 1)[0]
+                    .strip()
+                )
+                break
+        if not row and _short_tok and len(_short_tok) >= 20:
+            s_tok = escape_sql_like(_short_tok)
+            row = conn.execute(
+                "SELECT id, status, group_id, group_link_id, COALESCE(last_error,'') AS last_error "
+                "FROM submitted_links WHERE link LIKE ? ESCAPE '\\' OR link LIKE ? ESCAPE '\\' "
+                "ORDER BY id DESC LIMIT 1",
+                (
+                    f"%{_short_prefix}{s_tok}",
+                    f"%{_short_prefix}{s_tok}?%",
+                ),
+            ).fetchone()
         if row:
             existing_status = row["status"]
             if (existing_status or "").startswith("archived") or (
@@ -2809,6 +2947,12 @@ async def submit_link(req: SubmitLink):
                 glid = m.group(1)
         except Exception:
             pass
+        try:
+            managed_links.record_discovered_link(
+                conn, link, source="web_ui", evidence="submitted_link"
+            )
+        except Exception as exc:
+            log.debug("record_discovered_link skipped: %s", type(exc).__name__)
         cur = conn.execute(
             "INSERT INTO submitted_links (link, submitted_by, status, group_link_id) VALUES (?, ?, 'pending', ?)",
             (link, "web_ui", glid or None),
@@ -3025,8 +3169,6 @@ async def rejoin_group(gid: int):
             key = (lnk or "").strip()
             if not key or key in seen:
                 return
-            if _is_channel_link(key):
-                return
             validated = _validate_group_link(key)
             if not validated:
                 return
@@ -3203,6 +3345,27 @@ async def get_group_detail(gid: int):
             d["review_label"] = ""
         # Bot display name is stored in groups.bot_display_name (populated from
         # userJoinedGroup/groupUpdated/groupsList membership.localDisplayName)
+        _detail_ctype = community_model.normalize_community_type(
+            d.get("community_type")
+        )
+        d["community_type"] = _detail_ctype
+        d["bot_effective_role"] = community_model.normalize_effective_role(
+            d.get("member_role")
+        )
+        d["is_admin"] = (
+            d["bot_effective_role"] in community_model.ADMIN_ROLES
+            and d.get("status") == "joined"
+        )
+        _detail_mc_known = bool(d.get("member_count_known")) or int(
+            d.get("member_count") or 0
+        ) > 0
+        if _detail_ctype == community_model.COMMUNITY_CHANNEL and not _detail_mc_known:
+            d["member_count_display"] = "N/A"
+        d["member_count_label"] = (
+            "Subscribers"
+            if _detail_ctype == community_model.COMMUNITY_CHANNEL
+            else "Members"
+        )
         d["bot_display_name"] = d.get("bot_display_name") or None
         return d
     finally:
@@ -3278,9 +3441,9 @@ async def get_group_links(gid: int):
         ).fetchone()
         if r and r["link"]:
             candidates.append(r)
-    # Pick the best candidate: prefer /g# short links
+    # Pick the best candidate: prefer short /g# or /c# links
     for c in candidates:
-        if "/g#" in (c["link"] or ""):
+        if _is_short_community_link(c["link"] or ""):
             primary = c
             primary_link = c["link"]
             primary_glid = c["group_link_id"] or ""
@@ -3312,6 +3475,19 @@ async def get_group_links(gid: int):
     """,
         (*all_gids,),
     ).fetchall()
+    try:
+        managed_rows = conn.execute(
+            f"""
+            SELECT * FROM managed_links
+            WHERE link_type='group' AND group_id IN ({placeholders})
+            ORDER BY id DESC
+        """,
+            (*all_gids,),
+        ).fetchall()
+        managed_meta = [dict(r) for r in managed_rows]
+    except Exception as exc:
+        log.debug("managed link metadata lookup failed: %s", type(exc).__name__)
+        managed_meta = []
     conn.close()
 
     def norm_link(raw: str) -> str:
@@ -3350,7 +3526,10 @@ async def get_group_links(gid: int):
         source_rank = {"primary": 3, "alias": 2, "submitted": 1}.get(source, 0)
         # Prefer HTTPS short links over raw simplex:/ protocol links for nicer display
         is_nice = lnk.startswith("http") and (
-            "/g#" in lnk or "/join" in lnk or "/group" in lnk or "/g?" in lnk
+            _is_short_community_link(lnk)
+            or "/join" in lnk
+            or "/group" in lnk
+            or "/g?" in lnk
         )
         format_rank = 10 if is_nice else 0
         rank = source_rank + format_rank
@@ -3397,13 +3576,93 @@ async def get_group_links(gid: int):
         add(primary_link, "primary", primary_discovered, primary_glid)
 
     result = list(by_key.values())
+
+    # Attach managed-link role/publication metadata (authoritative over
+    # legacy alias rows). Admin-only view: private links stay visible here
+    # with public_visible=false so operators can review and explicitly publish.
+    for m in managed_meta:
+        m_ctype = community_model.normalize_community_type(m.get("community_type"))
+        m_role = community_model.normalize_join_role(
+            m.get("join_role"), m_ctype
+        )
+        if m_role == community_model.JOIN_ROLE_UNKNOWN and m.get(
+            "accept_member_role"
+        ):
+            m_role = community_model.join_role_from_cli_role(
+                m_ctype, m.get("accept_member_role")
+            )
+        m_verification = str(m.get("verification_state") or "unknown")
+        m_public_visible = (
+            str(m.get("state") or "") == "active"
+            and bool(m.get("publication_authorized"))
+            and community_model.publication_allowed(
+                m_ctype,
+                m_role,
+                publication_authorized=bool(m.get("publication_authorized")),
+                contributor_publication_authorized=bool(
+                    m.get("contributor_publication_authorized")
+                ),
+                verified=m_verification
+                not in (
+                    community_model.VERIFICATION_REVOKED,
+                    community_model.VERIFICATION_ABSENT,
+                ),
+            )
+        )
+        meta = {
+            "managed_link_id": int(m.get("id") or 0),
+            "join_role": m_role,
+            "join_role_cli": str(m.get("accept_member_role") or ""),
+            "community_type": m_ctype,
+            "provenance": str(m.get("provenance") or "managed"),
+            "is_managed": bool(m.get("is_managed", 1)),
+            "verification_state": m_verification,
+            "availability_state": str(m.get("availability_state") or "unknown"),
+            "publication_authorized": bool(m.get("publication_authorized")),
+            "contributor_publication_authorized": bool(
+                m.get("contributor_publication_authorized")
+            ),
+            "managed_state": str(m.get("state") or "active"),
+            "public_visible": m_public_visible,
+            "managed_link_id_value": str(m.get("link_id") or ""),
+        }
+        m_display = norm_link(m.get("short_link") or m.get("full_link") or "")
+        m_glid = str(m.get("link_id") or "")
+        if m_glid.startswith("h:"):
+            m_glid = ""
+        matched = None
+        for x in result:
+            if m_glid and x.get("group_link_id") == m_glid:
+                matched = x
+                break
+            if m_display and norm_link(x.get("link") or "") == m_display:
+                matched = x
+                break
+        if matched is not None:
+            matched.update(meta)
+        elif m_display:
+            result.append(
+                {
+                    "link": m_display,
+                    "source": "managed" if m.get("is_managed", 1) else "discovered",
+                    "discovered": str(
+                        m.get("created_at") or m.get("last_checked_at") or ""
+                    ),
+                    "group_link_id": m_glid,
+                    "status": str(m.get("state") or ""),
+                    "last_error": "",
+                    **meta,
+                }
+            )
     # If a short /g# link exists for this group, show ONLY it: the short form is
     # the canonical shareable link. Long simplex:/contact# alias formats and
     # duplicate contact invitations are collapsed into the single /g# link, while
     # preserving the best status/error info discovered across all links.
     # BUT: links /g# with DIFFERENT group_link_id are DIFFERENT links (aliases)
     # and must ALL be shown. Only collapse links with the SAME group_link_id.
-    short = [x for x in result if "/g#" in x.get("link", "")]
+    short = [
+        x for x in result if _is_short_community_link(x.get("link", ""))
+    ]
     if short:
         # Group short links by group_link_id. Each group_link_id = one real link.
         # Within each group_link_id, pick the best (https short preferred).
@@ -3446,7 +3705,7 @@ async def get_group_links(gid: int):
         # matching short glid.
         short_glids = set(by_glid.keys())
         for x in result:
-            if "/g#" not in x.get("link", ""):
+            if not _is_short_community_link(x.get("link", "")):
                 glid = x.get("group_link_id", "") or ""
                 if glid and glid in short_glids:
                     continue  # already covered by a short link
@@ -3455,6 +3714,12 @@ async def get_group_links(gid: int):
     result.sort(key=lambda x: x.get("discovered") or "", reverse=True)
     for x in result:
         x.pop("_rank", None)
+        x.setdefault("managed_link_id", None)
+        x.setdefault("join_role", "")
+        x.setdefault("provenance", "")
+        x.setdefault("public_visible", False)
+        x.setdefault("publication_authorized", False)
+        x.setdefault("contributor_publication_authorized", False)
     return result
 
 
@@ -3516,18 +3781,23 @@ async def get_group_members(gid: int, limit: int = Query(default=300, ge=1, le=1
 async def export_database():
     """Privacy-minimal, versioned public groups export.
 
-    Explicit allowlist: group name/full_name/bio/description and active
-    operator-authorized reusable managed group links. Private invitations,
-    aliases/submitted links, DMs, contacts, internal IDs and SimpleX data are
-    excluded. The response is a downloadable JSON document
-    (``crawlerbot-groups-export`` v1) limited to non-hidden, non-duplicate live
-    groups.
+    Explicit allowlist: community type, group/channel name/full_name/bio/
+    description, public aggregate/member count when known, public discovery/
+    update timestamps and active operator-authorized reusable managed links
+    (including join role). Channel contributor links require the explicit
+    contributor authorization; private invitations, unauthorized/discovered
+    links, aliases, DMs, contacts, internal IDs and SimpleX data are excluded.
+    The response is a downloadable JSON document (``crawlerbot-groups-export``
+    v2) limited to non-hidden, non-duplicate live communities.
     """
     conn = _connect()
     try:
         groups = conn.execute(
             """
-            SELECT group_id, name, full_name, description, short_descr
+            SELECT group_id, name, full_name, description, short_descr,
+                   COALESCE(community_type,'unknown') AS community_type,
+                   member_count, COALESCE(member_count_known,0) AS member_count_known,
+                   discovered_at, last_updated
             FROM groups
             WHERE status != 'deleted' AND status != 'deleted_by_creator'
               AND duplicate_of_group_id IS NULL AND COALESCE(hidden,0)=0
@@ -3535,32 +3805,50 @@ async def export_database():
             LIMIT 5000
             """
         ).fetchall()
-        managed_by_gid: dict[int, dict[str, str]] = {}
+        public_links_by_gid: dict[int, list[dict]] = {}
         for m in managed_links.search_authorized_group_links(conn):
             if m.get("group_id") is None:
                 continue
             gid = int(m["group_id"])
             value = (m.get("short_link") or m.get("full_link") or "").strip()
-            if value:
-                managed_by_gid.setdefault(gid, {})[str(m.get("link_id") or value)] = (
-                    value
-                )
+            if not value:
+                continue
+            public_links_by_gid.setdefault(gid, []).append(
+                {
+                    "url": value,
+                    "community_type": community_model.normalize_community_type(
+                        m.get("community_type")
+                    ),
+                    "join_role": community_model.normalize_join_role(
+                        m.get("join_role"), m.get("community_type")
+                    ),
+                }
+            )
         out_groups = []
         for g in groups:
             gid = int(g["group_id"])
+            ctype = community_model.normalize_community_type(g["community_type"])
+            known = bool(g["member_count_known"]) or int(g["member_count"] or 0) > 0
             out_groups.append(
                 {
+                    "community_type": ctype,
                     "name": g["name"] or "",
                     "full_name": g["full_name"] or "",
                     "bio": g["short_descr"] or "",
                     "description": g["description"] or "",
                     "welcome_message": "",
-                    "links": sorted(managed_by_gid.get(gid, {}).values()),
+                    "member_count": int(g["member_count"]) if known else None,
+                    "discovered_at": g["discovered_at"] or "",
+                    "last_updated": g["last_updated"] or "",
+                    "links": sorted(
+                        public_links_by_gid.get(gid, []),
+                        key=lambda x: (x["url"], x["join_role"]),
+                    ),
                 }
             )
         payload = {
             "format": "crawlerbot-groups-export",
-            "version": 1,
+            "version": 2,
             "groups": out_groups,
         }
         return JSONResponse(
@@ -4098,13 +4386,13 @@ async def graph_data():
             SELECT g.group_link_id, g.name as group_name, g.link, g.status,
                    (SELECT sl.link FROM submitted_links sl
                      WHERE sl.group_link_id = g.group_link_id
-                       AND sl.link LIKE 'https:/%/g#%'
+                       AND (sl.link LIKE 'https:/%/g#%' OR sl.link LIKE 'https:/%/c#%')
                        AND sl.status IN ('connected','connecting','sent','requested')
                      ORDER BY CASE WHEN sl.status='connected' THEN 0 ELSE 1 END, sl.id DESC
                      LIMIT 1) AS sl_link,
                    (SELECT sl.status FROM submitted_links sl
                      WHERE sl.group_link_id = g.group_link_id
-                       AND sl.link LIKE 'https:/%/g#%'
+                       AND (sl.link LIKE 'https:/%/g#%' OR sl.link LIKE 'https:/%/c#%')
                        AND sl.status IN ('connected','connecting','sent','requested')
                      ORDER BY CASE WHEN sl.status='connected' THEN 0 ELSE 1 END, sl.id DESC
                      LIMIT 1) AS sl_status
@@ -4710,12 +4998,15 @@ class ManagedLinkActionRequest(BaseModel):
     component: str = Field(pattern="^(scraper|frontend)$")
     action: str = Field(max_length=64)
     group_id: int | None = Field(default=None, ge=1, le=2_147_483_647)
+    join_role: str | None = Field(default=None, max_length=32)
+    contributor_publication_authorized: bool = False
 
 
 class ManagedPublicationRequest(BaseModel):
     """Explicit authorization toggle for publishing a managed group link."""
 
     authorized: bool
+    contributor_publication_authorized: bool | None = None
 
 
 @app.get("/api/managed-links")
@@ -4735,9 +5026,45 @@ async def api_managed_links(
             group_id=group_id,
             include_revoked=include_revoked,
         )
+        for row in rows:
+            ctype = community_model.normalize_community_type(
+                row.get("community_type")
+            )
+            role = community_model.normalize_join_role(
+                row.get("join_role"), ctype
+            )
+            if role == community_model.JOIN_ROLE_UNKNOWN and row.get(
+                "accept_member_role"
+            ):
+                role = community_model.join_role_from_cli_role(
+                    ctype, row.get("accept_member_role")
+                )
+            row["community_type"] = ctype
+            row["join_role"] = role
+            state = str(row.get("state") or "")
+            verification = str(row.get("verification_state") or "unknown")
+            row["public_visible"] = (
+                state == "active"
+                and row.get("link_type") == "group"
+                and bool(row.get("publication_authorized"))
+                and community_model.publication_allowed(
+                    ctype,
+                    role,
+                    publication_authorized=bool(row.get("publication_authorized")),
+                    contributor_publication_authorized=bool(
+                        row.get("contributor_publication_authorized")
+                    ),
+                    verified=verification
+                    not in (
+                        community_model.VERIFICATION_REVOKED,
+                        community_model.VERIFICATION_ABSENT,
+                    ),
+                )
+            )
         actions = conn.execute(
             "SELECT id, component, action, group_id, requested_at, started_at, "
-            "completed_at, status, result, last_error FROM managed_link_actions "
+            "completed_at, status, result, last_error, join_role, "
+            "contributor_publication_authorized FROM managed_link_actions "
             "ORDER BY id DESC LIMIT 50"
         ).fetchall()
         publications = conn.execute(
@@ -4764,7 +5091,12 @@ async def api_managed_link_action(req: ManagedLinkActionRequest):
     try:
         try:
             action_id = managed_links.enqueue_action(
-                conn, req.component, req.action, req.group_id
+                conn,
+                req.component,
+                req.action,
+                req.group_id,
+                join_role=req.join_role,
+                contributor_publication_authorized=req.contributor_publication_authorized,
             )
             conn.commit()
         except PermissionError as exc:
@@ -4778,7 +5110,12 @@ async def api_managed_link_action(req: ManagedLinkActionRequest):
 
 @app.post("/api/managed-links/{link_id}/publication")
 async def api_managed_link_publication(link_id: int, req: ManagedPublicationRequest):
-    """Set publication authorization for the component/group owning a managed group link."""
+    """Set per-link publication flags for a managed group/channel link.
+
+    Channel contributor links require an explicit second
+    ``contributor_publication_authorized`` flag; withdrawing publication also
+    clears that flag so consent is never left stale.
+    """
     conn = _connect()
     try:
         row = conn.execute(
@@ -4787,15 +5124,35 @@ async def api_managed_link_publication(link_id: int, req: ManagedPublicationRequ
         ).fetchone()
         if not row or row["link_type"] != "group" or row["group_id"] is None:
             raise HTTPException(status_code=404, detail="group link not found")
-        managed_links.set_group_publication_authorization(
-            conn, row["component"], int(row["group_id"]), bool(req.authorized)
+        contributor_flag = req.contributor_publication_authorized
+        if not req.authorized:
+            contributor_flag = False
+        updated = managed_links.set_link_publication_authorization(
+            conn,
+            int(link_id),
+            bool(req.authorized),
+            contributor_publication_authorized=contributor_flag,
         )
         conn.commit()
+        if not updated:
+            raise HTTPException(status_code=404, detail="group link not found")
+        ctype = community_model.normalize_community_type(
+            updated.get("community_type")
+        )
+        role = community_model.normalize_join_role(
+            updated.get("join_role"), ctype
+        )
         return {
             "ok": True,
             "component": row["component"],
             "group_id": int(row["group_id"]),
-            "publication_authorized": bool(req.authorized),
+            "link_id": int(link_id),
+            "publication_authorized": bool(updated.get("publication_authorized")),
+            "contributor_publication_authorized": bool(
+                updated.get("contributor_publication_authorized")
+            ),
+            "community_type": ctype,
+            "join_role": role,
         }
     finally:
         conn.close()

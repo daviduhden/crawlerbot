@@ -77,7 +77,8 @@ class PostgresIntegrationTests(unittest.TestCase):
             gid = 990001
             conn.execute("DELETE FROM groups WHERE group_id=?", (gid,))
             conn.execute(
-                "INSERT INTO groups (group_id, name, member_role, status) VALUES (?, 'CI synthetic', 'admin', 'joined')",
+                "INSERT INTO groups (group_id, name, community_type, member_role, status) "
+                "VALUES (?, 'CI synthetic', 'group', 'admin', 'joined')",
                 (gid,),
             )
             managed_links.set_group_publication_authorization(
@@ -91,10 +92,24 @@ class PostgresIntegrationTests(unittest.TestCase):
                 "full_link": "simplex:/contact#/?g=ci",
                 "short_link": "https://smp.example/g#ci",
                 "link_id": "ci_link_1",
+                "accept_member_role": "member",
             }
             row = managed_links.record_group_link(conn, "scraper", gid, parsed)
             self.assertIsNotNone(row)
+            self.assertEqual(row["community_type"], "group")
+            self.assertEqual(row["join_role"], "member")
             self.assertTrue(managed_links.validate_search_authorized(conn, gid))
+            # A different link conflicts unless the operator chooses rotation.
+            parsed_conflict = {
+                "full_link": "simplex:/contact#/?g=ci2",
+                "short_link": "https://smp.example/g#ci2",
+                "link_id": "ci_link_2",
+                "accept_member_role": "member",
+            }
+            with self.assertRaises(managed_links.GroupLinkConflictError):
+                managed_links.record_group_link(
+                    conn, "scraper", gid, parsed_conflict
+                )
             addr = managed_links.record_address(
                 conn, "frontend", "simplex:/contact#/?addr=ci", "simplex:/a#ci"
             )

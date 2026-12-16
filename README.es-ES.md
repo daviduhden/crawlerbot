@@ -8,9 +8,15 @@ Guía rápida en español. La documentación técnica completa está en inglés 
   `postgres`); SimpleX Chat se compila desde snapshots fijados con SQLCipher y
   soporte PostgreSQL opcional (`+client_postgres`).
 - Todo el tráfico de SimpleX pasa por Tor con redes internas y fallo seguro.
+- Comunidades (grupos y canales): tipo verificado, roles de incorporación
+  (`member`/`observer`/`contributor`), múltiples enlaces por comunidad,
+  filtros `type:`/`role:`, contadores de suscriptores de canal y vista web de
+  grupos/canales.
 - Invitaciones permanentes: dirección estable del frontend, exportación de
-  texto/QR, revocación/rotación explícita y enlaces de grupo reutilizables solo
-  con autorización administrativa y permisos de administrador/owner.
+  texto/QR, revocación/rotación explícita y enlaces de comunidad reutilizables
+  solo con autorización administrativa y permisos de administrador/owner. Los
+  enlaces de canal como Contribuidor requieren consentimiento adicional
+  explícito; los conflictos y rotaciones nunca son silenciosos.
 - Idiomas del bot y panel: `en-US`, `es-ES`, `ru-RU`, `zh-Hans` (`/language`).
 - Privacidad: OSINT desactivado por defecto, retención acotada, exportación con
   lista explícita de campos y sin telemetría/CDN.

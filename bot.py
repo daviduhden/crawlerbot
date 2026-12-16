@@ -30,6 +30,7 @@ from typing import Any
 
 import websockets
 
+import community_model as community
 import db as db_layer
 import i18n
 import managed_links
@@ -42,7 +43,6 @@ from security_utils import (
     compile_safe_regex,
     escape_sql_like,
     safe_regex_search,
-    split_boolean_terms,
 )
 from simplex_link_parser import MAX_LINK_LEN as _MAX_LINK_LEN
 from simplex_link_parser import classify_link_kind as _classify_link_kind
@@ -151,6 +151,8 @@ RATE_LIMITED_COMMANDS = {
     "/new",
     "/next",
     "/hot",
+    "/groups",
+    "/channels",
     "/search",
     "/searchlink",
     "/osint",
@@ -345,6 +347,12 @@ def classify_simplex_link(link: str) -> str:
     return "unknown"
 
 
+def _is_short_community_link(link: str) -> bool:
+    """True for SimpleX short group (/g#) or channel (/c#) links."""
+    low = (link or "").lower()
+    return "/g#" in low or "/c#" in low
+
+
 def _trim_short_group_link_tail(link: str) -> str:
     """Trim prose accidentally glued after short /g# group links.
 
@@ -358,11 +366,11 @@ def _trim_short_group_link_tail(link: str) -> str:
     Because each value has a known fixed length, we can cut the glued prose off
     every base64url parameter while preserving the real link + query string.
     """
-    if "/g#" not in link:
+    if not _is_short_community_link(link):
         return link
 
     # 1) Cut prose glued to the 43-char token when there is NO query string.
-    m = re.search(r"(/g#)([A-Za-z0-9_-]{43})(.*)$", link, flags=re.IGNORECASE)
+    m = re.search(r"(/(?:g|c)#)([A-Za-z0-9_-]{43})(.*)$", link, flags=re.IGNORECASE)
     if m:
         tail = m.group(3)
         if not (
@@ -415,8 +423,8 @@ def clean_link(raw: str) -> str:
     link = _trim_short_group_link_tail(link)
     if "grouplinkid" in urllib.parse.unquote(link).lower():
         link = re.sub(r"(?<=[}\]=0-9A-Za-z])([A-Z][A-Za-z0-9_.-]{3,})$", "", link)
-    # NOTE: cut prose glued after ?c= or ?h= values in /g# links
-    if "/g#" in link:
+    # NOTE: cut prose glued after ?c= or ?h= values in short links
+    if _is_short_community_link(link):
         for _param in ["c", "h", "p", "srv", "dh", "q", "v"]:
             _pat = re.compile(r"[?&]" + _param + r"=([A-Za-z0-9%._~+-]+)")
             _m = _pat.search(link)
@@ -990,6 +998,8 @@ def init_db():
             discovered_at   TEXT DEFAULT (datetime('now')),
             last_updated    TEXT DEFAULT (datetime('now')),
             status          TEXT DEFAULT 'joined',
+            community_type  TEXT DEFAULT 'unknown',
+            member_count_known INTEGER DEFAULT 0,
             msg_total       INTEGER DEFAULT 0,
             img_total       INTEGER DEFAULT 0,
             vid_total       INTEGER DEFAULT 0,
@@ -1282,6 +1292,8 @@ def init_db():
         "ALTER TABLE groups ADD COLUMN bot_display_name TEXT DEFAULT ''",
         "ALTER TABLE groups ADD COLUMN member_role TEXT DEFAULT ''",
         "ALTER TABLE groups ADD COLUMN is_channel INTEGER DEFAULT 0",
+        "ALTER TABLE groups ADD COLUMN community_type TEXT DEFAULT 'unknown'",
+        "ALTER TABLE groups ADD COLUMN member_count_known INTEGER DEFAULT 0",
         "CREATE TABLE IF NOT EXISTS group_votes (id INTEGER PRIMARY KEY AUTOINCREMENT, group_id INTEGER NOT NULL, contact_id INTEGER NOT NULL, vote TEXT NOT NULL, chat_item_id TEXT, timestamp TEXT DEFAULT (datetime('now')), UNIQUE(group_id, contact_id))",
         "CREATE TABLE IF NOT EXISTS captcha_pending (id INTEGER PRIMARY KEY AUTOINCREMENT, group_id INTEGER NOT NULL, image_path TEXT NOT NULL DEFAULT '', text_hint TEXT DEFAULT '', status TEXT DEFAULT 'pending', created_at TEXT DEFAULT (datetime('now')))",
         "ALTER TABLE groups ADD COLUMN last_chat_item_id INTEGER DEFAULT 0",
@@ -1438,6 +1450,14 @@ def init_db():
             state TEXT NOT NULL DEFAULT 'active',
             publication_authorized INTEGER NOT NULL DEFAULT 0,
             accept_member_role TEXT DEFAULT '',
+            community_type TEXT DEFAULT 'unknown',
+            join_role TEXT DEFAULT 'unknown',
+            provenance TEXT DEFAULT 'managed',
+            is_managed INTEGER DEFAULT 1,
+            verification_state TEXT DEFAULT 'unknown',
+            availability_state TEXT DEFAULT 'unknown',
+            contributor_publication_authorized INTEGER DEFAULT 0,
+            public_evidence TEXT DEFAULT '',
             created_at TEXT DEFAULT (datetime('now')),
             last_checked_at TEXT,
             revoked_at TEXT,
@@ -1455,7 +1475,9 @@ def init_db():
             status TEXT NOT NULL DEFAULT 'pending',
             attempts INTEGER NOT NULL DEFAULT 0,
             result TEXT DEFAULT '',
-            last_error TEXT DEFAULT ''
+            last_error TEXT DEFAULT '',
+            join_role TEXT DEFAULT '',
+            contributor_publication_authorized INTEGER DEFAULT 0
         )""",
         """CREATE TABLE IF NOT EXISTS managed_group_publications (
             component TEXT NOT NULL,
@@ -1480,11 +1502,33 @@ def init_db():
             pass
 
     # Managed-link indexes are created after the managed_* tables exist.
+    # Legacy databases had a partial unique index allowing only one active
+    # link per component/community; channels/groups can have multiple known
+    # links (managed or discovered), so replace it with a non-unique index and
+    # enforce protocol constraints in application logic.
+    for stmt in (
+        "DROP INDEX IF EXISTS idx_managed_links_active_group",
+        "ALTER TABLE managed_links ADD COLUMN community_type TEXT DEFAULT 'unknown'",
+        "ALTER TABLE managed_links ADD COLUMN join_role TEXT DEFAULT 'unknown'",
+        "ALTER TABLE managed_links ADD COLUMN provenance TEXT DEFAULT 'managed'",
+        "ALTER TABLE managed_links ADD COLUMN is_managed INTEGER DEFAULT 1",
+        "ALTER TABLE managed_links ADD COLUMN verification_state TEXT DEFAULT 'unknown'",
+        "ALTER TABLE managed_links ADD COLUMN availability_state TEXT DEFAULT 'unknown'",
+        "ALTER TABLE managed_links ADD COLUMN contributor_publication_authorized INTEGER DEFAULT 0",
+        "ALTER TABLE managed_links ADD COLUMN public_evidence TEXT DEFAULT ''",
+        "ALTER TABLE managed_link_actions ADD COLUMN join_role TEXT DEFAULT ''",
+        "ALTER TABLE managed_link_actions ADD COLUMN contributor_publication_authorized INTEGER DEFAULT 0",
+    ):
+        try:
+            conn.execute(stmt)
+        except sqlite3.Error:
+            pass
     for stmt in (
         "CREATE INDEX IF NOT EXISTS idx_managed_links_owner ON managed_links(link_type, component, owner_id)",
         "CREATE INDEX IF NOT EXISTS idx_managed_links_state ON managed_links(state)",
         "CREATE UNIQUE INDEX IF NOT EXISTS idx_managed_links_active_address ON managed_links(link_type, component) WHERE link_type='address' AND state='active'",
-        "CREATE UNIQUE INDEX IF NOT EXISTS idx_managed_links_active_group ON managed_links(component, group_id) WHERE link_type='group' AND state='active'",
+        "CREATE INDEX IF NOT EXISTS idx_managed_links_group_active ON managed_links(component, group_id, state)",
+        "CREATE INDEX IF NOT EXISTS idx_managed_links_public ON managed_links(link_type, state, publication_authorized)",
         "CREATE INDEX IF NOT EXISTS idx_managed_link_actions_pending ON managed_link_actions(component, status, id)",
     ):
         try:
@@ -1563,15 +1607,15 @@ def _extract_group_link_id(link: str) -> str:
 
 
 def _is_short_group_link(link: str) -> bool:
-    """True for SimpleX short group invite links (.../g#TOKEN)."""
-    return bool(link) and "/g#" in link
+    """True for SimpleX short group/channel invite links (/g# or /c#)."""
+    return _is_short_community_link(link)
 
 
 def _is_long_contact_link(link: str) -> bool:
-    """True for long simplex:/contact# (or https contact) forms — NOT short /g#."""
+    """True for long simplex:/contact# (or https contact) forms — NOT short links."""
     if not link:
         return False
-    if "/g#" in link:
+    if _is_short_community_link(link):
         return False
     low = link.lower()
     return (
@@ -1582,7 +1626,7 @@ def _is_long_contact_link(link: str) -> bool:
 
 
 def _prefer_short_over_long(candidate: str, existing: str = "") -> str:
-    """If either candidate or existing is short /g#, never return a long link."""
+    """If either candidate or existing is a short community link, prefer it."""
     c = (candidate or "").strip()
     e = (existing or "").strip()
     if _is_short_group_link(c):
@@ -1705,6 +1749,87 @@ def _simplex_protocol_public_group_id(
         gk = {}
     raw = gk.get("publicGroupId") or profile.get("publicGroupId") or ""
     return (raw or "").strip() if isinstance(raw, str) else ""
+
+
+def _group_community_type_arg(gi: dict | None) -> str:
+    """Return verified CLI community type for storage, or empty to preserve old."""
+    ctype, verified = community.community_type_from_cli(gi)
+    return ctype if verified else ""
+
+
+def _group_member_count(gi: dict | None, ctype: str) -> tuple[int, bool]:
+    """Extract available member/subscriber count without inventing zero stats."""
+    if not isinstance(gi, dict):
+        return 0, False
+    summary = gi.get("groupSummary")
+    if not isinstance(summary, dict):
+        return 0, False
+    if community.normalize_community_type(ctype) == community.COMMUNITY_CHANNEL:
+        # SimpleX channel subscriber count is publicMemberCount; currentMembers
+        # is only the locally known roster, not subscriber total.
+        val = summary.get("publicMemberCount")
+        if isinstance(val, int) and not isinstance(val, bool) and val >= 0:
+            return val, True
+        return 0, False
+    val = summary.get("currentMembers")
+    if isinstance(val, int) and not isinstance(val, bool) and val >= 0:
+        return val, True
+    return 0, False
+
+
+def _update_group_member_count_from_gi(gi: dict | None, gid: int) -> None:
+    """Update stored member/subscriber count from a GroupInfo payload safely.
+
+    Channels use publicMemberCount; unknown relay community types are not
+    overwritten with the locally known roster size.
+    """
+    if not gid or not isinstance(gi, dict):
+        return
+    ctype = _group_community_type_arg(gi)
+    if not ctype:
+        try:
+            conn_t = _connect()
+            try:
+                row_t = conn_t.execute(
+                    "SELECT COALESCE(community_type,'unknown') AS community_type FROM groups WHERE group_id=?",
+                    (int(gid),),
+                ).fetchone()
+                if row_t:
+                    ctype = community.normalize_community_type(row_t["community_type"])
+            finally:
+                conn_t.close()
+        except Exception:
+            ctype = ""
+    if not ctype:
+        profile = gi.get("groupProfile")
+        if isinstance(profile, dict) and isinstance(profile.get("publicGroup"), dict):
+            ctype = community.normalize_community_type(
+                profile["publicGroup"].get("groupType")
+            )
+    if ctype == community.COMMUNITY_UNKNOWN:
+        profile = gi.get("groupProfile")
+        if (
+            isinstance(profile, dict)
+            and isinstance(profile.get("publicGroup"), dict)
+            and str(profile["publicGroup"].get("groupType") or "").strip()
+        ):
+            # Explicit unknown/new group type: do not guess subscriber counts.
+            return
+        if gi.get("useRelays") is True:
+            return
+    count, known = _group_member_count(gi, ctype)
+    if not known:
+        return
+    conn = _connect()
+    try:
+        conn.execute(
+            "UPDATE groups SET member_count=?, member_count_known=1, last_updated=datetime('now') "
+            "WHERE group_id=? AND status NOT IN ('deleted','leaving','left')",
+            (int(count), int(gid)),
+        )
+        conn.commit()
+    finally:
+        conn.close()
 
 
 def _status_rank(status: str) -> int:
@@ -2402,6 +2527,8 @@ def upsert_group(
     public_group_id: str = "",
     image_file: str = "",
     member_role: str = "",
+    community_type: str = "",
+    member_count_known: bool | None = None,
 ):
     """Create or update a group row and reconcile dedup/alias state.
 
@@ -2413,7 +2540,7 @@ def upsert_group(
     """
     conn = _connect()
     existing = conn.execute(
-        "SELECT status, duplicate_of_group_id, public_group_id, name, full_name, description, short_descr FROM groups WHERE group_id=?",
+        "SELECT status, duplicate_of_group_id, public_group_id, name, full_name, description, short_descr, COALESCE(community_type,'unknown') AS community_type FROM groups WHERE group_id=?",
         (group_id,),
     ).fetchone()
     if existing and existing["status"] == "deleted":
@@ -2425,6 +2552,17 @@ def upsert_group(
     clean_description = sanitize(description)
     clean_short_descr = sanitize(short_descr)
     clean_link = canonicalize_link_for_storage(link) if link else ""
+    clean_community_type = (
+        community.normalize_community_type(community_type)
+        if community_type
+        else ""
+    )
+    clean_member_role = community.normalize_effective_role(member_role) if member_role else ""
+    clean_member_count_known = (
+        1
+        if member_count_known is True or (member_count_known is None and int(member_count or 0) > 0)
+        else 0
+    )
     clean_membership_status = sanitize(membership_status, 100)
     clean_group_link_id = sanitize(_extract_group_link_id(clean_link), 300)
     # profile_dedup: prefer rare protocol publicGroupId if present; else OUR profile:<hash>.
@@ -2768,20 +2906,20 @@ def upsert_group(
     if clean_link:
         conn.execute(
             """
-            INSERT INTO groups (group_id, name, full_name, description, short_descr, link, member_count, status, membership_status, public_group_id, group_link_id, duplicate_of_group_id, image_file, member_role)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO groups (group_id, name, full_name, description, short_descr, link, member_count, status, membership_status, public_group_id, group_link_id, duplicate_of_group_id, image_file, member_role, community_type, member_count_known)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(group_id) DO UPDATE SET
                 name=excluded.name, full_name=excluded.full_name,
                 description=excluded.description, short_descr=excluded.short_descr,
-                link=CASE WHEN excluded.link != '' AND excluded.link LIKE '%/g#%' THEN excluded.link
-                          WHEN excluded.link != '' AND excluded.link NOT LIKE '%/g#%' AND (groups.link = '' OR groups.link NOT LIKE '%/g#%')
-                               AND NOT EXISTS (SELECT 1 FROM submitted_links sl WHERE sl.group_link_id = excluded.group_link_id AND sl.link LIKE '%/g#%')
+                link=CASE WHEN excluded.link != '' AND (excluded.link LIKE '%/g#%' OR excluded.link LIKE '%/c#%') THEN excluded.link
+                          WHEN excluded.link != '' AND excluded.link NOT LIKE '%/g#%' AND excluded.link NOT LIKE '%/c#%' AND (groups.link = '' OR (groups.link NOT LIKE '%/g#%' AND groups.link NOT LIKE '%/c#%'))
+                               AND NOT EXISTS (SELECT 1 FROM submitted_links sl WHERE sl.group_link_id = excluded.group_link_id AND (sl.link LIKE '%/g#%' OR sl.link LIKE '%/c#%'))
                                THEN excluded.link
                           WHEN excluded.link != '' AND groups.link != '' AND EXISTS (
                                SELECT 1 FROM submitted_links sl WHERE sl.link=groups.link AND sl.status='failed')
                                THEN excluded.link
                           ELSE groups.link END,
-                member_count=CASE WHEN excluded.member_count > 0 THEN excluded.member_count ELSE groups.member_count END,
+                member_count=CASE WHEN excluded.member_count_known = 1 THEN excluded.member_count WHEN excluded.member_count > 0 THEN excluded.member_count ELSE groups.member_count END,
                 membership_status=excluded.membership_status,
                 public_group_id=CASE WHEN excluded.public_group_id != '' THEN excluded.public_group_id ELSE groups.public_group_id END,
                 group_link_id=CASE WHEN excluded.group_link_id != '' THEN excluded.group_link_id ELSE groups.group_link_id END,
@@ -2789,6 +2927,9 @@ def upsert_group(
                 status=CASE WHEN groups.status IN ('deleted', 'deleted_by_creator') AND excluded.status IN ('left','leaving','deleted','deleted_by_creator') THEN groups.status WHEN groups.status IN ('deleted', 'deleted_by_creator') THEN excluded.status WHEN groups.status='leaving' AND excluded.status NOT IN ('left','deleted','deleted_by_creator') THEN groups.status WHEN groups.status='left' AND groups.duplicate_of_group_id IS NOT NULL AND excluded.status IN ('pending_review','pending_approval') THEN groups.status ELSE excluded.status END,
                 image_file=CASE WHEN excluded.image_file != '' THEN excluded.image_file ELSE groups.image_file END,
                 member_role=CASE WHEN excluded.member_role != '' THEN excluded.member_role ELSE groups.member_role END,
+                community_type=CASE WHEN excluded.community_type != '' THEN excluded.community_type ELSE groups.community_type END,
+                is_channel=CASE WHEN excluded.community_type = 'channel' THEN 1 WHEN excluded.community_type = 'group' THEN 0 ELSE groups.is_channel END,
+                member_count_known=CASE WHEN excluded.member_count_known = 1 THEN 1 ELSE groups.member_count_known END,
                 last_updated=datetime('now')
         """,
             (
@@ -2805,24 +2946,29 @@ def upsert_group(
                 clean_group_link_id,
                 duplicate_of_group_id,
                 image_file,
-                member_role,
+                clean_member_role,
+                clean_community_type,
+                clean_member_count_known,
             ),
         )
     else:
         conn.execute(
             """
-            INSERT INTO groups (group_id, name, full_name, description, short_descr, member_count, status, membership_status, public_group_id, group_link_id, duplicate_of_group_id, image_file, member_role)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO groups (group_id, name, full_name, description, short_descr, member_count, status, membership_status, public_group_id, group_link_id, duplicate_of_group_id, image_file, member_role, community_type, member_count_known)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(group_id) DO UPDATE SET
                 name=excluded.name, full_name=excluded.full_name,
                 description=excluded.description, short_descr=excluded.short_descr,
-                member_count=CASE WHEN excluded.member_count > 0 THEN excluded.member_count ELSE groups.member_count END,
+                member_count=CASE WHEN excluded.member_count_known = 1 THEN excluded.member_count WHEN excluded.member_count > 0 THEN excluded.member_count ELSE groups.member_count END,
                 membership_status=excluded.membership_status,
                 public_group_id=CASE WHEN excluded.public_group_id != '' THEN excluded.public_group_id ELSE groups.public_group_id END,
                 group_link_id=CASE WHEN excluded.group_link_id != '' THEN excluded.group_link_id ELSE groups.group_link_id END,
                 duplicate_of_group_id=CASE WHEN groups.duplicate_of_group_id IS NOT NULL THEN groups.duplicate_of_group_id ELSE excluded.duplicate_of_group_id END,
                 image_file=CASE WHEN excluded.image_file != '' THEN excluded.image_file ELSE groups.image_file END,
                 member_role=CASE WHEN excluded.member_role != '' THEN excluded.member_role ELSE groups.member_role END,
+                community_type=CASE WHEN excluded.community_type != '' THEN excluded.community_type ELSE groups.community_type END,
+                is_channel=CASE WHEN excluded.community_type = 'channel' THEN 1 WHEN excluded.community_type = 'group' THEN 0 ELSE groups.is_channel END,
+                member_count_known=CASE WHEN excluded.member_count_known = 1 THEN 1 ELSE groups.member_count_known END,
                 status=CASE WHEN groups.status IN ('deleted', 'deleted_by_creator') AND excluded.status IN ('left','leaving','deleted','deleted_by_creator') THEN groups.status WHEN groups.status IN ('deleted', 'deleted_by_creator') THEN excluded.status WHEN groups.status='leaving' AND excluded.status NOT IN ('left','deleted','deleted_by_creator') THEN groups.status WHEN groups.status='left' AND groups.duplicate_of_group_id IS NOT NULL AND excluded.status IN ('pending_review','pending_approval') THEN groups.status ELSE excluded.status END,
                 last_updated=datetime('now')
         """,
@@ -2839,7 +2985,9 @@ def upsert_group(
                 clean_group_link_id,
                 duplicate_of_group_id,
                 image_file,
-                member_role,
+                clean_member_role,
+                clean_community_type,
+                clean_member_count_known,
             ),
         )
 
@@ -2849,9 +2997,9 @@ def upsert_group(
         # NOTE: search by GROUP_ID (not group_link_id, which is unreliable).
         # A long simplex:/contact# link must NEVER be stored when a
         # short /g# link for the same group already exists.
-        _is_short = "/g#" in clean_link
+        _is_short = _is_short_community_link(clean_link)
         _is_long = "simplex:/contact#" in clean_link or (
-            "/contact#" in clean_link and "/g#" not in clean_link
+            "/contact#" in clean_link and not _is_short_community_link(clean_link)
         )
         _skip_alias = False
         if _is_long:
@@ -2859,18 +3007,18 @@ def upsert_group(
             # for this group (by group_id, NOT by group_link_id)
             _canon_id = duplicate_of_group_id or group_id
             _has_short = conn.execute(
-                "SELECT 1 FROM group_alias_links WHERE (canonical_group_id=? OR group_id=?) AND link LIKE ? LIMIT 1",
-                (_canon_id, _canon_id, "%/g#%"),
+                "SELECT 1 FROM group_alias_links WHERE (canonical_group_id=? OR group_id=?) AND (link LIKE ? OR link LIKE ?) LIMIT 1",
+                (_canon_id, _canon_id, "%/g#%", "%/c#%"),
             ).fetchone()
             if not _has_short:
                 _has_short = conn.execute(
-                    "SELECT 1 FROM submitted_links WHERE group_id=? AND link LIKE ? LIMIT 1",
-                    (_canon_id, "%/g#%"),
+                    "SELECT 1 FROM submitted_links WHERE group_id=? AND (link LIKE ? OR link LIKE ?) LIMIT 1",
+                    (_canon_id, "%/g#%", "%/c#%"),
                 ).fetchone()
             if not _has_short:
                 _has_short = conn.execute(
-                    "SELECT 1 FROM groups WHERE group_id=? AND link LIKE ? LIMIT 1",
-                    (_canon_id, "%/g#%"),
+                    "SELECT 1 FROM groups WHERE group_id=? AND (link LIKE ? OR link LIKE ?) LIMIT 1",
+                    (_canon_id, "%/g#%", "%/c#%"),
                 ).fetchone()
             _skip_alias = bool(_has_short)
             if _skip_alias:
@@ -2896,6 +3044,18 @@ def upsert_group(
                     clean_group_link_id,
                 ),
             )
+    old_community_type = (
+        community.normalize_community_type(existing["community_type"])
+        if existing is not None
+        else community.COMMUNITY_UNKNOWN
+    )
+    if clean_community_type and clean_community_type != old_community_type:
+        try:
+            managed_links.reconcile_group_community_type(
+                conn, group_id, old_community_type, clean_community_type
+            )
+        except Exception as _type_err:
+            log.debug("community type reconcile skipped: %s", type(_type_err).__name__)
     # Post-join dedup: auto-leave duplicate groups and update submitted_links.
     # CRITICAL NOTE: auto-leave ONLY for new groupIds (not existing).
     # For known groupIds, do NOT re-queue /_leave (prevents massive auto-leaves
@@ -2920,7 +3080,7 @@ def upsert_group(
             "admin": 5,
             "owner": 6,
         }
-        _my_score = _role_order.get(member_role, 0)
+        _my_score = _role_order.get(clean_member_role, 0)
         if target_status in ("pending_review", "pending_approval"):
             _my_score = 0  # pending always exits first
         _canon_row = conn.execute(
@@ -3212,12 +3372,13 @@ def mark_link_joined(
             try:
                 canonical_link = canonicalize_link_for_storage(link)
                 if canonical_link:
-                    # Store as an alias only if it is a short /g# link, or if no
-                    # /g# link exists yet for this group
-                    is_short_g = "/g#" in canonical_link
+                    managed_links.sync_link_group_id(conn, canonical_link, int(group_id))
+                    # Store as an alias only if it is a short community link, or if no
+                    # short community link exists yet for this group
+                    is_short_g = _is_short_community_link(canonical_link)
                     has_short_alias = (
                         conn.execute(
-                            "SELECT 1 FROM group_alias_links WHERE canonical_group_id=? AND link LIKE '%/g#%' LIMIT 1",
+                            "SELECT 1 FROM group_alias_links WHERE canonical_group_id=? AND (link LIKE '%/g#%' OR link LIKE '%/c#%') LIMIT 1",
                             (group_id,),
                         ).fetchone()
                         if not is_short_g
@@ -3735,58 +3896,40 @@ def compute_next_scrape_command(
 
 
 def save_submitted_link(link: str, submitted_by: str = "") -> bool:
-    """Validate and enqueue a group invite link for link_worker.
+    """Validate and enqueue a group/channel invite link for link_worker.
 
-    Canonicalizes and rejects non-group/invalid/oversized links; channel links
-    are recorded as 'channel_ignored' and never processed. Known token families
-    and known groups are aliased but not auto-requeued; only explicit rejoin
-    sources may reset failed/paused rows. New links enter 'pending' up to
-    MAX_PENDING_LINKS. Returns True when a channel was recorded, a new pending
-    row was queued, or an explicit rejoin row was reset.
+    Group (/g#) and channel (/c#/full public-group) links are accepted. The
+    link is also recorded in managed_links as discovered with unknown join role
+    and publication disabled. Known token families and known communities are
+    aliased but not auto-requeued; only explicit rejoin sources reset failed
+    rows. New links enter a bounded 'pending' queue.
     """
     conn = _connect()
     try:
         if not link or len(str(link)) > _MAX_LINK_LEN:
             return False
+        if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in str(link)):
+            return False
         clean = canonicalize_link_for_storage(link)
         if not clean or len(clean) > _MAX_LINK_LEN:
             return False
         glid = _extract_group_link_id(clean)
-
-        # PROJECT RULE — CHANNEL links are
-        # captured and stored but the crawler must NEVER act on them (no
-        # connect, no rejoin, not even manual: channel support was
-        # excluded because connect never worked). Dedicated status
-        # 'channel_ignored': visible in the DB/feed, never processed.
-        if classify_simplex_link(clean) == "channel":
-            if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in clean):
-                return False
-            cur_ch = conn.execute(
-                "INSERT OR IGNORE INTO submitted_links (link, submitted_by, status, group_link_id) "
-                "VALUES (?, ?, 'channel_ignored', ?)",
-                (clean, sanitize(submitted_by), glid or None),
-            )
-            if not cur_ch.rowcount:
-                # already present: force it to channel_ignored anyway (even if it was
-                # pending/connecting from a manual rejoin or from stale data)
-                conn.execute(
-                    "UPDATE submitted_links SET status='channel_ignored', "
-                    "last_error='channel: saved, never processed', processing_started_at=NULL "
-                    "WHERE link=? AND status != 'channel_ignored'",
-                    (clean,),
-                )
-            conn.commit()
-            return True
-
-        # Final validation gate: only well-formed group links may enter the
-        # join queue. Personal contact links, channels and command-looking
-        # strings are rejected.
         validated = _validate_group_link(clean)
         if not validated:
-            log.warning("save_submitted_link: rejected invalid or non-group link")
+            log.warning("save_submitted_link: rejected invalid community link")
             return False
         clean = canonicalize_link_for_storage(validated)
         glid = _extract_group_link_id(clean) or glid
+        try:
+            managed_links.record_discovered_link(
+                conn,
+                clean,
+                source=submitted_by,
+                evidence="submitted_link",
+            )
+            conn.commit()
+        except Exception as _disc_err:
+            log.debug("record_discovered_link skipped: %s", type(_disc_err).__name__)
 
         # Token-family known short link (bare /g#T and /g#T?c=... are SAME invite).
         # UNIQUE(link) is full-string, so without this a rediscovered bare form of a
@@ -3810,7 +3953,7 @@ def save_submitted_link(link: str, submitted_by: str = "") -> bool:
                 WHERE link LIKE ?
                 ORDER BY id DESC LIMIT 20
                 """,
-                (f"%/g#{_tok}%",),
+                (f"%{_tok}%",),
             ).fetchall()
             if fam:
                 # Any prior row for this token → known. Alias only, never auto-requeue.
@@ -3834,7 +3977,7 @@ def save_submitted_link(link: str, submitted_by: str = "") -> bool:
                 # Also match via group_alias_links on token
                 ar = conn.execute(
                     "SELECT group_id FROM group_alias_links WHERE link LIKE ? LIMIT 1",
-                    (f"%/g#{_tok}%",),
+                    (f"%{_tok}%",),
                 ).fetchone()
                 if ar and ar["group_id"]:
                     try:
@@ -4041,7 +4184,10 @@ def build_public_export_file(contact_id: int | None = None) -> str:
     try:
         rows = conn.execute(
             """
-            SELECT group_id, name, full_name, short_descr, description
+            SELECT group_id, name, full_name, short_descr, description,
+                   COALESCE(community_type,'unknown') AS community_type,
+                   member_count, COALESCE(member_count_known,0) AS member_count_known,
+                   discovered_at, last_updated
             FROM groups
             WHERE status != 'deleted' AND status != 'deleted_by_creator'
               AND duplicate_of_group_id IS NULL AND COALESCE(hidden,0)=0
@@ -4050,32 +4196,50 @@ def build_public_export_file(contact_id: int | None = None) -> str:
             """,
             (EXPORT_MAX_GROUPS,),
         ).fetchall()
-        managed_by_gid: dict[int, dict[str, str]] = {}
+        public_links_by_gid: dict[int, list[dict]] = {}
         for m in managed_links.search_authorized_group_links(conn):
             if m.get("group_id") is None:
                 continue
             gid = int(m["group_id"])
             link_value = (m.get("short_link") or m.get("full_link") or "").strip()
-            if link_value:
-                managed_by_gid.setdefault(gid, {})[
-                    str(m.get("link_id") or link_value)
-                ] = link_value
+            if not link_value:
+                continue
+            public_links_by_gid.setdefault(gid, []).append(
+                {
+                    "url": link_value,
+                    "community_type": community.normalize_community_type(
+                        m.get("community_type")
+                    ),
+                    "join_role": community.normalize_join_role(
+                        m.get("join_role"), m.get("community_type")
+                    ),
+                }
+            )
         groups = []
         for g in rows:
             gid = int(g["group_id"])
+            ctype = community.normalize_community_type(g["community_type"])
+            known = bool(g["member_count_known"]) or int(g["member_count"] or 0) > 0
             groups.append(
                 {
+                    "community_type": ctype,
                     "name": g["name"] or "",
                     "full_name": g["full_name"] or "",
                     "bio": g["short_descr"] or "",
                     "description": g["description"] or "",
                     "welcome_message": "",
-                    "links": sorted(managed_by_gid.get(gid, {}).values()),
+                    "member_count": int(g["member_count"]) if known else None,
+                    "discovered_at": g["discovered_at"] or "",
+                    "last_updated": g["last_updated"] or "",
+                    "links": sorted(
+                        public_links_by_gid.get(gid, []),
+                        key=lambda x: (x["url"], x["join_role"]),
+                    ),
                 }
             )
         payload = {
             "format": "crawlerbot-groups-export",
-            "version": 1,
+            "version": 2,
             "groups": groups,
         }
         fn = f"groups-export-{os.urandom(6).hex()}.json"
@@ -4421,6 +4585,97 @@ def _parse_search_query(query: str):
     return safe_q, exact, use_regex, sort, hide_dead
 
 
+def _parse_community_search_query(query: str):
+    """Parse search flags/phrases plus community type:/role: filters."""
+    filters = community.extract_search_filters(sanitize(query, MAX_QUERY_LEN))
+    safe_q, exact, use_regex, sort, hide_dead = _parse_search_query(
+        filters.clean_query
+    )
+    return safe_q, exact, use_regex, sort, hide_dead, filters
+
+
+def _public_roles_by_group(
+    conn,
+) -> dict[tuple[int, str], set[str]]:
+    """Map (group_id, community_type) -> publishable join roles only."""
+    roles: dict[tuple[int, str], set[str]] = {}
+    try:
+        for lnk in managed_links.search_authorized_group_links(conn):
+            gid_raw = lnk.get("group_id")
+            if gid_raw is None:
+                continue
+            try:
+                gid = int(gid_raw)
+            except (TypeError, ValueError):
+                continue
+            ctype = community.normalize_community_type(lnk.get("community_type"))
+            role = community.normalize_join_role(
+                lnk.get("join_role"), lnk.get("community_type")
+            )
+            if role != community.JOIN_ROLE_UNKNOWN:
+                roles.setdefault((gid, ctype), set()).add(role)
+    except Exception as exc:
+        log.debug("public roles lookup failed: %s", type(exc).__name__)
+    return roles
+
+
+def _is_restricted_contributor_link(
+    conn, link: str, group_id: int | None = None
+) -> bool:
+    """True when a link maps to a channel contributor link lacking consent.
+
+    Used by leaderboard aggregation so unauthorized channel contributor links
+    remain excluded from rankings even before publication review.
+    """
+    link = (link or "").strip()
+    if not link:
+        return False
+    token, _ = _short_g_token(link)
+    rows = []
+    try:
+        if group_id:
+            rows.extend(
+                conn.execute(
+                    "SELECT full_link, short_link, community_type, join_role, "
+                    "contributor_publication_authorized, state FROM managed_links "
+                    "WHERE link_type='group' AND group_id=?",
+                    (int(group_id),),
+                ).fetchall()
+            )
+        rows.extend(
+            conn.execute(
+                "SELECT full_link, short_link, community_type, join_role, "
+                "contributor_publication_authorized, state FROM managed_links "
+                "WHERE link_type='group' AND (full_link=? OR short_link=?)",
+                (link, link),
+            ).fetchall()
+        )
+    except Exception:
+        return False
+    for row in rows:
+        d = dict(row)
+        row_links = " ".join(
+            str(d.get(k) or "") for k in ("full_link", "short_link")
+        )
+        if (
+            d.get("full_link") != link
+            and d.get("short_link") != link
+            and (not token or token not in row_links)
+        ):
+            continue
+        ctype = community.normalize_community_type(d.get("community_type"))
+        if ctype != community.COMMUNITY_CHANNEL:
+            continue
+        role = community.normalize_join_role(
+            d.get("join_role"), d.get("community_type")
+        )
+        if role != community.JOIN_ROLE_CONTRIBUTOR:
+            continue
+        if int(d.get("contributor_publication_authorized") or 0) != 1:
+            return True
+    return False
+
+
 def _normalize_search_text(text: str) -> str:
     """Normalize Unicode text for search matching.
     Uses NFKD to convert Mathematical Alphanumeric Symbols (𝕸𝖆𝖌𝖎𝖈) and other
@@ -4444,78 +4699,161 @@ def _row_matches_search(r, raw_q: str, exact: str | None, use_regex: bool) -> bo
     has_and = " AND " in raw_q
     has_or = " OR " in raw_q
     has_not = " NOT " in raw_q
+    has_parens = "(" in raw_q or ")" in raw_q
     if use_regex:
-        # NOTE: regex + AND/OR/NOT operators together (before, with
+        # NOTE: regex + AND/OR/NOT/parentheses together (before, with
         # -regex the operators were literal text and were ignored).
         # With operators every term is a regex (re.I, raw haystack,
         # like the old mode); without operators the whole query stays ONE
         # regex, exactly as before.
-        if has_and or has_or or has_not:
+        if has_and or has_or or has_not or has_parens:
             return _eval_boolean_search(raw_q, hay_norm, hay_raw=hay, use_regex=True)
         return safe_regex_search(exact or raw_q or ".*", hay, re.IGNORECASE)
     if exact:
         return _normalize_search_text(exact) in hay_norm
     if not raw_q:
         return True
-    # NOTE: support AND/OR/NOT operators (must be UPPERCASE).
-    # Split on " AND ", " OR ", " NOT " (case-sensitive, uppercase only).
-    # Evaluate left-to-right with NOT having highest precedence.
-    # Examples:
-    #   linux AND arch → both must match
-    #   linux OR arch → either must match
-    #   linux NOT arch → linux must match AND arch must NOT match
-    #   "exact phrase" AND linux → exact phrase + linux both must match
+    # Support uppercase AND/OR/NOT and parenthesized groups with precedence
+    # NOT > AND > OR. Grouping lets queries like
+    # "(monero OR bitcoin) AND type:channel" work after filter extraction.
     raw_q_norm = _normalize_search_text(raw_q)
-    if has_and or has_or or has_not:
+    if has_and or has_or or has_not or has_parens:
         return _eval_boolean_search(raw_q, hay_norm)
     # Simple substring match (existing behavior)
     return raw_q_norm in hay_norm
 
 
+def _boolean_tokenize(query: str) -> list[tuple[str, str]]:
+    """Tokenize a search query into parentheses, operators and terms.
+
+    Operators are exact uppercase AND/OR/NOT; quoted phrases stay one term;
+    adjacent non-operator words form one substring term (legacy behavior).
+    """
+    tokens: list[tuple[str, str]] = []
+    i = 0
+    n = len(query or "")
+    while i < n:
+        ch = query[i]
+        if ch.isspace():
+            i += 1
+            continue
+        if ch in "()":
+            tokens.append((ch, ""))
+            i += 1
+            continue
+        if ch == '"':
+            end = query.find('"', i + 1)
+            if end < 0:
+                term = query[i + 1 :]
+                i = n
+            else:
+                term = query[i + 1 : end]
+                i = end + 1
+            tokens.append(("TERM", term))
+            continue
+        j = i
+        while j < n and not query[j].isspace() and query[j] not in '()"':
+            j += 1
+        word = query[i:j]
+        i = j
+        if word in ("AND", "OR", "NOT"):
+            tokens.append((word, ""))
+        else:
+            tokens.append(("TERM", word))
+    merged: list[tuple[str, str]] = []
+    for kind, value in tokens:
+        if kind == "TERM":
+            if merged and merged[-1][0] == "TERM":
+                merged[-1] = ("TERM", (merged[-1][1] + " " + value).strip())
+            elif value:
+                merged.append(("TERM", value))
+        else:
+            merged.append((kind, value))
+    return merged
+
+
+def _boolean_terms(query: str) -> list[str]:
+    """Return the normalized term list used by the boolean evaluator."""
+    return [value for kind, value in _boolean_tokenize(query) if kind == "TERM" and value]
+
+
 def _eval_boolean_search(
     query: str, hay_norm: str, hay_raw: str | None = None, use_regex: bool = False
 ) -> bool:
-    """Evaluate a search query with AND/OR/NOT operators.
-    Operators must be UPPERCASE. Evaluation is left-to-right.
-    NOT applies to the term immediately after it.
-    With use_regex=True every term is a regular expression (re.I) matched
-    against the RAW haystack (hay_raw), so -regex works WITH operators.
+    """Evaluate a search query with AND/OR/NOT and parentheses.
+
+    Operators must be UPPERCASE; NOT > AND > OR precedence. A term directly
+    following another term/group (or NOT) implies AND, preserving the legacy
+    "linux NOT arch" behavior. With use_regex=True every term is a regular
+    expression matched against the raw haystack.
     """
     if len(query) > MAX_QUERY_LEN:
         return False
-    terms_count = len(split_boolean_terms(query))
-    if use_regex and terms_count > MAX_REGEX_TERMS:
+    tokens = _boolean_tokenize(query)
+    if not tokens or len(tokens) > 256:
         return False
-    # Split on OR first (lowest precedence)
-    # Actually, operators are case-SENSITIVE (must be uppercase)
-    or_parts = query.split(" OR ")
-    for or_part in or_parts:
-        # Split on AND
-        and_parts = or_part.split(" AND ")
-        all_match = True
-        for and_part in and_parts:
-            # Check for NOT
-            if " NOT " in and_part:
-                not_parts = and_part.split(" NOT ")
-                # First part must match, rest must NOT match
-                term = not_parts[0].strip()
-                if not _term_matches(term, hay_norm, hay_raw, use_regex):
-                    all_match = False
-                    break
-                for not_term in not_parts[1:]:
-                    if _term_matches(not_term.strip(), hay_norm, hay_raw, use_regex):
-                        all_match = False
-                        break
-                if not all_match:
-                    break
+    terms = _boolean_terms(query)
+    if use_regex and len(terms) > MAX_REGEX_TERMS:
+        return False
+    pos = 0
+    depth = 0
+
+    def parse_primary() -> bool:
+        nonlocal pos, depth
+        if pos >= len(tokens):
+            return False
+        kind, value = tokens[pos]
+        if kind == "(":
+            if depth >= 32:
+                return False
+            depth += 1
+            pos += 1
+            result = parse_or()
+            if pos < len(tokens) and tokens[pos][0] == ")":
+                pos += 1
             else:
-                term = and_part.strip()
-                if not _term_matches(term, hay_norm, hay_raw, use_regex):
-                    all_match = False
-                    break
-        if all_match:
-            return True
-    return False
+                result = False
+            depth -= 1
+            return result
+        if kind == "TERM":
+            pos += 1
+            return _term_matches(value, hay_norm, hay_raw, use_regex)
+        return False
+
+    def parse_not() -> bool:
+        nonlocal pos
+        if pos < len(tokens) and tokens[pos][0] == "NOT":
+            pos += 1
+            return not parse_not()
+        return parse_primary()
+
+    def parse_and() -> bool:
+        nonlocal pos
+        left = parse_not()
+        while pos < len(tokens):
+            kind = tokens[pos][0]
+            if kind == "AND":
+                pos += 1
+                right = parse_not()
+                left = left and right
+            elif kind in ("NOT", "TERM", "("):
+                right = parse_not()
+                left = left and right
+            else:
+                break
+        return left
+
+    def parse_or() -> bool:
+        nonlocal pos
+        left = parse_and()
+        while pos < len(tokens) and tokens[pos][0] == "OR":
+            pos += 1
+            right = parse_and()
+            left = left or right
+        return left
+
+    result = parse_or()
+    return bool(result and pos == len(tokens))
 
 
 def _term_matches(
@@ -4565,16 +4903,10 @@ def _notify_regex_terms_invalid(query: str):
     """If the query uses -regex, verify that EVERY term compiles as a regex
     (OR/AND/NOT split, like the evaluator). Returns the first invalid
     term, otherwise None."""
-    safe_q, exact, use_regex, _s, _h = _parse_search_query(query)
+    safe_q, exact, use_regex, _s, _h, _filters = _parse_community_search_query(query)
     if not use_regex:
         return None
-    terms = []
-    for or_part in ((safe_q or exact) or "").split(" OR "):
-        for and_part in or_part.split(" AND "):
-            for not_part in and_part.split(" NOT "):
-                t = not_part.strip().strip('"')
-                if t:
-                    terms.append(t)
+    terms = _boolean_terms((safe_q or exact) or "")
     if len(terms) > MAX_REGEX_TERMS:
         return "too many terms"
     for t in terms:
@@ -4585,17 +4917,97 @@ def _notify_regex_terms_invalid(query: str):
     return None
 
 
-def _notify_row_matches(query: str, row_new: dict, row_old):
-    """True if row_new matches the query and (for updates)
-    row_old did NOT match: the group only NOW enters the search."""
-    safe_q, exact, use_regex, _sort, _hd = _parse_search_query(query)
-    if not safe_q and not exact:
-        return False
-    if not _row_matches_search(row_new, safe_q, exact, use_regex):
-        return False
-    return not (
-        row_old is not None and _row_matches_search(row_old, safe_q, exact, use_regex)
+def _public_link_matches_filters(
+    conn, group_id: int, filters: community.SearchFilters, row_type: str
+) -> set[str]:
+    """Return public join roles when the community has a matching public link.
+
+    Notifications and role filters only evaluate authorized public links;
+    private, revoked, unpublished and unauthorized contributor links never
+    contribute a role or trigger a notification.
+    """
+    if conn is None:
+        return set()
+    try:
+        links = managed_links.search_authorized_group_links(
+            conn, group_id=int(group_id)
+        )
+    except Exception as exc:
+        log.debug("public link filter lookup failed: %s", type(exc).__name__)
+        return set()
+    ctype_norm = community.normalize_community_type(row_type)
+    roles: set[str] = set()
+    for lnk in links:
+        link_type = community.normalize_community_type(lnk.get("community_type"))
+        if link_type != ctype_norm:
+            continue
+        role = community.normalize_join_role(
+            lnk.get("join_role"), lnk.get("community_type")
+        )
+        if role != community.JOIN_ROLE_UNKNOWN:
+            roles.add(role)
+    return roles
+
+
+def _notify_row_matches(query: str, row_new: dict, row_old, conn=None):
+    """True if row_new matches the query (and old row did not on updates).
+
+    A notification is only emitted when the community has at least one active,
+    authorized public link whose type/role is consistent with the filters.
+    """
+    safe_q, exact, use_regex, _sort, _hd, filters = _parse_community_search_query(
+        query
     )
+    if filters.invalid:
+        return False
+    if not safe_q and not exact and not filters.types and not filters.roles:
+        return False
+    gid = row_new.get("group_id")
+    row_type = community.normalize_community_type(row_new.get("community_type"))
+    public_roles: set[str] = set()
+    if gid is not None and conn is not None:
+        try:
+            public_roles = _public_link_matches_filters(
+                conn, int(gid), filters, row_type
+            )
+        except (TypeError, ValueError):
+            public_roles = set()
+        if not public_roles:
+            # No public authorized link consistent with the community type.
+            return False
+    elif conn is not None and gid is None:
+        return False
+    if filters.roles and not (public_roles & set(filters.roles)):
+        return False
+    if not community.row_matches_filters(
+        row_new, filters, public_join_roles=public_roles
+    ):
+        return False
+    if (safe_q or exact) and not _row_matches_search(
+        row_new, safe_q, exact, use_regex
+    ):
+        return False
+    if row_old is not None:
+        old_type = community.normalize_community_type(
+            row_old.get("community_type", row_type)
+        )
+        old_roles = (
+            _public_link_matches_filters(conn, int(gid), filters, old_type)
+            if conn is not None and gid is not None
+            else set()
+        )
+        if filters.roles and not (old_roles & set(filters.roles)):
+            old_ok = False
+        else:
+            old_ok = community.row_matches_filters(
+                row_old, filters, public_join_roles=old_roles
+            )
+        if old_ok and (
+            not (safe_q or exact)
+            or _row_matches_search(row_old, safe_q, exact, use_regex)
+        ):
+            return False
+    return True
 
 
 def _notify_group_visible_conn(conn, group_id: int):
@@ -4657,7 +5069,7 @@ def notify_group_event(group_id: int, is_new: bool, old_row=None):
         for sub in subs:
             cid = sub["contact_id"]
             if not _notify_row_matches(
-                sub["query"], new_d, None if is_new else old_row
+                sub["query"], new_d, None if is_new else old_row, conn
             ):
                 continue
             recent = conn.execute(
@@ -4695,18 +5107,18 @@ def notify_group_event(group_id: int, is_new: bool, old_row=None):
 
 
 def _short_g_token(link: str):
-    """Return (token43, has_query) for short /g# links, else (None, False).
+    """Return ("/g#TOKEN" or "/c#TOKEN", has_query), else (None, False).
 
-    has_query is informational only: bare /g#TOKEN is a fully valid SimpleX link;
-    ?c=/?h=/?p= are optional protocol parameters, not required for validity.
+    has_query is informational only: bare /g#/c# token is valid; ?c=/?h=/?p=
+    are optional protocol parameters.
     """
-    if not link or "/g#" not in link:
+    if not _is_short_community_link(link):
         return None, False
-    m = re.search(r"/g#([A-Za-z0-9_-]{20,})(.*)$", link, flags=re.IGNORECASE)
+    m = re.search(r"/([gc])#([A-Za-z0-9_-]{20,})(.*)$", link, flags=re.IGNORECASE)
     if not m:
         return None, False
-    tok = m.group(1)[:43]
-    rest = m.group(2) or ""
+    tok = f"/{m.group(1).lower()}#{m.group(2)[:43]}"
+    rest = m.group(3) or ""
     has_q = rest.startswith(("?", "&"))
     return tok, has_q
 
@@ -4725,7 +5137,7 @@ def _remember_invite_link_for_group(conn, gid: int, link: str) -> None:
         tok, _ = _short_g_token(clean)
     except Exception:
         tok = None
-    if not tok and "/g#" not in clean:
+    if not tok and not _is_short_community_link(clean):
         return
     try:
         row = conn.execute(
@@ -4851,7 +5263,7 @@ def _dedupe_short_links_for_display(conn, links):
 
     has_short = bool(out)
     for lnk, disc in other:
-        if has_short and "simplex:/contact#" in lnk and "/g#" not in lnk:
+        if has_short and "simplex:/contact#" in lnk and not _is_short_community_link(lnk):
             continue
         out.append((lnk, disc))
     return out
@@ -5068,7 +5480,12 @@ def search_groups(
     fallback when boolean operators yield no match. Results are capped at 50.
     """
     conn = _connect()
-    safe_q, exact, use_regex, parsed_sort, hide_dead_parsed = _parse_search_query(query)
+    safe_q, exact, use_regex, parsed_sort, hide_dead_parsed, filters = (
+        _parse_community_search_query(query)
+    )
+    if filters.invalid:
+        conn.close()
+        return [], 0
     hide_dead = hide_dead or hide_dead_parsed
     sort = parsed_sort if parsed_sort != "recent" else (sort or "recent")
     order_by = _sort_clause(sort)
@@ -5097,11 +5514,24 @@ def search_groups(
     conn.commit()
 
     blacklist = get_user_blacklist_set(contact_id) if filter_blacklist else set()
+    public_roles = _public_roles_by_group(conn) if filters.roles else {}
     matched = []
     for r in rows:
         d = dict(r)
+        d["community_type"] = community.normalize_community_type(
+            d.get("community_type")
+        )
         name_low = (d.get("name") or "").strip().lower()
         if filter_blacklist and name_low in blacklist:
+            continue
+        roles = (
+            public_roles.get(
+                (int(d.get("group_id") or 0), d["community_type"]), set()
+            )
+            if filters.roles
+            else None
+        )
+        if not community.row_matches_filters(d, filters, public_join_roles=roles):
             continue
         if _row_matches_search(d, safe_q, exact, use_regex):
             matched.append(d)
@@ -5123,8 +5553,22 @@ def search_groups(
         if q_norm:
             for r in rows:
                 d = dict(r)
+                d["community_type"] = community.normalize_community_type(
+                    d.get("community_type")
+                )
                 name_low = (d.get("name") or "").strip().lower()
                 if filter_blacklist and name_low in blacklist:
+                    continue
+                roles = (
+                    public_roles.get(
+                        (int(d.get("group_id") or 0), d["community_type"]), set()
+                    )
+                    if filters.roles
+                    else None
+                )
+                if not community.row_matches_filters(
+                    d, filters, public_join_roles=roles
+                ):
                     continue
                 hay = " ".join(
                     [
@@ -5185,6 +5629,7 @@ def get_all_groups(
     contact_id: int | None = None,
     filter_blacklist: bool = False,
     hide_dead: bool = False,
+    community_type: str | None = None,
 ) -> tuple[list[dict], int]:
     """Return a paginated slice of visible groups plus the total match count.
 
@@ -5217,12 +5662,19 @@ def get_all_groups(
     ).fetchall()
 
     all_filtered = []
+    wanted_type = (
+        community.normalize_community_type(community_type) if community_type else ""
+    )
     for r in rows:
         d = dict(r)
+        d["community_type"] = community.normalize_community_type(
+            d.get("community_type")
+        )
+        if wanted_type and d["community_type"] != wanted_type:
+            continue
         name_low = (d.get("name") or "").strip().lower()
         if filter_blacklist and name_low in blacklist:
             continue
-        # NOTE: hide groups where ALL known links are permanent-failed
         if _group_has_only_dead_links(d.get("group_id"), d.get("group_link_id"), conn):
             continue
         all_filtered.append(d)
@@ -5238,6 +5690,7 @@ def get_recent_groups(
     contact_id: int | None = None,
     filter_blacklist: bool = False,
     hide_dead: bool = False,
+    community_type: str | None = None,
 ) -> list[dict]:
     """Return up to `limit` visible groups in the requested sort order."""
     conn = _connect()
@@ -5266,12 +5719,19 @@ def get_recent_groups(
     ).fetchall()
 
     all_filtered = []
+    wanted_type = (
+        community.normalize_community_type(community_type) if community_type else ""
+    )
     for r in rows:
         d = dict(r)
+        d["community_type"] = community.normalize_community_type(
+            d.get("community_type")
+        )
+        if wanted_type and d["community_type"] != wanted_type:
+            continue
         name_low = (d.get("name") or "").strip().lower()
         if filter_blacklist and name_low in blacklist:
             continue
-        # NOTE: hide groups where ALL known links are permanent-failed
         if _group_has_only_dead_links(d.get("group_id"), d.get("group_link_id"), conn):
             continue
         all_filtered.append(d)
@@ -6059,6 +6519,7 @@ class CrawlerBot:
         self._inflight_long_to_link = {}
         self.all_offsets = {}  # contact_id -> offset for /all command
         self.all_sorts = {}  # contact_id -> sort mode ("recent", "popular", "members")
+        self.all_types = {}  # contact_id -> optional /all community type filter
         self.report_lists = {}  # contact_id -> list of group dicts for /reportlisting
         self.pending_responses = {}  # corrId -> asyncio.Future
         # Responses can arrive before _wait_response() registers the Future
@@ -6114,6 +6575,14 @@ class CrawlerBot:
             if row_sort and row_sort[0]:
                 self.all_sorts = json.loads(row_sort[0])
                 self.all_sorts = {int(k): v for k, v in self.all_sorts.items()}
+            row_types = conn.execute(
+                "SELECT value FROM bot_state WHERE key='all_types'"
+            ).fetchone()
+            if row_types and row_types[0]:
+                loaded_types = json.loads(row_types[0])
+                self.all_types = {
+                    int(k): v for k, v in loaded_types.items() if v
+                }
             # Load report_lists
             row_reports = conn.execute(
                 "SELECT value FROM bot_state WHERE key='report_lists'"
@@ -6139,6 +6608,10 @@ class CrawlerBot:
             conn.execute(
                 "INSERT OR REPLACE INTO bot_state (key, value) VALUES ('all_sorts', ?)",
                 (json.dumps(self.all_sorts),),
+            )
+            conn.execute(
+                "INSERT OR REPLACE INTO bot_state (key, value) VALUES ('all_types', ?)",
+                (json.dumps(self.all_types),),
             )
             conn.execute(
                 "INSERT OR REPLACE INTO bot_state (key, value) VALUES ('report_lists', ?)",
@@ -6578,11 +7051,9 @@ class CrawlerBot:
                     profile = {}
                 if gid:
                     seen_gids.add(gid)
-                    summary = gi.get("groupSummary", {}) or {}
-                    member_count = (
-                        summary.get("currentMembers", 0)
-                        if isinstance(summary, dict)
-                        else 0
+                    _ctype_idx = _group_community_type_arg(gi)
+                    member_count, _mc_known_idx = _group_member_count(
+                        gi, _ctype_idx or community.normalize_community_type(profile.get("publicGroup", {}).get("groupType") if isinstance(profile.get("publicGroup"), dict) else "")
                     )
                     membership = gi.get("membership", {}) or {}
                     if not isinstance(membership, dict):
@@ -6622,6 +7093,8 @@ class CrawlerBot:
                         public_group_id,
                         _grp_img,
                         membership.get("memberRole", ""),
+                        _ctype_idx,
+                        _mc_known_idx,
                     )
                     # Extract bot's incognito name from membership (backfill)
                     _mp_idx = membership.get("memberProfile") or {}
@@ -7564,6 +8037,64 @@ class CrawlerBot:
         self._aux_tasks.clear()
         self._dm_locks.clear()
 
+    def _sync_group_community_type_from_response(
+        self, resp: object, group_id: int
+    ) -> str:
+        """Persist verified community type from a CLI response's groupInfo."""
+        gi = resp.get("groupInfo") if isinstance(resp, dict) else None
+        ctype = _group_community_type_arg(gi if isinstance(gi, dict) else None)
+        if not ctype or not group_id:
+            return ""
+        try:
+            conn = _connect()
+            try:
+                row = conn.execute(
+                    "SELECT COALESCE(community_type,'unknown') AS community_type FROM groups WHERE group_id=?",
+                    (int(group_id),),
+                ).fetchone()
+                if not row:
+                    return ctype
+                old = community.normalize_community_type(row["community_type"])
+                if old != ctype:
+                    conn.execute(
+                        "UPDATE groups SET community_type=?, is_channel=?, last_updated=datetime('now') WHERE group_id=?",
+                        (
+                            ctype,
+                            1 if ctype == community.COMMUNITY_CHANNEL else 0,
+                            int(group_id),
+                        ),
+                    )
+                    managed_links.reconcile_group_community_type(
+                        conn, int(group_id), old, ctype
+                    )
+                    conn.commit()
+                    log.info(
+                        "managed action reconciled group #%s community_type %s -> %s",
+                        group_id,
+                        old,
+                        ctype,
+                    )
+                gi_mem = gi.get("membership") if isinstance(gi, dict) else None
+                if isinstance(gi_mem, dict):
+                    mr = community.normalize_effective_role(
+                        gi_mem.get("memberRole", "")
+                    )
+                    if mr != "unknown":
+                        conn.execute(
+                            "UPDATE groups SET member_role=?, last_updated=datetime('now') WHERE group_id=?",
+                            (mr, int(group_id)),
+                        )
+                        conn.commit()
+            finally:
+                conn.close()
+        except Exception as exc:
+            log.debug(
+                "community type sync skipped for group #%s: %s",
+                group_id,
+                type(exc).__name__,
+            )
+        return ctype
+
     async def _execute_managed_action(self, action: dict) -> None:
         """Execute one claimed managed_link_actions row via official CLI ops.
 
@@ -7694,70 +8225,282 @@ class CrawlerBot:
                 if action_name == "refresh_group_permissions":
                     await self._index_all_groups()
                     result = "permissions_refreshed"
-                elif action_name in ("check_group_link", "create_group_link"):
+                elif action_name in (
+                    "check_group_link",
+                    "create_group_link",
+                    "set_group_link_role",
+                    "rotate_group_link",
+                ):
                     gid = int(group_id) if group_id is not None else 0
                     if not gid:
                         raise ValueError("group_id required")
-                    if action_name == "create_group_link":
-                        conn_chk = _connect()
-                        try:
-                            if not managed_links.get_group_publication_authorization(
-                                conn_chk, component, gid
-                            ):
-                                raise PermissionError("publication not authorized")
-                            if not managed_links.has_group_admin_permission(
-                                conn_chk, gid
-                            ):
-                                raise PermissionError("bot is not a joined admin/owner")
-                        finally:
-                            conn_chk.close()
+                    action_role_raw = str(action.get("join_role") or "").strip().lower()
+                    action_contrib = bool(
+                        int(action.get("contributor_publication_authorized") or 0)
+                    )
                     cid = await send_cmd(self.ws, f"/_get link #{gid}")
                     get_resp = await self._wait_response(cid, timeout=30)
                     if get_resp is None:
                         raise RuntimeError("group link lookup timeout")
+                    # A successful CRGroupLink carries authoritative groupInfo;
+                    # reconcile the stored type before role/permission checks.
+                    resp_ctype = self._sync_group_community_type_from_response(
+                        get_resp, gid
+                    )
                     parsed = managed_links.parse_group_link(get_resp)
-                    if parsed:
+
+                    ctype = resp_ctype
+                    expected_role = ""
+                    cli_role = ""
+                    if action_name != "check_group_link":
+                        conn_chk = _connect()
+                        try:
+                            stored_ctype = managed_links.get_group_community_type(
+                                conn_chk, gid
+                            )
+                            ctype = stored_ctype
+                            if not managed_links.has_group_admin_permission(
+                                conn_chk, gid
+                            ):
+                                raise PermissionError(
+                                    "bot is not a joined admin/owner of this community"
+                                )
+                            if (
+                                action_name == "create_group_link"
+                                and not managed_links.get_group_publication_authorization(
+                                    conn_chk, component, gid
+                                )
+                            ):
+                                raise PermissionError(
+                                    "community publication is not authorized"
+                                )
+                            if ctype == community.COMMUNITY_UNKNOWN:
+                                raise PermissionError(
+                                    "community type is unknown; reconcile with SimpleX Chat first"
+                                )
+                            if action_name == "create_group_link" and not action_role_raw:
+                                requested_role = community.default_join_role(ctype)
+                            else:
+                                requested_role = community.normalize_join_role(
+                                    action_role_raw, ctype
+                                )
+                            if not community.join_role_allowed(ctype, requested_role):
+                                raise ValueError(
+                                    f"join role {requested_role or 'unknown'} not allowed for {ctype}"
+                                )
+                            expected_role = requested_role
+                            cli_role = community.cli_role_for_join_role(
+                                ctype, expected_role
+                            ) or ""
+                            if not cli_role:
+                                raise ValueError("no official CLI role for join role")
+                        finally:
+                            conn_chk.close()
+
+                    if action_name == "check_group_link":
+                        if parsed:
+                            conn_w = _connect()
+                            try:
+                                managed_links.record_group_link(
+                                    conn_w,
+                                    component,
+                                    gid,
+                                    parsed,
+                                    community_type=resp_ctype or None,
+                                )
+                                conn_w.commit()
+                            finally:
+                                conn_w.close()
+                            result = "group_link_present"
+                        elif _is_explicit_no_group_link(get_resp):
+                            conn_w = _connect()
+                            try:
+                                managed_links.mark_group_link_revoked(
+                                    conn_w, component, gid, reason="reported_absent"
+                                )
+                                conn_w.commit()
+                            finally:
+                                conn_w.close()
+                            result = "group_link_absent"
+                        else:
+                            raise RuntimeError("group link lookup failed")
+                    elif action_name == "create_group_link":
+                        if parsed:
+                            actual = community.join_role_from_cli_role(
+                                ctype, parsed.get("accept_member_role")
+                            )
+                            if actual != expected_role:
+                                raise managed_links.GroupLinkRoleMismatchError(
+                                    f"existing link role {actual} differs from requested {expected_role}; use the explicit role-change action"
+                                )
+                            conn_w = _connect()
+                            try:
+                                managed_links.record_group_link(
+                                    conn_w,
+                                    component,
+                                    gid,
+                                    parsed,
+                                    community_type=ctype,
+                                    expected_join_role=expected_role,
+                                    contributor_publication_authorized=action_contrib,
+                                )
+                                conn_w.commit()
+                            finally:
+                                conn_w.close()
+                            result = "group_link_present"
+                        elif _is_explicit_no_group_link(get_resp):
+                            cid = await send_cmd(
+                                self.ws, f"/_create link #{gid} {cli_role}"
+                            )
+                            create_resp = await self._wait_response(cid, timeout=30)
+                            if not create_resp or _is_error_response(create_resp):
+                                raise RuntimeError("group link creation failed")
+                            self._sync_group_community_type_from_response(
+                                create_resp, gid
+                            )
+                            parsed = managed_links.parse_group_link(create_resp)
+                            if not parsed:
+                                raise RuntimeError(
+                                    "group link creation returned no link"
+                                )
+                            actual = community.join_role_from_cli_role(
+                                ctype, parsed.get("accept_member_role")
+                            )
+                            if actual != expected_role:
+                                raise managed_links.GroupLinkRoleMismatchError(
+                                    f"created link role {actual} does not match requested {expected_role}"
+                                )
+                            conn_w = _connect()
+                            try:
+                                managed_links.record_group_link(
+                                    conn_w,
+                                    component,
+                                    gid,
+                                    parsed,
+                                    community_type=ctype,
+                                    expected_join_role=expected_role,
+                                    contributor_publication_authorized=action_contrib,
+                                )
+                                conn_w.commit()
+                            finally:
+                                conn_w.close()
+                            result = "group_link_created"
+                        else:
+                            raise RuntimeError("group link lookup failed")
+                    elif action_name == "set_group_link_role":
+                        if not parsed:
+                            if _is_explicit_no_group_link(get_resp):
+                                raise RuntimeError(
+                                    "no active group link to change role"
+                                )
+                            raise RuntimeError("group link lookup failed")
+                        cid = await send_cmd(
+                            self.ws, f"/_set link role #{gid} {cli_role}"
+                        )
+                        role_resp = await self._wait_response(cid, timeout=30)
+                        if role_resp is None:
+                            raise RuntimeError("group link role update timeout")
+                        if _is_error_response(role_resp):
+                            raise RuntimeError("group link role update failed")
+                        parsed2 = managed_links.parse_group_link(role_resp)
+                        if not parsed2:
+                            cid = await send_cmd(self.ws, f"/_get link #{gid}")
+                            verify_resp = await self._wait_response(cid, timeout=30)
+                            if verify_resp is None:
+                                raise RuntimeError(
+                                    "group link role verification timeout"
+                                )
+                            parsed2 = managed_links.parse_group_link(verify_resp)
+                        if not parsed2:
+                            raise RuntimeError(
+                                "group link role update returned no link"
+                            )
+                        actual = community.join_role_from_cli_role(
+                            ctype, parsed2.get("accept_member_role")
+                        )
+                        if actual != expected_role:
+                            raise managed_links.GroupLinkRoleMismatchError(
+                                f"updated link role {actual} does not match requested {expected_role}"
+                            )
                         conn_w = _connect()
                         try:
-                            managed_links.record_group_link(
-                                conn_w, component, gid, parsed
+                            managed_links.set_group_link_role(
+                                conn_w,
+                                component,
+                                gid,
+                                parsed2,
+                                expected_join_role=expected_role,
+                                community_type=ctype,
+                                contributor_publication_authorized=action_contrib,
                             )
                             conn_w.commit()
                         finally:
                             conn_w.close()
-                        result = "group_link_present"
-                    elif (
-                        _is_explicit_no_group_link(get_resp)
-                        and action_name == "create_group_link"
-                    ):
-                        cid = await send_cmd(self.ws, f"/_create link #{gid} member")
+                        result = "group_link_role_updated"
+                    elif action_name == "rotate_group_link":
+                        if parsed:
+                            cid = await send_cmd(
+                                self.ws, f"/_delete link #{gid}"
+                            )
+                            del_resp = await self._wait_response(cid, timeout=30)
+                            if del_resp is None:
+                                raise RuntimeError(
+                                    "group link deletion timeout; refusing to create a replacement"
+                                )
+                            if _is_error_response(del_resp) and not _is_explicit_no_group_link(
+                                del_resp
+                            ):
+                                raise RuntimeError("group link deletion failed")
+                            conn_w = _connect()
+                            try:
+                                managed_links.mark_group_link_revoked(
+                                    conn_w,
+                                    component,
+                                    gid,
+                                    reason="rotation_requested",
+                                )
+                                conn_w.commit()
+                            finally:
+                                conn_w.close()
+                        cid = await send_cmd(
+                            self.ws, f"/_create link #{gid} {cli_role}"
+                        )
                         create_resp = await self._wait_response(cid, timeout=30)
                         if not create_resp or _is_error_response(create_resp):
-                            raise RuntimeError("group link creation failed")
+                            raise RuntimeError(
+                                "group link rotation failed while creating replacement"
+                            )
+                        self._sync_group_community_type_from_response(
+                            create_resp, gid
+                        )
                         parsed = managed_links.parse_group_link(create_resp)
                         if not parsed:
-                            raise RuntimeError("group link creation returned no link")
+                            raise RuntimeError(
+                                "group link rotation returned no link"
+                            )
+                        actual = community.join_role_from_cli_role(
+                            ctype, parsed.get("accept_member_role")
+                        )
+                        if actual != expected_role:
+                            raise managed_links.GroupLinkRoleMismatchError(
+                                f"rotated link role {actual} does not match requested {expected_role}"
+                            )
                         conn_w = _connect()
                         try:
                             managed_links.record_group_link(
-                                conn_w, component, gid, parsed
+                                conn_w,
+                                component,
+                                gid,
+                                parsed,
+                                community_type=ctype,
+                                expected_join_role=expected_role,
+                                contributor_publication_authorized=action_contrib,
+                                allow_replace=True,
                             )
                             conn_w.commit()
                         finally:
                             conn_w.close()
-                        result = "group_link_created"
-                    elif _is_explicit_no_group_link(get_resp):
-                        conn_w = _connect()
-                        try:
-                            managed_links.mark_group_link_revoked(
-                                conn_w, component, gid, reason="reported_absent"
-                            )
-                            conn_w.commit()
-                        finally:
-                            conn_w.close()
-                        result = "group_link_absent"
-                    else:
-                        raise RuntimeError("group link lookup failed")
+                        result = "group_link_rotated"
                 elif action_name == "revoke_group_link":
                     gid = int(group_id) if group_id is not None else 0
                     if not gid:
@@ -8154,14 +8897,12 @@ class CrawlerBot:
                         gid,
                         type(e).__name__,
                     )
-            # Update member count
+            # Update member/subscriber count
             if gid:
-                mc = gi.get("groupSummary", {}).get("currentMembers")
-                if mc:
-                    try:
-                        update_group_metadata(gid, member_count=mc)
-                    except Exception:
-                        pass
+                try:
+                    _update_group_member_count_from_gi(gi, gid)
+                except Exception:
+                    pass
 
         elif etype == "memberAcceptedByOther":
             gi = resp.get("groupInfo", {}) or {}
@@ -8314,6 +9055,38 @@ class CrawlerBot:
                             conn.commit()
                         finally:
                             conn.close()
+                        _mr_ctype = _group_community_type_arg(gi)
+                        if _mr_ctype:
+                            try:
+                                conn_t = _connect()
+                                try:
+                                    _old_t = conn_t.execute(
+                                        "SELECT COALESCE(community_type,'unknown') AS community_type FROM groups WHERE group_id=?",
+                                        (gid,),
+                                    ).fetchone()
+                                    _old_ctype = community.normalize_community_type(
+                                        _old_t["community_type"] if _old_t else ""
+                                    )
+                                    if _old_ctype != _mr_ctype:
+                                        conn_t.execute(
+                                            "UPDATE groups SET community_type=?, is_channel=?, last_updated=datetime('now') WHERE group_id=?",
+                                            (
+                                                _mr_ctype,
+                                                1 if _mr_ctype == community.COMMUNITY_CHANNEL else 0,
+                                                gid,
+                                            ),
+                                        )
+                                        managed_links.reconcile_group_community_type(
+                                            conn_t, gid, _old_ctype, _mr_ctype
+                                        )
+                                        conn_t.commit()
+                                finally:
+                                    conn_t.close()
+                            except Exception as _mr_err:
+                                log.debug(
+                                    "memberRole community type reconcile skipped: %s",
+                                    type(_mr_err).__name__,
+                                )
                         log.info(
                             "memberRole: group #%s bot role updated %s -> %s",
                             gid,
@@ -8754,11 +9527,15 @@ class CrawlerBot:
             if not isinstance(membership, dict):
                 membership = {}
             if gid:
-                gsummary = gi.get("groupSummary", {}) or {}
-                member_count = (
-                    gsummary.get("currentMembers", 0)
-                    if isinstance(gsummary, dict)
-                    else 0
+                _ctype_join = _group_community_type_arg(gi)
+                member_count, _mc_known_join = _group_member_count(
+                    gi,
+                    _ctype_join
+                    or community.normalize_community_type(
+                        (profile.get("publicGroup") or {}).get("groupType")
+                        if isinstance(profile.get("publicGroup"), dict)
+                        else ""
+                    ),
                 )
                 link = gi.get("viaGroupLinkUri") or ""
 
@@ -8798,7 +9575,7 @@ class CrawlerBot:
                     _conn_lk = _connect()
                     try:
                         _short_row = _conn_lk.execute(
-                            "SELECT link FROM submitted_links WHERE group_link_id=? AND link LIKE '%/g#%' ORDER BY id DESC LIMIT 1",
+                            "SELECT link FROM submitted_links WHERE group_link_id=? AND (link LIKE '%/g#%' OR link LIKE '%/c#%') ORDER BY id DESC LIMIT 1",
                             (_via_glid,),
                         ).fetchone()
                     finally:
@@ -8851,6 +9628,8 @@ class CrawlerBot:
                     public_group_id,
                     _grp_img,
                     membership.get("memberRole", ""),
+                    _ctype_join,
+                    _mc_known_join,
                 )
                 _mp = membership.get("memberProfile") or {}
                 if not isinstance(_mp, dict):
@@ -8880,7 +9659,7 @@ class CrawlerBot:
                         _conn_recover = _connect()
                         try:
                             _short_row = _conn_recover.execute(
-                                "SELECT link FROM submitted_links WHERE group_link_id=? AND link LIKE '%/g#%' ORDER BY id DESC LIMIT 1",
+                                "SELECT link FROM submitted_links WHERE group_link_id=? AND (link LIKE '%/g#%' OR link LIKE '%/c#%') ORDER BY id DESC LIMIT 1",
                                 (_via_glid,),
                             ).fetchone()
                         finally:
@@ -9112,11 +9891,15 @@ class CrawlerBot:
                 except Exception:
                     pass
             if gid:
-                _gsum_upd = gi.get("groupSummary", {}) or {}
-                member_count = (
-                    _gsum_upd.get("currentMembers", 0)
-                    if isinstance(_gsum_upd, dict)
-                    else 0
+                _ctype_upd = _group_community_type_arg(gi)
+                member_count, _mc_known_upd = _group_member_count(
+                    gi,
+                    _ctype_upd
+                    or community.normalize_community_type(
+                        (profile.get("publicGroup") or {}).get("groupType")
+                        if isinstance(profile.get("publicGroup"), dict)
+                        else ""
+                    ),
                 )
                 link = gi.get("viaGroupLinkUri") or ""
                 membership = _membership_upd
@@ -9149,6 +9932,8 @@ class CrawlerBot:
                     public_group_id,
                     _grp_img,
                     membership.get("memberRole", ""),
+                    _ctype_upd,
+                    _mc_known_upd,
                 )
                 if link:
                     mark_link_joined(link, gid, "connected")
@@ -9192,11 +9977,15 @@ class CrawlerBot:
                     profile = {}
                 if gid:
                     # Update group metadata and member count
-                    _gsum_gl = gi.get("groupSummary", {}) or {}
-                    member_count = (
-                        _gsum_gl.get("currentMembers", 0)
-                        if isinstance(_gsum_gl, dict)
-                        else 0
+                    _ctype_gl = _group_community_type_arg(gi)
+                    member_count, _mc_known_gl = _group_member_count(
+                        gi,
+                        _ctype_gl
+                        or community.normalize_community_type(
+                            (profile.get("publicGroup") or {}).get("groupType")
+                            if isinstance(profile.get("publicGroup"), dict)
+                            else ""
+                        ),
                     )
                     membership = gi.get("membership", {}) or {}
                     if not isinstance(membership, dict):
@@ -9232,6 +10021,8 @@ class CrawlerBot:
                         public_group_id,
                         _grp_img,
                         membership.get("memberRole", ""),
+                        _ctype_gl,
+                        _mc_known_gl,
                     )
                     if gi.get("viaGroupLinkUri"):
                         mark_link_joined(gi.get("viaGroupLinkUri"), gid, "connected")
@@ -9295,10 +10086,10 @@ class CrawlerBot:
                 gi = {}
             gid = gi.get("groupId")
             if gid:
-                gsum = gi.get("groupSummary", {}) or {}
-                mc = gsum.get("currentMembers") if isinstance(gsum, dict) else None
-                if mc is not None:
-                    update_group_metadata(gid, member_count=mc)
+                try:
+                    _update_group_member_count_from_gi(gi, gid)
+                except Exception:
+                    pass
                 update_group_stats(gid, "join")
             # Scan the new member's bio for links
             member = resp.get("member", {}) or {}
@@ -9510,10 +10301,12 @@ class CrawlerBot:
             upsert_member_presence(
                 gid, member_id, m_name, full, bio, member_status, image_file, image_hash
             )
-            # Update member count from groupSummary whenever we connect to a new member
-            mc = gi.get("groupSummary", {}).get("currentMembers")
-            if gid and mc:
-                update_group_metadata(gid, member_count=mc)
+            # Update member/subscriber count from groupSummary when present
+            if gid:
+                try:
+                    _update_group_member_count_from_gi(gi, gid)
+                except Exception:
+                    pass
             for link in extract_simplex_links(profile_text):
                 if save_submitted_link(link, f"member_update:{gid}"):
                     log.info(
@@ -10247,6 +11040,62 @@ class CrawlerBot:
                             msg += i18n.t(user_lang, "bot.leaderboard_optin_tip")
                         await send_message(self.ws, chat_ref, msg)
                     return
+                if cmd_name in ("/groups", "/channels"):
+                    ctype_filter = (
+                        community.COMMUNITY_GROUP
+                        if cmd_name == "/groups"
+                        else community.COMMUNITY_CHANNEL
+                    )
+                    _q = arg.strip()
+                    _query = (
+                        f"{_q} type:{ctype_filter}" if _q else f"type:{ctype_filter}"
+                    )
+                    results, total = search_groups(
+                        _query,
+                        limit=min(DM_PAGE_SIZE, SEARCH_RESULTS_MAX),
+                        contact_id=contact_id,
+                    )
+                    if results:
+                        header_key = (
+                            "bot.groups_header"
+                            if ctype_filter == community.COMMUNITY_GROUP
+                            else "bot.channels_header"
+                        )
+                        await send_message(
+                            self.ws,
+                            chat_ref,
+                            i18n.t(
+                                user_lang,
+                                header_key,
+                                count=total,
+                                query=_q[:100],
+                                shown=len(results),
+                            ),
+                        )
+                        for r in results:
+                            await send_message(
+                                self.ws,
+                                chat_ref,
+                                self._format_result(r, user_lang),
+                            )
+                            await asyncio.sleep(0.15)
+                        if total > len(results):
+                            await send_message(
+                                self.ws,
+                                chat_ref,
+                                i18n.t(user_lang, "bot.search_more"),
+                            )
+                    else:
+                        await send_message(
+                            self.ws,
+                            chat_ref,
+                            i18n.t(
+                                user_lang,
+                                "bot.search_none",
+                                query=_q[:100] or ctype_filter,
+                            ),
+                        )
+                    return
                 if cmd_name == "/help":
                     conn = _connect()
                     group_count = conn.execute(
@@ -10514,8 +11363,12 @@ class CrawlerBot:
                         return
                     # new subscription
                     query = sanitize(clean_arg, 200)
-                    safe_q, exact, use_regex, _srt, _hd = _parse_search_query(query)
-                    if not safe_q and not exact:
+                    safe_q, exact, use_regex, _srt, _hd, _nfilters = (
+                        _parse_community_search_query(query)
+                    )
+                    if _nfilters.invalid or not (
+                        safe_q or exact or _nfilters.types or _nfilters.roles
+                    ):
                         await send_message(
                             self.ws, chat_ref, i18n.t(user_lang, "bot.notify_syntax")
                         )
@@ -10605,20 +11458,37 @@ class CrawlerBot:
                             [x for x in parts[1:] if x != "-filterresults"]
                         ).strip()
 
-                    # Update sort preference if valid argument supplied
-                    if clean_arg in ("-members", "-name"):
-                        sort_pref = clean_arg.replace("-", "")
-                        self.all_sorts[contact_id] = sort_pref
-                        self._save_state()
-                    elif clean_arg == "":
-                        sort_pref = self.all_sorts.get(contact_id, "recent")
-                    else:
+                    # Parse optional sort and community-type arguments.
+                    _all_parts = clean_arg.split() if clean_arg else []
+                    _new_sort = None
+                    _new_type = None
+                    _bad_arg = False
+                    for _ap in _all_parts:
+                        if _ap in ("-members", "-name"):
+                            _new_sort = _ap.replace("-", "")
+                        elif _ap in ("groups", "group"):
+                            _new_type = community.COMMUNITY_GROUP
+                        elif _ap in ("channels", "channel"):
+                            _new_type = community.COMMUNITY_CHANNEL
+                        else:
+                            _bad_arg = True
+                            break
+                    if _bad_arg:
                         await send_message(
                             self.ws,
                             chat_ref,
                             i18n.t(user_lang, "bot.invalid_sort_argument"),
                         )
                         return
+                    if _new_sort:
+                        sort_pref = _new_sort
+                        self.all_sorts[contact_id] = sort_pref
+                    else:
+                        sort_pref = self.all_sorts.get(contact_id, "recent")
+                    if _new_type:
+                        self.all_types[contact_id] = _new_type
+                    _all_type = self.all_types.get(contact_id)
+                    self._save_state()
 
                     self.all_offsets[contact_id] = 0
                     results, total = get_all_groups(
@@ -10627,6 +11497,7 @@ class CrawlerBot:
                         sort=sort_pref,
                         contact_id=contact_id,
                         filter_blacklist=filter_b,
+                        community_type=_all_type,
                     )
                     if results:
                         self.all_offsets[contact_id] = len(results)
@@ -10692,6 +11563,7 @@ class CrawlerBot:
                         return
                     offset = self.all_offsets.get(contact_id, 0)
                     sort_pref = self.all_sorts.get(contact_id, "recent")
+                    _all_type = self.all_types.get(contact_id)
 
                     # Detect -filterresults
                     filter_b = False
@@ -10711,6 +11583,7 @@ class CrawlerBot:
                             sort=sort_pref,
                             contact_id=contact_id,
                             filter_blacklist=filter_b,
+                            community_type=_all_type,
                         )
                         if results:
                             self.all_offsets[contact_id] = offset + len(results)
@@ -10785,8 +11658,16 @@ class CrawlerBot:
                     # NOTE: show ALL groups (including pending) in /new, /all, search.
                     # The user sees the same groups a normal search would return.
                     # The status_note [pending_approval] / [left] / etc. is removed (see below).
+                    _fast_parts = {
+                        x.strip().lower() for x in (arg or "").split() if x.strip()
+                    }
+                    _fast_type = None
+                    if "groups" in _fast_parts or "group" in _fast_parts:
+                        _fast_type = community.COMMUNITY_GROUP
+                    elif "channels" in _fast_parts or "channel" in _fast_parts:
+                        _fast_type = community.COMMUNITY_CHANNEL
                     rows = conn.execute(
-                        "SELECT g.group_id, g.name, g.status, g.group_link_id, COALESCE(g.hidden,0) AS hidden, (SELECT COUNT(*) FROM group_votes WHERE group_id=g.group_id AND vote='like') AS likes, (SELECT COUNT(*) FROM group_votes WHERE group_id=g.group_id AND vote='dislike') AS dislikes FROM groups g WHERE g.status NOT IN ('deleted','deleted_by_creator') AND g.duplicate_of_group_id IS NULL AND COALESCE(g.hidden,0)=0 ORDER BY g.name ASC"
+                        "SELECT g.group_id, g.name, g.status, g.group_link_id, COALESCE(g.community_type,'unknown') AS community_type, COALESCE(g.hidden,0) AS hidden, (SELECT COUNT(*) FROM group_votes WHERE group_id=g.group_id AND vote='like') AS likes, (SELECT COUNT(*) FROM group_votes WHERE group_id=g.group_id AND vote='dislike') AS dislikes FROM groups g WHERE g.status NOT IN ('deleted','deleted_by_creator') AND g.duplicate_of_group_id IS NULL AND COALESCE(g.hidden,0)=0 ORDER BY g.name ASC"
                     ).fetchall()
                     conn.close()
 
@@ -10797,6 +11678,10 @@ class CrawlerBot:
                     for r in rows:
                         name = r["name"] or f"User #{r['group_id']}"
                         if filter_b and name.strip().lower() in blacklist:
+                            continue
+                        if _fast_type and community.normalize_community_type(
+                            r["community_type"]
+                        ) != _fast_type:
                             continue
                         filtered_rows.append(r)
 
@@ -10986,14 +11871,26 @@ class CrawlerBot:
                         )
                         return
 
-                    # Detect -filterresults
+                    # Detect -filterresults and optional groups/channels scope
                     filter_b = False
                     if "-filterresults" in text.lower():
                         filter_b = True
+                    _hot_args = {
+                        x.strip().lower() for x in (arg or "").split() if x.strip()
+                    }
+                    _hot_ctype = None
+                    if "groups" in _hot_args or "group" in _hot_args:
+                        _hot_ctype = community.COMMUNITY_GROUP
+                    elif "channels" in _hot_args or "channel" in _hot_args:
+                        _hot_ctype = community.COMMUNITY_CHANNEL
 
                     # /hot always uses "hot" sort (most active in last 42h)
                     sort_pref = "hot"
                     self.all_sorts[contact_id] = sort_pref
+                    if _hot_ctype:
+                        self.all_types[contact_id] = _hot_ctype
+                    else:
+                        self.all_types.pop(contact_id, None)
                     self.all_offsets[contact_id] = 0
                     self._save_state()
 
@@ -11003,6 +11900,7 @@ class CrawlerBot:
                         sort=sort_pref,
                         contact_id=contact_id,
                         filter_blacklist=filter_b,
+                        community_type=_hot_ctype,
                     )
                     if results:
                         self.all_offsets[contact_id] = len(results)
@@ -11079,7 +11977,6 @@ class CrawlerBot:
                         return
                     link = search_links[0]
                     clean_link = canonicalize_link_for_storage(link)
-                    glid = _extract_group_link_id(clean_link)
                     conn = _connect()
                     # NOTE: search ONLY by EXACT link, never by group_link_id.
                     # group_link_id is not unique and can cause wrong results.
@@ -11097,24 +11994,40 @@ class CrawlerBot:
                         if row and row["gid"]:
                             found_group_id = row["gid"]
                             break
+                    if not found_group_id:
+                        row = conn.execute(
+                            "SELECT group_id AS gid FROM managed_links "
+                            "WHERE link_type='group' AND group_id IS NOT NULL "
+                            "AND (full_link=? OR short_link=?) LIMIT 1",
+                            (clean_link, clean_link),
+                        ).fetchone()
+                        if row and row["gid"]:
+                            found_group_id = row["gid"]
 
                     if found_group_id:
                         # Resolve canonical (follow duplicate_of_group_id)
+                        _sel_group = (
+                            "SELECT group_id, name, full_name, status, member_count, "
+                            "COALESCE(member_count_known,0) AS member_count_known, "
+                            "COALESCE(community_type,'unknown') AS community_type, "
+                            "duplicate_of_group_id FROM groups WHERE group_id=?"
+                        )
                         canon_row = conn.execute(
-                            "SELECT group_id, name, full_name, status, member_count, duplicate_of_group_id FROM groups WHERE group_id=?",
-                            (found_group_id,),
+                            _sel_group, (found_group_id,)
                         ).fetchone()
                         if canon_row and canon_row["duplicate_of_group_id"]:
                             canon_id = canon_row["duplicate_of_group_id"]
                             canon_row = conn.execute(
-                                "SELECT group_id, name, full_name, status, member_count, duplicate_of_group_id FROM groups WHERE group_id=?",
-                                (canon_id,),
+                                _sel_group, (canon_id,)
                             ).fetchone()
                         if canon_row:
                             gid = canon_row["group_id"]
                             gname = canon_row["name"] or "Unknown"
                             gstatus = canon_row["status"] or "unknown"
                             gcount = canon_row["member_count"] or 0
+                            _gctype = community.normalize_community_type(
+                                canon_row["community_type"]
+                            )
                             status_emoji = (
                                 "✅"
                                 if gstatus == "joined"
@@ -11144,48 +12057,60 @@ class CrawlerBot:
                                     count=gcount,
                                 ),
                             )
-                            # Show all known links for this group (canonical + duplicates + aliases)
-                            # NOTE: deduplicate by group_link_id, prefer short https links
-                            aliases = conn.execute(
-                                """
-                                SELECT link, discovered_at, group_link_id FROM (
-                                    SELECT link, discovered_at, group_link_id FROM group_alias_links WHERE canonical_group_id = ? AND link != ''
-                                    UNION
-                                    SELECT link, submitted_at as discovered_at, group_link_id FROM submitted_links WHERE group_id = ? AND link != ''
-                                    UNION
-                                    SELECT link, last_updated as discovered_at, group_link_id FROM groups WHERE group_id = ? AND link != ''
-                                ) AS known_links
-                                ORDER BY
-                                    CASE WHEN link LIKE 'https://%' AND link LIKE '%/g#%' THEN 0
-                                         WHEN link LIKE 'https://%' THEN 1
-                                         ELSE 2 END,
-                                    discovered_at DESC
-                            """,
-                                (gid, gid, gid),
-                            ).fetchall()
-                            # Deduplicate by group_link_id: if 2 links share a group_link_id, keep only the first (short https)
-                            seen_glids = set()
-                            unique_aliases = []
-                            for a in aliases:
-                                glid = a["group_link_id"] or ""
-                                if glid and glid in seen_glids:
+                            # Only operator-authorized public links are shown.
+                            # Discovered/private/revoked and unauthorized channel
+                            # contributor links are never disclosed here.
+                            try:
+                                public_links = managed_links.public_links_for_group(
+                                    conn, int(gid), community_type=_gctype
+                                )
+                            except Exception as exc:
+                                log.debug(
+                                    "searchlink public links failed: %s",
+                                    type(exc).__name__,
+                                )
+                                public_links = []
+                            seen_public: set[str] = set()
+                            shown_links: list[tuple[str, str]] = []
+                            for pl in public_links:
+                                lnk = (
+                                    pl.get("short_link") or pl.get("full_link") or ""
+                                ).strip()
+                                if not lnk or lnk in seen_public:
                                     continue
-                                if glid:
-                                    seen_glids.add(glid)
-                                unique_aliases.append(a)
-                            if unique_aliases:
+                                seen_public.add(lnk)
+                                role = community.normalize_join_role(
+                                    pl.get("join_role"),
+                                    pl.get("community_type") or _gctype,
+                                )
+                                role_label = i18n.t(
+                                    user_lang, f"bot.join_role_{role}"
+                                )
+                                shown_links.append((lnk, role_label))
+                                if len(shown_links) >= 15:
+                                    break
+                            if shown_links:
                                 await send_message(
                                     self.ws,
                                     chat_ref,
                                     i18n.t(
                                         user_lang,
                                         "bot.searchlink_known_links",
-                                        count=len(unique_aliases),
+                                        count=len(shown_links),
                                     ),
                                 )
-                                for a in unique_aliases[:15]:
-                                    # Full link, no truncation, no bullet (copy-paste safe)
-                                    await send_message(self.ws, chat_ref, a["link"])
+                                for lnk, role_label in shown_links:
+                                    await send_message(
+                                        self.ws,
+                                        chat_ref,
+                                        lnk
+                                        + "\n"
+                                        + i18n.t(
+                                            user_lang,
+                                            "bot.fmt_join_as",
+                                            role=role_label,
+                                        ),
+                                    )
                             else:
                                 await send_message(
                                     self.ws,
@@ -11236,13 +12161,20 @@ class CrawlerBot:
                             [x for x in parts[1:] if x != "-filterresults"]
                         ).strip()
 
+                    _new_ctype = None
                     if clean_arg:
-                        await send_message(
-                            self.ws,
-                            chat_ref,
-                            i18n.t(user_lang, "bot.new_no_filters"),
-                        )
-                        return
+                        _ca = clean_arg.strip().lower()
+                        if _ca in ("groups", "group"):
+                            _new_ctype = community.COMMUNITY_GROUP
+                        elif _ca in ("channels", "channel"):
+                            _new_ctype = community.COMMUNITY_CHANNEL
+                        else:
+                            await send_message(
+                                self.ws,
+                                chat_ref,
+                                i18n.t(user_lang, "bot.new_no_filters"),
+                            )
+                            return
 
                     sort_pref = "recent"
                     results = get_recent_groups(
@@ -11250,6 +12182,7 @@ class CrawlerBot:
                         sort=sort_pref,
                         contact_id=contact_id,
                         filter_blacklist=filter_b,
+                        community_type=_new_ctype,
                     )
                     if results:
                         filter_tag = (
@@ -11344,44 +12277,64 @@ class CrawlerBot:
                 elif cmd_name == "/rank":
                     conn = _connect()
                     # NOTE: filter by accept_rank=1 — only opted-in contacts
-                    # appear on the leaderboard. Previously ALL contributors were shown,
-                    # even those who never ran /acceptrank.
-                    rows = conn.execute("""
-                        SELECT name, links_count FROM (
-                            SELECT
-                                COALESCE(NULLIF(c.rank_name, ''), c.display_name) AS name,
-                                SUM((
-                                    SELECT COUNT(*) FROM submitted_links s
-                                    WHERE s.submitted_by IN (
-                                        'contact:' || c.contact_id,
-                                        'scrape_contact:' || c.contact_id
-                                    )
-                                    AND s.status NOT IN (
-                                        'failed','failed_server','failed_quota',
-                                        'failed_channel','channel_ignored','error'
-                                    )
-                                )) AS links_count
-                            FROM contacts c
-                            WHERE c.accept_rank = 1
-                              AND COALESCE(NULLIF(c.rank_name, ''), c.display_name, '') != ''
-                            GROUP BY COALESCE(NULLIF(c.rank_name, ''), c.display_name)
-                        ) ranked
-                        WHERE links_count > 0
-                        ORDER BY links_count DESC, name ASC
-                        LIMIT 10
-                    """).fetchall()
-                    conn.close()
-                    if rows:
+                    # appear on the leaderboard. Unauthorized channel
+                    # contributor links are excluded from rankings.
+                    candidate_rows = conn.execute(
+                        """
+                        SELECT c.contact_id,
+                               COALESCE(NULLIF(c.rank_name, ''), c.display_name) AS name,
+                               s.link AS link,
+                               s.group_id AS group_id
+                        FROM contacts c
+                        JOIN submitted_links s
+                          ON s.submitted_by IN (
+                              'contact:' || c.contact_id,
+                              'scrape_contact:' || c.contact_id
+                          )
+                        WHERE c.accept_rank = 1
+                          AND COALESCE(NULLIF(c.rank_name, ''), c.display_name, '') != ''
+                          AND s.status NOT IN (
+                              'failed','failed_server','failed_quota',
+                              'failed_channel','channel_ignored','error'
+                          )
+                        ORDER BY c.contact_id, s.id
+                        """
+                    ).fetchall()
+                    counts: dict[str, int] = {}
+                    restricted_cache: dict[tuple[str, int], bool] = {}
+                    try:
+                        for cr in candidate_rows:
+                            name = (cr["name"] or "").strip()
+                            if not name:
+                                continue
+                            lnk = cr["link"] or ""
+                            gid_raw = cr["group_id"]
+                            try:
+                                gid = int(gid_raw) if gid_raw else 0
+                            except (TypeError, ValueError):
+                                gid = 0
+                            cache_key = (lnk, gid)
+                            if cache_key not in restricted_cache:
+                                restricted_cache[cache_key] = (
+                                    _is_restricted_contributor_link(conn, lnk, gid)
+                                )
+                            if restricted_cache[cache_key]:
+                                continue
+                            counts[name] = counts.get(name, 0) + 1
+                    finally:
+                        conn.close()
+                    ranked = sorted(
+                        counts.items(), key=lambda kv: (-kv[1], kv[0])
+                    )[:10]
+                    if ranked:
                         out = [i18n.t(user_lang, "bot.rank_header")]
-                        for idx, r in enumerate(rows, 1):
-                            name = r["name"] or f"User {idx}"
-                            count = r["links_count"]
+                        for idx, (name, count) in enumerate(ranked, 1):
                             out.append(
                                 i18n.t(
                                     user_lang,
                                     "bot.rank_entry",
                                     index=idx,
-                                    name=name,
+                                    name=name or f"User {idx}",
                                     count=count,
                                 )
                             )
@@ -11891,8 +12844,13 @@ class CrawlerBot:
         discovered = r.get("discovered_at", i18n.t(lang, "bot.fmt_recently"))
         if discovered and " " in discovered:
             discovered = discovered.split(" ")[0]
-
-        entry = f"📌 {name}"
+        ctype = community.normalize_community_type(r.get("community_type"))
+        if ctype == community.COMMUNITY_CHANNEL:
+            entry = i18n.t(lang, "bot.fmt_channel_header", name=name)
+        elif ctype == community.COMMUNITY_GROUP:
+            entry = i18n.t(lang, "bot.fmt_group_header", name=name)
+        else:
+            entry = i18n.t(lang, "bot.fmt_community_header", name=name)
         if r.get("full_name"):
             entry += f" ({r['full_name']})"
         if short_desc:
@@ -11918,8 +12876,18 @@ class CrawlerBot:
         else:
             _m42_markup = "!1 0!"
         entry += "\n" + i18n.t(lang, "bot.fmt_messages", count=_m42_markup)
-        if r.get("status") in ("pending_review", "pending_approval"):
-            entry += "\n" + i18n.t(lang, "bot.fmt_members_na", status=r.get("status"))
+        count_known = bool(r.get("member_count_known")) or int(
+            r.get("member_count", 0) or 0
+        ) > 0
+        if r.get("status") in ("pending_review", "pending_approval") or not count_known:
+            label = (
+                "bot.fmt_subscribers_na"
+                if ctype == community.COMMUNITY_CHANNEL
+                else "bot.fmt_members_na"
+            )
+            entry += "\n" + i18n.t(
+                lang, label, status=r.get("status") or "unknown"
+            )
         else:
             _mc = r.get("member_count", 0) or 0
             if _mc >= 100:
@@ -11930,95 +12898,44 @@ class CrawlerBot:
                 _mc_markup = f"!4 {_mc}!"
             else:
                 _mc_markup = "!1 0!"
-            entry += "\n" + i18n.t(lang, "bot.fmt_members", count=_mc_markup)
+            label = (
+                "bot.fmt_subscribers"
+                if ctype == community.COMMUNITY_CHANNEL
+                else "bot.fmt_members"
+            )
+            entry += "\n" + i18n.t(lang, label, count=_mc_markup)
 
-        # Get all links for this group sorted by newest first
-        # NOTE: if a short /g# link exists, skip long simplex:/contact# links
         conn = _connect()
-        links = []
-        seen = set()
-        has_short = False
+        public_links: list[dict] = []
         gid = r.get("group_id")
         if gid:
-            # 1. Alias links
-            aliases = conn.execute(
-                """
-                SELECT DISTINCT link, discovered_at 
-                FROM group_alias_links 
-                WHERE canonical_group_id=? OR group_id=?
-                ORDER BY discovered_at DESC
-            """,
-                (gid, gid),
-            ).fetchall()
-            has_short = any("/g#" in (al["link"] or "") for al in aliases)
-            if not has_short:
-                _sub_check = conn.execute(
-                    "SELECT 1 FROM submitted_links WHERE group_id=? AND link LIKE '%/g#%' LIMIT 1",
-                    (gid,),
-                ).fetchone()
-                if _sub_check:
-                    has_short = True
-            for al in aliases:
-                lnk = al["link"]
-                if not lnk or lnk in seen:
-                    continue
-                if has_short and "simplex:/contact#" in lnk and "/g#" not in lnk:
-                    continue
-                seen.add(lnk)
-                links.append((lnk, al["discovered_at"] or ""))
-            # 2. Submitted links
-            subs = conn.execute(
-                """
-                SELECT DISTINCT link, submitted_at 
-                FROM submitted_links 
-                WHERE group_id=? AND COALESCE(link,'') != ''
-                ORDER BY submitted_at DESC
-            """,
-                (gid,),
-            ).fetchall()
-            for sb in subs:
-                lnk = sb["link"]
-                if not lnk or lnk in seen:
-                    continue
-                if has_short and "simplex:/contact#" in lnk and "/g#" not in lnk:
-                    continue
-                seen.add(lnk)
-                links.append((lnk, sb["submitted_at"] or ""))
-        # 3. Primary link
-        primary_link = r.get("link")
-        if primary_link and "/g#" in primary_link:
-            has_short = True
-        if (
-            primary_link
-            and primary_link not in seen
-            and not (
-                has_short
-                and "simplex:/contact#" in primary_link
-                and "/g#" not in primary_link
-            )
-        ):
-            seen.add(primary_link)
-            links.append((primary_link, r.get("discovered_at") or ""))
+            try:
+                public_links = managed_links.public_links_for_group(
+                    conn, int(gid), community_type=ctype
+                )
+            except Exception as exc:
+                log.debug("public links lookup failed: %s", type(exc).__name__)
         conn.close()
+        seen_links: set[str] = set()
+        link_lines: list[str] = []
+        for pl in public_links:
+            lnk = (pl.get("short_link") or pl.get("full_link") or "").strip()
+            if not lnk or lnk in seen_links:
+                continue
+            seen_links.add(lnk)
+            role = community.normalize_join_role(
+                pl.get("join_role"), pl.get("community_type") or ctype
+            )
+            role_label = i18n.t(lang, f"bot.join_role_{role}")
+            link_lines.append(
+                f"- {lnk} " + i18n.t(lang, "bot.fmt_join_as", role=role_label)
+            )
+            if len(link_lines) >= 10:
+                break
+        if link_lines:
+            entry += "\n\n🔗 " + i18n.t(lang, "bot.fmt_links_header")
+            entry += "\n" + "\n".join(link_lines)
 
-        # Sort by discovered_at descending (newest first). Treat empty date as oldest.
-        links.sort(key=lambda x: x[1] or "", reverse=True)
-
-        # NOTE: filter permanently dead links from the
-        # results of /new /all /hot /search /fastview. The user must not see
-        # broken links (SMP AUTH, BLOCKED, invalidConnReq, expired, etc.).
-        # Broken links remain visible in the WebUI in an expandable section.
-        if links:
-            _conn_filter = _connect()
-            links = _dedupe_short_links_for_display(_conn_filter, links)
-            _conn_filter.close()
-
-        if links:
-            entry += "\n\n🔗 Links (newest first):"
-            for lnk, disc in links:
-                date_str = f" (Found: {disc.split(' ')[0]})" if disc else ""
-                entry += f"\n- {lnk}{date_str}"
-        # Like/dislike count (only if votes exist)
         _gid = r.get("group_id", 0)
         if _gid:
             _conn_v = _connect()
@@ -13609,20 +14526,6 @@ class CrawlerBot:
                     if not claimed:
                         continue
 
-                    # NOTE: channel link in the queue (stale data or
-                    # manual rejoin) -> mark it and NEVER attempt the connect.
-                    if classify_simplex_link(link) == "channel":
-                        conn_ch = _connect()
-                        conn_ch.execute(
-                            "UPDATE submitted_links SET status='channel_ignored', "
-                            "last_error='channel: saved, never processed' WHERE id=?",
-                            (link_id,),
-                        )
-                        conn_ch.commit()
-                        conn_ch.close()
-                        log.info("Channel link saved only, no connect (id=%s)", link_id)
-                        continue
-
                     if not _validate_group_link(link):
                         conn_bad = _connect()
                         conn_bad.execute(
@@ -13781,10 +14684,8 @@ class CrawlerBot:
                         # in userJoinedGroup cancels the others on first success).
 
                     async with _link_sem:
-                        # NOTE: channel branch REMOVED — channel
-                        # support is excluded (connect never worked). Channel links
-                        # never reach this point: they are marked
-                        # channel_ignored in save_submitted_link/link_worker.
+                        # Group and channel links both use the official
+                        # incognito /connect flow; channels join via relays.
                         cid = await send_cmd(self.ws, f"/connect incognito {link}")
                     resp = await self._wait_response(cid, timeout=20)
                     log.info(
@@ -13844,17 +14745,7 @@ class CrawlerBot:
                             )
                             conn2.commit()
                             conn2.close()
-                        elif error_kind == "channel":
-                            conn2.execute(
-                                "UPDATE submitted_links SET status='failed_channel', last_error=? WHERE id=?",
-                                (err[:300], link_id),
-                            )
-                            log.info(
-                                "Link marked failed_channel (channel not supported yet): id=%s",
-                                link_id,
-                            )
-                            conn2.commit()
-                            conn2.close()
+
                         else:
                             # Transient error - reset to pending for retry
                             is_db_tx_error = error_kind == "db_transaction"
@@ -13953,6 +14844,7 @@ class CrawlerBot:
                         known_gid = None
                         known_name = ""
                         known_mstatus = ""
+                        known_gi = None
                         plan_failure = ""
                         if isinstance(resp, dict) and rtype == "connectionPlan":
                             _plan = resp.get("connectionPlan") or {}
@@ -13967,6 +14859,7 @@ class CrawlerBot:
                                 if _glp_type == "known":
                                     _gi = _glp.get("groupInfo") or {}
                                     if isinstance(_gi, dict):
+                                        known_gi = _gi
                                         known_gid = _gi.get("groupId")
                                         _gp = _gi.get("groupProfile") or {}
                                         if not isinstance(_gp, dict):
@@ -14013,15 +14906,32 @@ class CrawlerBot:
                             if known_mstatus in ("left", "removed", "deleted"):
                                 _st = "left"
                             try:
+                                _kctype = _group_community_type_arg(known_gi)
+                                _kmc, _kmc_known = _group_member_count(
+                                    known_gi,
+                                    _kctype
+                                    or community.normalize_community_type(
+                                        (known_gi or {}).get("groupProfile", {}).get("publicGroup", {}).get("groupType")
+                                        if isinstance((known_gi or {}).get("groupProfile"), dict)
+                                        else ""
+                                    ),
+                                )
                                 upsert_group(
                                     int(known_gid),
                                     known_name or "?",
                                     "",
                                     "",
                                     link,  # the link we submitted (short or long)
-                                    0,
+                                    _kmc,
                                     "",
                                     known_mstatus or _st,
+                                    "",
+                                    "",
+                                    (((known_gi or {}).get("membership") or {}).get("memberRole", "")
+                                     if isinstance((known_gi or {}).get("membership"), dict)
+                                     else ""),
+                                    _kctype,
+                                    _kmc_known,
                                 )
                             except Exception as _ue:
                                 log.warning("known plan upsert_group failed: %s", _ue)

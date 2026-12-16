@@ -14,12 +14,15 @@ placeholder interpolation.
 2. Use `i18n.t(locale, key, **params)` in bot code; persist per-user locale in
    `contacts.language` via `/language`.
 3. For web use `/api/i18n/<locale>` and `i18n.js`/`data-i18n` attributes; keep
-   one HTML implementation per page.
+   one HTML implementation per page. Dynamic JS labels use `window.crawlerbotT`
+   with an English fallback; keep community type/role/publication filter and
+   managed-link consent labels in all four catalogs with matching placeholders.
 4. Preserve command names (`/help`, `/language`, etc.) in English; translate
    only displayed labels. Use safe interpolation and plural keys when needed.
 
 ## Relevant files
-`i18n.py`, `locales/*.json`, bot command handlers, `i18n.js`, HTML pages,
+`i18n.py`, `locales/*.json`, bot command handlers/search/result formatting,
+`i18n.js`, HTML pages (`index.html` community filters and managed-link forms),
 `web_ui.py` locale routes, `docs/LOCALIZATION.md`.
 
 ## Mandatory requirements and common errors

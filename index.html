@@ -871,18 +871,29 @@ window.toggleHeaderStats = toggleHeaderStats;
       <div class="section">
         <h2 data-i18n="web.managed_links">Managed permanent links</h2>
         <div class="card" style="display:flex; flex-direction:column; gap:0.75rem;">
-          <p style="font-size:0.82rem; color:var(--text-muted);">Reusable group links are created only through official SimpleX operations after explicit publication authorization and admin/owner permission.</p>
+          <p style="font-size:0.82rem; color:var(--text-muted);" data-i18n="web.managed_links_help">Reusable community links are created only through official SimpleX operations after explicit publication authorization, verified type/role and joined admin/owner permission. Channel Contributor publishing additionally requires explicit contributor consent.</p>
           <div class="input-row">
-            <input type="number" id="managedGroupId" min="1" placeholder="Group ID">
+            <input type="number" id="managedGroupId" min="1" placeholder="Community ID">
             <select id="managedComponent" style="background:var(--surface2);border:1px solid var(--border);color:#fff;padding:0.5rem;border-radius:8px;">
               <option value="scraper">scraper</option>
               <option value="frontend">frontend</option>
             </select>
+            <select id="managedJoinRole" style="background:var(--surface2);border:1px solid var(--border);color:#fff;padding:0.5rem;border-radius:8px;" aria-label="Join role">
+              <option value="" data-i18n="web.link_role_default">Default role</option>
+              <option value="member" data-i18n="web.role_member">Member</option>
+              <option value="observer" data-i18n="web.role_observer">Observer</option>
+              <option value="contributor" data-i18n="web.role_contributor">Contributor</option>
+            </select>
+            <label style="display:inline-flex;align-items:center;gap:0.3rem;font-size:0.75rem;color:var(--text-muted);"><input type="checkbox" id="managedContributorAuth"> <span data-i18n="web.contributor_authorization">Authorize Contributor publishing</span></label>
+          </div>
+          <div class="input-row">
             <button class="btn secondary" onclick="managedGroupAction('refresh_group_permissions')">Permissions</button>
             <button class="btn secondary" onclick="managedGroupAction('check_group_link')">Check link</button>
             <button class="btn secondary" onclick="managedGroupPublication(true)">Authorize publication</button>
             <button class="btn secondary" onclick="managedGroupPublication(false)">Unpublish</button>
             <button class="btn" onclick="managedGroupAction('create_group_link')">Create reusable link</button>
+            <button class="btn secondary" onclick="managedGroupAction('set_group_link_role')">Set link role</button>
+            <button class="btn danger" onclick="managedGroupAction('rotate_group_link')">Rotate link (revoke old)</button>
             <button class="btn danger" onclick="managedGroupAction('revoke_group_link')">Revoke reusable link</button>
           </div>
           <div style="display:flex; gap:0.5rem; align-items:center;">
@@ -899,9 +910,9 @@ window.toggleHeaderStats = toggleHeaderStats;
   <div class="tab" id="tab-groups">
     <div class="chat-view">
       <div class="chat-sidebar" id="groupSidebar">
-        <div style="padding: 0.75rem 1rem; border-bottom: 1px solid var(--border); font-weight: 600; font-size: 0.9rem; background: var(--surface2);">Groups</div>
+        <div style="padding: 0.75rem 1rem; border-bottom: 1px solid var(--border); font-weight: 600; font-size: 0.9rem; background: var(--surface2);"><span data-i18n="web.communities">Communities</span></div>
         <div style="padding: 0.5rem 1rem; display: flex; flex-direction: column; gap: 0.5rem; border-bottom: 1px solid var(--border);">
-          <input type="text" id="groupSearchInput" placeholder="🔍 Search groups..." style="width: 100%; padding: 0.5rem 0.75rem; background: var(--surface); border: 1px solid var(--border); border-radius: 8px; color: var(--text);" oninput="debouncedLoadGroups()">
+          <input type="text" id="groupSearchInput" placeholder="🔍 Search communities..." aria-label="Search communities" style="width: 100%; padding: 0.5rem 0.75rem; background: var(--surface); border: 1px solid var(--border); border-radius: 8px; color: var(--text);" oninput="debouncedLoadGroups()">
           <select id="groupSortSelect" onchange="loadGroups()" style="width: 100%; background:var(--surface2); border:1px solid var(--border); color:#fff; padding:0.5rem 0.75rem; border-radius:8px; font-size:0.85rem; cursor:pointer; outline:none; flex: none;">
             <option value="recent">📅 Most Recent</option>
             <option value="popular">🔥 Most Popular (42h)</option>
@@ -911,12 +922,27 @@ window.toggleHeaderStats = toggleHeaderStats;
           <select id="groupFilterSelect" onchange="loadGroups()" style="width: 100%; background:var(--surface2); border:1px solid var(--border); color:#fff; padding:0.5rem 0.75rem; border-radius:8px; font-size:0.85rem; cursor:pointer; outline:none; flex: none;">
             <option value="active">✅ Active groups</option>
             <option value="all" selected>📦 All</option>
-            <!-- channels removed — support excluded -->
             <option value="banned">🚫 Dont Join</option>
             <option value="hidden">👁️ Hidden</option>
             <option value="deleted_by_creator">🗑️ Deleted by creator</option>
-            <option value="captcha">🔐 Captcha groups (Directory bot)</option>
-
+            <option value="captcha">🔐 Captcha verifications (Directory bot)</option>
+          </select>
+          <select id="groupTypeSelect" onchange="loadGroups()" aria-label="Community type" style="width: 100%; background:var(--surface2); border:1px solid var(--border); color:#fff; padding:0.5rem 0.75rem; border-radius:8px; font-size:0.85rem; cursor:pointer; outline:none; flex: none;">
+            <option value="all" data-i18n="web.type_all">All communities</option>
+            <option value="group" data-i18n="web.type_group">Groups</option>
+            <option value="channel" data-i18n="web.type_channel">Channels</option>
+            <option value="unknown" data-i18n="web.type_unknown">Unknown</option>
+          </select>
+          <select id="groupRoleSelect" onchange="loadGroups()" aria-label="Join role" style="width: 100%; background:var(--surface2); border:1px solid var(--border); color:#fff; padding:0.5rem 0.75rem; border-radius:8px; font-size:0.85rem; cursor:pointer; outline:none; flex: none;">
+            <option value="" data-i18n="web.role_any">Any role</option>
+            <option value="member" data-i18n="web.role_member">Member</option>
+            <option value="observer" data-i18n="web.role_observer">Observer</option>
+            <option value="contributor" data-i18n="web.role_contributor">Contributor</option>
+          </select>
+          <select id="groupPublicationSelect" onchange="loadGroups()" aria-label="Publication" style="width: 100%; background:var(--surface2); border:1px solid var(--border); color:#fff; padding:0.5rem 0.75rem; border-radius:8px; font-size:0.85rem; cursor:pointer; outline:none; flex: none;">
+            <option value="all" data-i18n="web.publication_any">Any publication state</option>
+            <option value="published" data-i18n="web.published">Published</option>
+            <option value="unpublished" data-i18n="web.unpublished">Not published</option>
           </select>
           <div style="display:flex; gap:0.35rem; flex-wrap:wrap;">
             <button class="btn sm" style="flex:1; background:linear-gradient(135deg,#10b981,#059669); font-size:0.75rem;"
@@ -1432,7 +1458,10 @@ async function loadGroups() {
     const searchVal = (document.getElementById('groupSearchInput') || {}).value?.trim() || '';
     const sortVal = (document.getElementById('groupSortSelect') || {}).value || 'recent';
     const filterVal = (document.getElementById('groupFilterSelect') || {}).value || 'all';
-    const r = await fetch(`/api/groups?q=${encodeURIComponent(searchVal)}&sort=${sortVal}&filter=${filterVal}&t=${Date.now()}`);
+    const typeVal = (document.getElementById('groupTypeSelect') || {}).value || 'all';
+    const roleVal = (document.getElementById('groupRoleSelect') || {}).value || '';
+    const pubVal = (document.getElementById('groupPublicationSelect') || {}).value || 'all';
+    const r = await fetch(`/api/groups?q=${encodeURIComponent(searchVal)}&sort=${sortVal}&filter=${filterVal}&community_type=${encodeURIComponent(typeVal)}&join_role=${encodeURIComponent(roleVal)}&publication=${encodeURIComponent(pubVal)}&t=${Date.now()}`);
     const groups = await r.json();
     const c = document.getElementById('groupsList');
     if (!groups.length) { c.innerHTML = '<div class="empty">No groups found</div>'; return; }
@@ -1443,6 +1472,12 @@ async function loadGroups() {
       const isActive = g.group_id === activeGroup;
       const msgs42h = isReview ? 'N/A' : (g.msg_42h_display ?? g.msg_42h ?? 0);
       const membersText = isReview ? 'N/A' : (g.member_count_display ?? g.member_count ?? 0);
+      const ctype = g.community_type || 'unknown';
+      const communityBadge = ctype === 'channel'
+        ? '<span style="background:rgba(14,165,233,0.15); color:#38bdf8; font-size:0.6rem; padding:0.1rem 0.35rem; border-radius:8px; font-weight:bold;">📡 Channel</span>'
+        : (ctype === 'group'
+          ? '<span style="background:rgba(16,185,129,0.12); color:#34d399; font-size:0.6rem; padding:0.1rem 0.35rem; border-radius:8px; font-weight:bold;">👥 Group</span>'
+          : '<span style="background:rgba(107,114,128,0.15); color:#9ca3af; font-size:0.6rem; padding:0.1rem 0.35rem; border-radius:8px; font-weight:bold;">❔ Community</span>');
       // Color logic for stats: N/A=red, 0=gray, low=yellow, normal=text
       function statColor(val) {
         if (val === 'N/A') return 'var(--danger)';
@@ -1486,7 +1521,7 @@ async function loadGroups() {
             </div>
           </div>
           <div class="last">👥 <span style="color:${membersColor}; font-weight:${membersText === 'N/A' ? 'bold' : 'normal'};">${membersText}</span> · 🔥 <span style="color:${msgsColor}; font-weight:${msgs42h === 'N/A' ? 'bold' : 'normal'};">${msgs42h}</span> msgs/42h${(g.likes > 0 || g.dislikes > 0) ? ` · 👍 ${g.likes || 0} 👎 ${g.dislikes || 0}` : ""}</div>
-          <div style="display:flex; gap:0.25rem; flex-wrap:wrap; align-items:center;">${getStatusBadge(g.status)}${g.banned ? '<span style="background:#991b1b; color:#fff; font-size:0.6rem; padding:0.1rem 0.4rem; border-radius:8px; font-weight:bold;">🚫 DONT JOIN</span>' : ''}${g.hidden ? '<span style="background:#78350f; color:#fff; font-size:0.6rem; padding:0.1rem 0.4rem; border-radius:8px; font-weight:bold;">👁️ HIDDEN</span>' : ''}</div>
+          <div style="display:flex; gap:0.25rem; flex-wrap:wrap; align-items:center;">${communityBadge}${getStatusBadge(g.status)}${g.is_admin ? '<span style="background:rgba(245,158,11,0.15); color:#f59e0b; font-size:0.6rem; padding:0.1rem 0.35rem; border-radius:8px; font-weight:bold;">🛡️ Admin</span>' : ''}${g.has_public_links ? '<span style="background:rgba(16,185,129,0.15); color:#34d399; font-size:0.6rem; padding:0.1rem 0.35rem; border-radius:8px; font-weight:bold;">🔗 Public</span>' : ''}${g.banned ? '<span style="background:#991b1b; color:#fff; font-size:0.6rem; padding:0.1rem 0.4rem; border-radius:8px; font-weight:bold;">🚫 DONT JOIN</span>' : ''}${g.hidden ? '<span style="background:#78350f; color:#fff; font-size:0.6rem; padding:0.1rem 0.4rem; border-radius:8px; font-weight:bold;">👁️ HIDDEN</span>' : ''}</div>
         </div>
       </div>
     `;
@@ -1761,11 +1796,12 @@ async function toggleGroupInfoPane(show) {
           <div style="width:56px; height:56px; border-radius:14px; flex-shrink:0; ${g.image_file ? `background-image:url('/api/avatar/group/${g.group_id}'); background-size:cover; background-position:center; cursor:pointer; border:1px solid var(--border);` : `background: linear-gradient(135deg, hsl(${(g.group_id*47)%360},70%,45%), hsl(${(g.group_id*83+120)%360},70%,35%)); display:flex; align-items:center; justify-content:center; font-size:1.4rem; font-weight:700; color:#fff; text-shadow:0 1px 3px rgba(0,0,0,0.4);`}" ${g.image_file ? `onclick="openAvatarModal('/api/avatar/group/${g.group_id}')"` : ''}>${g.image_file ? '' : esc((g.name||'?')[0].toUpperCase())}</div>
           <div style="min-width:0; flex:1;">
             <div style="font-weight:600; font-size:0.95rem; word-break:break-word;">${esc(g.name || 'Unknown')}</div>
-            <div style="font-size:0.75rem; color:var(--text-muted);">#${esc(g.group_id)}</div>
+            <div style="font-size:0.75rem; color:var(--text-muted);">#${esc(g.group_id)} · ${esc((g.community_type || 'unknown') === 'channel' ? 'Channel' : ((g.community_type || 'unknown') === 'group' ? 'Group' : 'Community'))}</div>
           </div>
         </div>
-        <div><b>Group ID:</b> ${g.group_id}</div>
-        <div><b>Members:</b> ${(g.status === 'pending_review' || g.status === 'pending_approval' || g.status === 'connecting' || g.link_status === 'connecting') ? 'N/A' : (g.member_count_display ?? g.member_count ?? 0)}</div>
+        <div><b>Community ID:</b> ${g.group_id}</div>
+        <div><b>Bot role:</b> ${esc(g.bot_effective_role || g.member_role || 'unknown')}${g.is_admin ? ' · Admin/Owner permission' : ''}</div>
+        <div><b>${esc(g.member_count_label || 'Members')}:</b> ${(g.status === 'pending_review' || g.status === 'pending_approval' || g.status === 'connecting' || g.link_status === 'connecting') ? 'N/A' : (g.member_count_display ?? g.member_count ?? 0)}</div>
         <div><b>Activity (42h):</b> ${(g.status === 'pending_review' || g.status === 'pending_approval' || g.status === 'connecting' || g.link_status === 'connecting') ? 'N/A' : ((g.msg_42h_display ?? g.msg_42h ?? 0) + ' msgs')}</div>
         <div><b>Status:</b> <span class="${(g.status === 'left' || g.status === 'deleted_by_creator') ? 'status-left' : (g.status === 'pending_review' || g.status === 'pending_approval' || g.status === 'connecting' || g.link_status === 'connecting' ? 'status-left' : 'status-active')}">${esc(g.review_label || g.link_status || g.status)}</span></div>
         ${(g.status === 'pending_review' || g.status === 'pending_approval') ? `<div style="background:rgba(217,119,6,.15); border:1px solid var(--warning); padding:.5rem; border-radius:6px;"><b>Review state:</b> bot is waiting for admin review/approval. Group users/messages are intentionally shown as N/A until accepted.</div>` : ((g.status === 'connecting' || g.link_status === 'connecting') ? `<div style="background:rgba(14,165,233,.12); border:1px solid var(--accent); padding:.5rem; border-radius:6px;"><b>Connecting:</b> invitation sent / connection is still pending. Members and messages are N/A until SimpleX confirms the join.</div>` : '')}
@@ -1785,14 +1821,14 @@ async function toggleGroupInfoPane(show) {
           <b>Members:</b> ${(g.status === 'pending_review' || g.status === 'pending_approval' || g.status === 'connecting' || g.link_status === 'connecting') ? 'N/A' : (g.member_count_display ?? g.member_count ?? 0)}
         </div>
         <div style="display:flex; flex-direction:column; gap:0.5rem; margin-top:0.75rem;">
-          ${g.banned ? `<div style="background:rgba(153,27,27,.15); border:1px solid #dc2626; padding:.5rem; border-radius:6px; margin-bottom:.5rem;"><b>🚫 DONT JOIN</b><br><span style="font-size:0.78rem; color:var(--text-muted);">Bot will not rejoin this group. Click undo to lift Dont Join.</span></div>` : ''}
-          ${g.hidden ? `<div style="background:rgba(120,53,15,.15); border:1px solid #d97706; padding:.5rem; border-radius:6px; margin-bottom:.5rem;"><b>👁️ HIDDEN</b><br><span style="font-size:0.78rem; color:var(--text-muted);">Hidden from the active groups list.</span></div>` : ''}
-          ${g.group_id < 0 ? '' : ((g.status !== 'left' && g.status !== 'deleted_by_creator') ? `<button class="btn sm" style="background:linear-gradient(135deg,#d97706,#b45309);" onclick="leaveGroup(${g.group_id})">Leave Group</button>` : '')}
+          ${g.banned ? `<div style="background:rgba(153,27,27,.15); border:1px solid #dc2626; padding:.5rem; border-radius:6px; margin-bottom:.5rem;"><b>🚫 DONT JOIN</b><br><span style="font-size:0.78rem; color:var(--text-muted);">Bot will not rejoin this community. Click undo to lift Dont Join.</span></div>` : ''}
+          ${g.hidden ? `<div style="background:rgba(120,53,15,.15); border:1px solid #d97706; padding:.5rem; border-radius:6px; margin-bottom:.5rem;"><b>👁️ HIDDEN</b><br><span style="font-size:0.78rem; color:var(--text-muted);">Hidden from the active communities list.</span></div>` : ''}
+          ${g.group_id < 0 ? '' : ((g.status !== 'left' && g.status !== 'deleted_by_creator') ? `<button class="btn sm" style="background:linear-gradient(135deg,#d97706,#b45309);" onclick="leaveGroup(${g.group_id})">Leave community</button>` : '')}
           ${g.group_id < 0 ? '' : (g.banned ? '' : `<button class="btn sm" style="background:linear-gradient(135deg,#10b981,#059669);" onclick="rejoinGroup(${g.group_id})">🔄 Force rejoin (try every known link)</button>`)}
-          ${g.group_id < 0 ? '' : (g.banned ? `<button class="btn sm" style="background:linear-gradient(135deg,#10b981,#059669);" onclick="unbanGroup(${g.group_id})">✅ Unblock group</button>` : '')}
-          ${g.group_id < 0 ? '' : `<button class="btn sm" style="background:linear-gradient(135deg,#78350f,#92400e);" onclick="hideGroup(${g.group_id})">👁️ Hide group</button>`}
-          ${g.group_id < 0 ? '' : (g.hidden && !g.banned ? `<button class="btn sm" style="background:linear-gradient(135deg,#0369a1,#075985);" onclick="unhideGroup(${g.group_id})">👁️ Unhide group</button>` : '')}
-          ${g.group_id < 0 ? '' : (g.banned ? '' : `<button class="btn danger sm" onclick="blockGroup(${g.group_id})">🚫 Dont Join group</button>`)}
+          ${g.group_id < 0 ? '' : (g.banned ? `<button class="btn sm" style="background:linear-gradient(135deg,#10b981,#059669);" onclick="unbanGroup(${g.group_id})">✅ Unblock community</button>` : '')}
+          ${g.group_id < 0 ? '' : `<button class="btn sm" style="background:linear-gradient(135deg,#78350f,#92400e);" onclick="hideGroup(${g.group_id})">👁️ Hide community</button>`}
+          ${g.group_id < 0 ? '' : (g.hidden && !g.banned ? `<button class="btn sm" style="background:linear-gradient(135deg,#0369a1,#075985);" onclick="unhideGroup(${g.group_id})">👁️ Unhide community</button>` : '')}
+          ${g.group_id < 0 ? '' : (g.banned ? '' : `<button class="btn danger sm" onclick="blockGroup(${g.group_id})">🚫 Dont Join community</button>`)}
         </div>
       `;
       // MULTI-PROFILE: load all crawler profiles inside this group
@@ -1898,16 +1934,33 @@ async function toggleGroupInfoPane(show) {
             const deadLinks = dedupedLinks.filter(l => isPermanentlyDead(l));
 
             const renderLinkItem = (l, isDead) => {
-              const srcLabel = l.source === 'primary' ? '🔗 Link' : l.source === 'alias' ? '🔗 Link' : '🔗 Link';
+              const roleText = l.join_role ? (typeof window.crawlerbotT === 'function' ? window.crawlerbotT('web.role_' + l.join_role, null, l.join_role) : l.join_role) : '';
+              const provText = l.provenance ? (typeof window.crawlerbotT === 'function' ? window.crawlerbotT(l.provenance === 'discovered' ? 'web.discovered' : 'web.managed', null, l.provenance) : l.provenance) : '';
+              const metaText = l.managed_link_id && (l.verification_state || l.availability_state)
+                ? ` <span style="font-size:0.6rem; color:var(--text-muted);">[${esc(l.verification_state || '?')}/${esc(l.availability_state || '?')}]</span>`
+                : '';
+              const pubText = l.managed_link_id
+                ? (l.public_visible
+                    ? `<span style="color:#34d399;">✅ ${esc(typeof window.crawlerbotT === 'function' ? window.crawlerbotT('web.public_visible', null, 'Publicly visible') : 'Publicly visible')}</span>`
+                    : `<span style="color:#f59e0b;">🔒 ${esc(typeof window.crawlerbotT === 'function' ? window.crawlerbotT('web.private_link', null, 'Private') : 'Private')}</span>`) + metaText
+                : '';
+              const roleBadge = roleText ? ` <span style="background:rgba(168,85,247,0.12); color:#c084fc; font-size:0.6rem; padding:0.05rem 0.3rem; border-radius:6px;">${esc(roleText)}</span>` : '';
+              const provBadge = provText ? ` <span style="background:rgba(107,114,128,0.15); color:#9ca3af; font-size:0.6rem; padding:0.05rem 0.3rem; border-radius:6px;">${esc(provText)}</span>` : '';
+              const managedButtons = l.managed_link_id ? `
+                <div style="display:flex; gap:0.25rem; flex-wrap:wrap; margin-top:0.3rem;">
+                  <button class="btn secondary sm" style="font-size:0.65rem; padding:0.15rem 0.4rem;" onclick="toggleManagedLinkPublication(${Number(l.managed_link_id)}, ${l.publication_authorized ? 'false' : 'true'}, ${l.contributor_publication_authorized ? 'true' : 'false'})">${l.publication_authorized ? 'Unpublish' : 'Authorize publication'}</button>
+                  ${l.join_role === 'contributor' ? `<button class="btn secondary sm" style="font-size:0.65rem; padding:0.15rem 0.4rem;" onclick="toggleManagedLinkPublication(${Number(l.managed_link_id)}, true, ${l.contributor_publication_authorized ? 'false' : 'true'})">${l.contributor_publication_authorized ? 'Revoke contributor consent' : 'Authorize contributor'}</button>` : ''}
+                </div>` : '';
               const discText = l.discovered ? esc(` (Found: ${formatLocalTime(l.discovered).split(' ')[0]})`) : '';
               const deadBadge = isDead ? ` <span style="color:var(--danger); font-size:0.65rem;">💀 ${esc(l.last_error || 'dead').substring(0, 30)}</span>` : '';
               return `
                 <div style="background:${isDead ? 'rgba(153,27,27,0.08)' : 'var(--surface2)'}; border:1px solid ${isDead ? 'var(--danger)' : 'var(--border)'}; border-radius:6px; padding:0.4rem; margin-top:0.4rem;">
-                  <div style="display:flex; justify-content:space-between; align-items:center; font-size:0.7rem; color:var(--text-muted); margin-bottom:2px;">
-                    <span><b>${srcLabel}</b>${discText}${deadBadge}</span>
+                  <div style="display:flex; justify-content:space-between; align-items:center; font-size:0.7rem; color:var(--text-muted); margin-bottom:2px; flex-wrap:wrap; gap:0.2rem;">
+                    <span><b>🔗 Link</b>${roleBadge}${provBadge}${pubText}${discText}${deadBadge}</span>
                     <span style="color:var(--text-muted); font-size:0.65rem;">tap link to copy</span>
                   </div>
                   <div style="word-break:break-all; font-size:0.75rem; color:${isDead ? 'var(--text-muted)' : 'var(--primary)'}; font-family:monospace; cursor:pointer; user-select:all; -webkit-user-select:all;" onclick="copyToClipboard(${jsStr(l.link)}, 'Link copied!')" title="Tap to copy">${esc(l.link)}</div>
+                  ${managedButtons}
                 </div>
               `;
             };
@@ -3638,10 +3691,14 @@ async function loadManagedLinks() {
         const link = esc(l.short_link || l.full_link || '');
         const state = esc(l.state || '');
         const label = esc((l.link_type || '') + ' / ' + (l.component || '') + ' / #' + (l.group_id || ''));
-        const pub = l.link_type === 'group' ? (' publication=' + (l.publication_authorized ? 'authorized' : 'not authorized')) : '';
+        const typeText = l.link_type === 'group' ? (' type=' + esc(l.community_type || 'unknown') + ' role=' + esc(l.join_role || 'unknown') + ' source=' + esc(l.provenance || '') + ' verify=' + esc(l.verification_state || '') + ' availability=' + esc(l.availability_state || '')) : '';
+        const pub = l.link_type === 'group' ? (' publication=' + (l.public_visible ? 'public' : (l.publication_authorized ? 'authorized but not public' : 'not authorized')) + ' contributor_authorized=' + (l.contributor_publication_authorized ? 'yes' : 'no')) : '';
+        const buttons = l.link_type === 'group'
+          ? ' <button class="btn secondary sm" onclick="toggleManagedLinkPublication(' + Number(l.id) + ',' + (l.publication_authorized ? 'false' : 'true') + ',' + (l.contributor_publication_authorized ? 'true' : 'false') + ')">' + (l.publication_authorized ? 'Unpublish' : 'Authorize publication') + '</button>' +
+            (l.join_role === 'contributor' ? ' <button class="btn secondary sm" onclick="toggleManagedLinkPublication(' + Number(l.id) + ',true,' + (l.contributor_publication_authorized ? 'false' : 'true') + ')">' + (l.contributor_publication_authorized ? 'Revoke contributor consent' : 'Authorize contributor') + '</button>' : '')
+          : '';
         return '<div style="padding:0.45rem;border:1px solid var(--border);border-radius:6px;margin-bottom:0.4rem;word-break:break-all;">' +
-          '<b>' + label + '</b> [' + state + esc(pub) + '] ' + link +
-          (l.link_type === 'group' ? ' <button class="btn secondary sm" onclick="toggleManagedPublication(' + Number(l.id) + ',' + (l.publication_authorized ? 'false' : 'true') + ')">' + (l.publication_authorized ? 'Unpublish' : 'Authorize publication') + '</button>' : '') +
+          '<b>' + label + '</b> [' + state + typeText + esc(pub) + '] ' + link + buttons +
           '</div>';
       }).join('');
       const actions = (data.actions || []).slice(0, 10).map(function(a) {
@@ -3666,11 +3723,27 @@ async function managedAddressAction(action) {
 async function managedGroupAction(action) {
   const gid = parseInt(document.getElementById('managedGroupId').value || '0', 10);
   const comp = document.getElementById('managedComponent').value;
-  if (!gid && action !== 'refresh_group_permissions') { alert('Group ID required'); return; }
-  if (action === 'create_group_link' && !confirm('Create a reusable group link? Ensure the group admins authorized publication first.')) return;
-  if (action === 'revoke_group_link' && !confirm('Revoke the reusable group link?')) return;
+  const roleSel = document.getElementById('managedJoinRole');
+  const joinRole = roleSel ? roleSel.value : '';
+  const contribAuth = !!(document.getElementById('managedContributorAuth') || {}).checked;
+  if (!gid && action !== 'refresh_group_permissions') { alert('Community ID required'); return; }
+  if (action === 'create_group_link' && !confirm('Create a reusable community link? Ensure publication is authorized and the bot is a joined admin/owner.')) return;
+  if (action === 'set_group_link_role') {
+    if (!joinRole) { alert('Select a join role first'); return; }
+    if (!confirm((typeof window.crawlerbotT === 'function' ? window.crawlerbotT('web.role_confirm', null, 'Change the join role for this community\'s active link? New members joining through the public link will get the selected role.') : 'Change the join role for this community\'s active link?'))) return;
+  }
+  if (action === 'rotate_group_link') {
+    if (!joinRole) { alert('Select a join role first'); return; }
+    if (!confirm(typeof window.crawlerbotT === 'function' ? window.crawlerbotT('web.rotate_confirm', null, 'Rotate this reusable link? SimpleX allows one active link per community; the current link will be revoked immediately and cannot be restored.') : 'Rotate this reusable link? SimpleX allows one active link per community; the current link will be revoked immediately and cannot be restored.')) return;
+  }
+  if (action === 'revoke_group_link' && !confirm('Revoke the reusable community link?')) return;
+  if (joinRole === 'contributor' && contribAuth) {
+    if (!confirm(typeof window.crawlerbotT === 'function' ? window.crawlerbotT('web.contributor_confirm', null, 'Authorize publishing this channel Contributor link? Joining through it grants posting rights in the channel.') : 'Authorize publishing this channel Contributor link? Joining through it grants posting rights in the channel.')) return;
+  }
   const payload = {component: comp, action: action};
   if (gid) payload.group_id = gid;
+  if (joinRole) payload.join_role = joinRole;
+  if (contribAuth) payload.contributor_publication_authorized = true;
   const r = await fetch('/api/managed-links/actions', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(payload)});
   const d = await r.json();
   const msg = document.getElementById('managedMsg');
@@ -3691,12 +3764,20 @@ async function managedGroupPublication(authorized) {
   if (msg) msg.textContent = r.ok ? ('Publication authorization: ' + (d.publication_authorized ? 'ON' : 'OFF')) : ('Error: ' + (d.detail || 'request failed'));
   loadManagedLinks();
 }
-async function toggleManagedPublication(id, authorized) {
-  const r = await fetch('/api/managed-links/' + Number(id) + '/publication', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({authorized: !!authorized})});
+async function toggleManagedLinkPublication(id, authorized, contributorAuthorized) {
+  if (authorized && contributorAuthorized) {
+    if (!confirm(typeof window.crawlerbotT === 'function' ? window.crawlerbotT('web.contributor_confirm', null, 'Authorize publishing this channel Contributor link? Joining through it grants posting rights in the channel.') : 'Authorize publishing this channel Contributor link?')) return;
+  }
+  const payload = {authorized: !!authorized};
+  if (contributorAuthorized !== undefined) payload.contributor_publication_authorized = !!contributorAuthorized;
+  const r = await fetch('/api/managed-links/' + Number(id) + '/publication', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(payload)});
   const d = await r.json();
   const msg = document.getElementById('managedMsg');
-  if (msg) msg.textContent = r.ok ? ('Publication authorization: ' + (d.publication_authorized ? 'ON' : 'OFF')) : ('Error: ' + (d.detail || 'request failed'));
+  if (msg) msg.textContent = r.ok ? ('Publication: ' + (d.publication_authorized ? 'ON' : 'OFF') + ' · contributor consent: ' + (d.contributor_publication_authorized ? 'ON' : 'OFF')) : ('Error: ' + (d.detail || 'request failed'));
   loadManagedLinks();
+}
+async function toggleManagedPublication(id, authorized, contributorAuthorized) {
+  return toggleManagedLinkPublication(id, authorized, contributorAuthorized);
 }
 document.addEventListener('DOMContentLoaded', function(){ if (document.getElementById('managedLinksList')) loadManagedLinks(); });
 </script>
