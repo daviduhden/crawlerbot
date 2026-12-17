@@ -196,6 +196,11 @@ Before finishing a task:
 5. Report reviewed/updated instruction files, knowledge incorporated or
    corrected, validations actually run, and `PASS`/`FAIL` in the final
    **Agent & Skills Synchronization** summary.
+6. Keep [CONTRIBUTING.md](CONTRIBUTING.md) and
+   [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) aligned with this file,
+   [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md), and the manually dispatched CI
+   workflow; verify that contribution links and validation commands remain
+   current when repository procedures change.
 
 See the [Agent Knowledge Validation Contract](docs/agent-knowledge-validation.md)
 for rules, JSON output, configuration and extension details. Keep the

@@ -10,44 +10,70 @@ Contributors are responsible for ensuring that their changes work as intended an
 
 ## Plan the change
 
-Read [AGENTS.md](AGENTS.md), [SKILLS.md](SKILLS.md) and
-[SECURITY.md](SECURITY.md). See the [architecture decisions](docs/consolidation.md)
-for the boundaries between the controller, operator socket and public commands.
-Describe the existing behavior, the intended result and any compatibility
-or recovery implications. Keep unrelated changes separate.
+Read [AGENTS.md](AGENTS.md), [README.md](README.md), and the relevant guides
+under [docs/](docs/):
 
-For static-only work, report what you inspected and which checks remain
-pending. Obtain explicit authorization before invoking GHC or Cabal, running
-project or dependency code, starting services or changing the host. A
-static review alone cannot qualify a build for deployment.
+- [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md): static checks, CI expectations,
+  database and localization workflow, and secret handling.
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md),
+  [docs/CONFIGURATION.md](docs/CONFIGURATION.md), and
+  [docs/OPERATIONS.md](docs/OPERATIONS.md): component boundaries, settings,
+  and operator behavior.
+- [docs/SECURITY.md](docs/SECURITY.md) and [docs/PRIVACY.md](docs/PRIVACY.md):
+  threat model, privacy defaults, and data-handling constraints.
+- [docs/POSTGRESQL.md](docs/POSTGRESQL.md),
+  [docs/MIGRATION.md](docs/MIGRATION.md),
+  [docs/INVITATIONS.md](docs/INVITATIONS.md), and
+  [docs/LOCALIZATION.md](docs/LOCALIZATION.md): backend, migration, managed
+  link, and catalog rules.
+- [docs/BUILDING.md](docs/BUILDING.md): build requirements and upstream
+  source builds.
+- [docs/agent-knowledge-validation.md](docs/agent-knowledge-validation.md):
+  agent and skill maintenance contract.
 
-## Choose regression coverage
+Load the narrowest relevant skill under `.agents/skills/*/SKILL.md` before
+editing that area.
 
-| Change | Review and verification |
-|---|---|
-| Configuration or credentials | Compare both TOML examples, CLI validation, daemon startup checks and the installed service profile. Include refused inputs and permission failures. |
-| Socket or CLI | Check UTF-8 byte lengths, wrong versions, truncated requests, stale IDs, lost acknowledgements and text and JSON output. Update the manual. |
-| Contact, group or public command | Exercise admission limits, delayed or invalidated messages, the selected chat, loss of role and an uncertain send after reservation. Review the integration fixture and read-only SQL against the prepared schemas. |
-| Persistence | Check both stores together, registry and markers, interrupted operations and stopped-service restore. Document any migration, permission or backup change. |
-| Transport or dependencies | Review both selected master commits, native gitlinks and patches. Test issuance and peer-selected relays independently. Recheck network behavior under proxy loss. |
-| Packaging | Run the staged install test and review the service, AppArmor, nftables and OpenBSD paths on their targets. |
+Describe the existing behavior, the intended result, and any compatibility,
+privacy, security, migration, or recovery implications. Keep changes small
+and reviewable. Preserve Tor-only SimpleX networking, SQLite/SQLCipher as the
+default backend, the optional PostgreSQL path, and the explicit managed-link
+and public-export policies. Keep workflows manual-only (`workflow_dispatch`
+as the sole trigger), actions pinned to immutable commits, and CI permissions
+read-only.
 
-Use the [build instructions](INSTALL.md) and [manual validation matrix](docs/validation.md)
-for authorized checks. Each preparation resolves both upstream branches
-again. Retain the source record with the solver plan and identify which
-inputs each result covers. The hosted workflows are manual only. A hosted
-integration build still requires a separate private-relay run.
+## Validate changes
 
-## Prepare review evidence
+Use synthetic fixtures only. Never access real operator databases,
+credentials, SimpleX groups or servers, or private keys.
 
-Update one maintenance guide with a concrete decision or review technique.
-After authorization, use `python3 scripts/validate-agent-knowledge.py --scope worktree`
-or the [range procedure](SKILLS.md#reviewing-knowledge-changes) for a series
-of commits. Check the substance of the guidance in the actual diff.
+Run the relevant static checks from [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md),
+including Ruff, Python bytecode compilation, catalog validation, Compose
+topology checks, ShellCheck, Hadolint, and YAML parsing. Do not run unit,
+integration, regression, smoke, or container tests locally; prepare the
+coverage and report which manually dispatched `ci` job must validate the
+change (`quality`, `unit-tests`, `postgres-integration`, `build-simplex`,
+`simplex-integration`, `simplex-integration-postgres`, or `containers`).
+Never trigger a workflow from an automated static review.
 
-Summarize affected components, risks, rollback limits, exact platforms,
-checks performed and outstanding failures. Keep all test identities disposable
-and all relays private. Public example URIs are invalid fixtures. Exclude
-credentials, messages, live databases, invitation URIs and raw upstream
-diagnostics from review material. Report suspected security problems
-privately as described in [SECURITY.md](SECURITY.md).
+When behavior, procedures, paths, or validation rules change, update the
+applicable `AGENTS.md` or `.agents/skills/*/SKILL.md` knowledge and run:
+
+```sh
+perl scripts/validate-agent-knowledge.pl --scope worktree
+```
+
+Review the full diff and run `git diff --check` before committing. Do not
+claim a check or workflow passed unless it was actually run.
+
+## Git, secrets, and artifacts
+
+Keep secrets in the gitignored `secrets/` directory with mode 0600 and never
+commit credentials, databases, logs, runtime state, caches, or other
+generated artifacts. Do not modify the configured Git identity or add agent
+author/co-author attribution. Make commits, pushes, releases, and
+publications only when the repository owner explicitly authorizes them.
+
+Documentation, comments, and user-facing output use US English. Keep the
+[Code of Conduct](CODE_OF_CONDUCT.md) expectations consistent with this
+guide.
