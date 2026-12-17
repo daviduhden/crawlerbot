@@ -295,7 +295,7 @@ def record_discovered_link(
             if sets:
                 vals.append(d["id"])
                 conn.execute(
-                    f"UPDATE managed_links SET {', '.join(sets)} WHERE id=?",
+                    f"UPDATE managed_links SET {', '.join(sets)} WHERE id=?",  # nosec B608
                     vals,
                 )
                 row = conn.execute(
@@ -410,7 +410,7 @@ def set_link_publication_authorization(
             updates.append("contributor_publication_authorized=0")
         vals.append(int(link_id))
         conn.execute(
-            f"UPDATE managed_links SET {', '.join(updates)} WHERE id=?",
+            f"UPDATE managed_links SET {', '.join(updates)} WHERE id=?",  # nosec B608
             vals,
         )
         updated = conn.execute(

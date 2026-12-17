@@ -158,7 +158,7 @@ class WebApiTests(unittest.TestCase):
 
     def test_submit_records_discovered_unpublished_and_requires_csrf(self):
         """Web submissions are stored as discovered/unpublished and need CSRF header."""
-        link = "https://smp.example/c#abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG"
+        link = "https://smp.example/c#abcdefghijklmnopqrstuvwxyz0123456789ABCDEFH"
         conn = bot._connect()
         try:
             conn.execute("DELETE FROM submitted_links WHERE link=?", (link,))

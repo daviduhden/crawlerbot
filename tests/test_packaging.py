@@ -31,7 +31,7 @@ def _copy_tokens(dockerfile: Path) -> set[str]:
     text = dockerfile.read_text(encoding="utf-8")
     tokens: set[str] = set()
     for line in text.splitlines():
-        if line.startswith("COPY ") and "./" not in line:
+        if line.startswith("COPY "):
             tokens.update(re.findall(r"[A-Za-z0-9_]+\.py", line))
     return tokens
 
