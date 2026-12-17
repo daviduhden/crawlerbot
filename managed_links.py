@@ -274,35 +274,36 @@ def record_discovered_link(
         ).fetchone()
         if existing:
             d = _as_dict(existing) or {}
-            sets = []
-            vals: list[Any] = []
-            if group_id and not d.get("group_id"):
-                sets.append("group_id=?")
-                vals.append(int(group_id))
-            if (
-                ctype != cm.COMMUNITY_UNKNOWN
-                and cm.normalize_community_type(d.get("community_type"))
-                == cm.COMMUNITY_UNKNOWN
-            ):
-                sets.append("community_type=?")
-                vals.append(ctype)
-            if evidence_clean and not d.get("public_evidence"):
-                sets.append("public_evidence=?")
-                vals.append(evidence_clean)
-            if source_clean:
-                sets.append("metadata=?")
-                vals.append(json.dumps({"source": source_clean}))
-            if sets:
-                vals.append(d["id"])
-                conn.execute(
-                    f"UPDATE managed_links SET {', '.join(sets)} WHERE id=?",  # nosec B608
-                    vals,
-                )
-                row = conn.execute(
-                    "SELECT * FROM managed_links WHERE id=?", (d["id"],)
-                ).fetchone()
-                return _as_dict(row)
-            return d
+            old_ctype = cm.normalize_community_type(d.get("community_type"))
+            new_group = (
+                d.get("group_id")
+                if d.get("group_id") is not None
+                else (int(group_id) if group_id else None)
+            )
+            new_ctype = (
+                ctype
+                if ctype != cm.COMMUNITY_UNKNOWN and old_ctype == cm.COMMUNITY_UNKNOWN
+                else old_ctype
+            )
+            new_evidence = (
+                evidence_clean
+                if evidence_clean and not d.get("public_evidence")
+                else (d.get("public_evidence") or "")
+            )
+            new_metadata = (
+                json.dumps({"source": source_clean})
+                if source_clean
+                else (d.get("metadata") or "")
+            )
+            conn.execute(
+                "UPDATE managed_links SET group_id=?, community_type=?, "
+                "public_evidence=?, metadata=? WHERE id=?",
+                (new_group, new_ctype, new_evidence, new_metadata, d["id"]),
+            )
+            row = conn.execute(
+                "SELECT * FROM managed_links WHERE id=?", (d["id"],)
+            ).fetchone()
+            return _as_dict(row)
         cur = conn.execute(
             "INSERT INTO managed_links "
             "(link_type, component, owner_id, group_id, link_id, full_link, short_link, "
@@ -395,8 +396,7 @@ def set_link_publication_authorization(
         row_d = _as_dict(row) or {}
         row_ctype = cm.normalize_community_type(row_d.get("community_type"))
         row_role = cm.normalize_join_role(row_d.get("join_role"), row_ctype)
-        updates = ["publication_authorized=?", "last_checked_at=datetime('now')"]
-        vals: list[Any] = [1 if authorized else 0]
+        existing_contrib = int(row_d.get("contributor_publication_authorized") or 0)
         if contributor_publication_authorized is not None:
             allowed_contrib = (
                 bool(contributor_publication_authorized)
@@ -404,14 +404,14 @@ def set_link_publication_authorization(
                 and row_ctype == cm.COMMUNITY_CHANNEL
                 and row_role == cm.JOIN_ROLE_CONTRIBUTOR
             )
-            updates.append("contributor_publication_authorized=?")
-            vals.append(1 if allowed_contrib else 0)
-        elif not authorized:
-            updates.append("contributor_publication_authorized=0")
-        vals.append(int(link_id))
+            new_contrib = 1 if allowed_contrib else 0
+        else:
+            new_contrib = existing_contrib if authorized else 0
         conn.execute(
-            f"UPDATE managed_links SET {', '.join(updates)} WHERE id=?",  # nosec B608
-            vals,
+            "UPDATE managed_links SET publication_authorized=?, "
+            "contributor_publication_authorized=?, last_checked_at=datetime('now') "
+            "WHERE id=?",
+            (1 if authorized else 0, new_contrib, int(link_id)),
         )
         updated = conn.execute(
             "SELECT * FROM managed_links WHERE id=?", (int(link_id),)
@@ -819,27 +819,27 @@ def list_managed_links(
     include_discovered: bool = True,
 ) -> list[dict[str, Any]]:
     """List stored managed/discovered links with filters, newest first."""
-    clauses = []
-    params: list[Any] = []
-    if component:
-        clauses.append("component=?")
-        params.append(component)
-    if group_id is not None:
-        clauses.append("group_id=?")
-        params.append(int(group_id))
-    if not include_discovered:
-        clauses.append("COALESCE(is_managed,1)=1")
-    if public_only:
-        clauses.append("link_type='group'")
-        clauses.append("state='active'")
-        clauses.append("publication_authorized=1")
-    elif not include_revoked:
-        clauses.append("state='active'")
-    where = ("WHERE " + " AND ".join(clauses)) if clauses else ""
-    query = (
-        f"SELECT * FROM managed_links {where} ORDER BY link_type, component, id DESC"  # nosec B608
-    )
-    rows = conn.execute(query, tuple(params)).fetchall()
+    gid_param = int(group_id) if group_id is not None else None
+    rows = conn.execute(
+        """
+        SELECT * FROM managed_links
+        WHERE (CAST(? AS TEXT) IS NULL OR component=CAST(? AS TEXT))
+          AND (CAST(? AS BIGINT) IS NULL OR group_id=CAST(? AS BIGINT))
+          AND (?=1 OR COALESCE(is_managed,1)=1)
+          AND (?=1 OR state='active')
+          AND (?=0 OR (link_type='group' AND state='active' AND publication_authorized=1))
+        ORDER BY link_type, component, id DESC
+        """,
+        (
+            component,
+            component,
+            gid_param,
+            gid_param,
+            1 if include_discovered else 0,
+            1 if (include_revoked or public_only) else 0,
+            1 if public_only else 0,
+        ),
+    ).fetchall()
     out = []
     for row in rows:
         d = _as_dict(row)

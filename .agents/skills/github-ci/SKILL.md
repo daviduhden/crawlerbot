@@ -14,11 +14,14 @@ failures.
 2. Keep every workflow manual-only: the only allowed trigger is
    `workflow_dispatch`. Never add `push`, `pull_request`, `schedule` or other
    automatic triggers. Pin every external action to a full commit SHA with a
-   version comment; set `permissions: contents: read`, `persist-credentials:
-   false` on checkouts, concurrency cancellation and timeouts. Install
-   `requirements-dev.txt` where test tooling is needed; run `pip-audit`,
-   coverage reporting and container image import smoke checks for bot/web
-   without changing the manual-only trigger contract.
+   version comment; prefer Node 24-compatible pinned releases (for example
+   checkout v7, setup-python v7, cache v6, upload-artifact v7,
+   download-artifact v8) to avoid runner deprecation warnings; set
+   `permissions: contents: read`, `persist-credentials: false` on checkouts,
+   concurrency cancellation and timeouts. Install `requirements-dev.txt` where
+   test tooling is needed (`httpx2` for Starlette TestClient, coverage,
+   pip-audit); run `pip-audit`, coverage reporting and container image import
+   smoke checks for bot/web without changing the manual-only trigger contract.
 3. Never embed production secrets or echo secrets; use ephemeral test-only
    passwords and either disposable service containers or the runner's
    preinstalled PostgreSQL service with local-only credentials. Avoid

@@ -1,4 +1,4 @@
 # Development/CI-only dependencies (not copied into runtime images).
-httpx==0.28.1
+httpx2==2.18.1
 coverage==7.18.0
 pip-audit==2.10.1
