@@ -69,7 +69,10 @@ Then:
 3. Feed group links by DM to the bot or via `/add <link>`.
 
 Never expose the dashboard without setting `WEBUI_PASSWORD_FILE` (or
-`WEBUI_PASSWORD`) and a TLS reverse proxy/SSH tunnel.
+`WEBUI_PASSWORD`) and a TLS reverse proxy/SSH tunnel. When a password is
+configured it is required for loopback clients too (preventing proxy/tunnel
+bypass); Host headers are validated against `WEBUI_ALLOWED_HOSTS` (default
+loopback hostnames).
 
 ## Commands
 

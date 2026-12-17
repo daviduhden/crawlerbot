@@ -28,9 +28,10 @@ Options:
   --check         Query the official upstream branches recorded in the lock
                   manifests and report newer commits and whether the latest
                   simplex-chat pins the latest simplexmq.
-  --update        Atomically update manifests to compatible immutable commits
-                  (latest recorded branches by default, or explicit commits and
-                  optional branch names). Refuses incompatible combinations.
+  --update        Atomically update manifests to compatible immutable commits.
+                  By default uses latest simplex-chat on the recorded branch and
+                  automatically selects the simplexmq commit pinned by its
+                  cabal.project; explicit --mq-commit mismatches are refused.
                   Does not build or restart anything.
   --build         Rebuild CLI images from pinned sources and recreate CLI
                   containers, preserving PostgreSQL and bind-mounted data.
@@ -167,21 +168,18 @@ fi
 # Existing manifests are copied to sources/backups before any rewrite, and
 # both manifests are rewritten only after the compatibility check passes.
 if [ "$DO_UPDATE" = "1" ]; then
+	MQ_COMMIT_EXPLICIT=0
+	[ -n "$MQ_COMMIT" ] && MQ_COMMIT_EXPLICIT=1
 	if [ -z "$CHAT_COMMIT" ]; then
 		CHAT_COMMIT=$(GIT_TERMINAL_PROMPT=0 git ls-remote "$CHAT_URL" "refs/heads/$chat_branch" | awk '{print $1}' | head -n 1)
 	fi
-	if [ -z "$MQ_COMMIT" ]; then
-		MQ_COMMIT=$(GIT_TERMINAL_PROMPT=0 git ls-remote "$MQ_URL" "refs/heads/$mq_branch" | awk '{print $1}' | head -n 1)
-	fi
-	if [ -z "$CHAT_COMMIT" ] || [ -z "$MQ_COMMIT" ]; then
-		echo "ERROR: could not resolve upstream commits ($chat_branch, $mq_branch)" >&2
+	if [ -z "$CHAT_COMMIT" ]; then
+		echo "ERROR: could not resolve upstream simplex-chat commit ($chat_branch)" >&2
 		exit 1
 	fi
-	for c in "$CHAT_COMMIT" "$MQ_COMMIT"; do
-		[[ $c =~ ^[0-9a-f]{40}$ ]] || {
-			echo "ERROR: commit must be a full 40-hex SHA: $c" >&2; exit 2
-		}
-	done
+	[[ $CHAT_COMMIT =~ ^[0-9a-f]{40}$ ]] || {
+		echo "ERROR: commit must be a full 40-hex SHA: $CHAT_COMMIT" >&2; exit 2
+	}
 	TMPDIR_LOCAL=$(mktemp -d "${TMPDIR:-/tmp}/simplex-update-XXXXXX")
 	curl --proto '=https' --tlsv1.2 -fsSL --max-time 60 \
 		"https://raw.githubusercontent.com/simplex-chat/simplex-chat/${CHAT_COMMIT}/cabal.project" \
@@ -198,10 +196,28 @@ for block in re.split(r"(?im)^source-repository-package\s*$", text)[1:]:
 print("")
 PY
 	)
+	if [ -z "$MQ_COMMIT" ]; then
+		if [ -n "$chat_pin" ]; then
+			MQ_COMMIT="$chat_pin"
+			echo "Selected simplexmq $MQ_COMMIT pinned by simplex-chat $CHAT_COMMIT"
+		else
+			MQ_COMMIT=$(GIT_TERMINAL_PROMPT=0 git ls-remote "$MQ_URL" "refs/heads/$mq_branch" | awk '{print $1}' | head -n 1)
+		fi
+	fi
+	if [ -z "$MQ_COMMIT" ]; then
+		echo "ERROR: could not resolve upstream simplexmq commit ($mq_branch)" >&2
+		exit 1
+	fi
+	[[ $MQ_COMMIT =~ ^[0-9a-f]{40}$ ]] || {
+		echo "ERROR: commit must be a full 40-hex SHA: $MQ_COMMIT" >&2; exit 2
+	}
 	if [ -z "$chat_pin" ] || [ "$chat_pin" != "$MQ_COMMIT" ]; then
 		echo "ERROR: incompatible snapshots: selected simplex-chat $CHAT_COMMIT pins simplexmq ${chat_pin:-unknown}, requested $MQ_COMMIT" >&2
 		echo "Nothing was changed. Run --update with --mq-commit ${chat_pin:-<pinned>}." >&2
 		exit 1
+	fi
+	if [ "$MQ_COMMIT_EXPLICIT" = "0" ] && [ -n "$chat_pin" ]; then
+		echo "compatibility: using simplexmq $MQ_COMMIT required by simplex-chat $CHAT_COMMIT"
 	fi
 	curl --proto '=https' --tlsv1.2 -fsSL --max-time 60 \
 		"https://raw.githubusercontent.com/simplex-chat/simplex-chat/${CHAT_COMMIT}/simplex-chat.cabal" -o "$TMPDIR_LOCAL/chat.cabal"

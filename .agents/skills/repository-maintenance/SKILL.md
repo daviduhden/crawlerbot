@@ -20,7 +20,10 @@ or final diff review.
 5. Review the complete diff (use whitespace-ignoring diff to separate formatting
    from behavior), run static validators, ensure no secrets/debug placeholders/
    telemetry/TODO stubs remain. Keep `sources/backups/` ignored and never
-   commit generated runtime/secret files.
+   commit generated runtime/secret files. New Python modules must be added to
+   Dockerfiles, Compose bind mounts, non-runtime `requirements-dev.txt` where
+   applicable, and covered by `tests/test_packaging.py`/schema contract tests;
+   keep backup/privacy docs aligned with OSINT roster/secrets files.
 
 ## Relevant files
 All repository files; especially `docs/`, `README.md`, `AGENTS.md`,

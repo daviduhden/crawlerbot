@@ -52,51 +52,36 @@ class CommunityModelTests(unittest.TestCase):
         self.assertEqual(cm.default_join_role("group"), "member")
         self.assertEqual(cm.default_join_role("channel"), "observer")
         self.assertEqual(cm.default_join_role("unknown"), "unknown")
-        self.assertEqual(
-            cm.cli_role_for_join_role("group", "member"), "member"
-        )
-        self.assertEqual(
-            cm.cli_role_for_join_role("group", "observer"), "observer"
-        )
+        self.assertEqual(cm.cli_role_for_join_role("group", "member"), "member")
+        self.assertEqual(cm.cli_role_for_join_role("group", "observer"), "observer")
         self.assertIsNone(cm.cli_role_for_join_role("group", "contributor"))
-        self.assertEqual(
-            cm.cli_role_for_join_role("channel", "observer"), "observer"
-        )
-        self.assertEqual(
-            cm.cli_role_for_join_role("channel", "contributor"), "member"
-        )
+        self.assertEqual(cm.cli_role_for_join_role("channel", "observer"), "observer")
+        self.assertEqual(cm.cli_role_for_join_role("channel", "contributor"), "member")
         self.assertIsNone(cm.cli_role_for_join_role("channel", "member"))
+        self.assertEqual(cm.join_role_from_cli_role("channel", "member"), "contributor")
+        self.assertEqual(cm.join_role_from_cli_role("group", "observer"), "observer")
+        self.assertEqual(cm.join_role_from_cli_role("unknown", "member"), "unknown")
+        # Raw CLI role names and roles from another community type are never
+        # silently promoted by normalize_join_role.
+        self.assertEqual(cm.normalize_join_role("member", "channel"), "unknown")
+        self.assertEqual(cm.normalize_join_role("contributor", "group"), "unknown")
         self.assertEqual(
-            cm.join_role_from_cli_role("channel", "member"), "contributor"
-        )
-        self.assertEqual(
-            cm.join_role_from_cli_role("group", "observer"), "observer"
-        )
-        self.assertEqual(
-            cm.join_role_from_cli_role("unknown", "member"), "unknown"
+            cm.normalize_join_role("contributor", "channel"), "contributor"
         )
 
     def test_publication_policy_matrix(self):
         """Publication policy enforces roles, type, verification and consent."""
         self.assertTrue(
-            cm.publication_allowed(
-                "group", "member", publication_authorized=True
-            )
+            cm.publication_allowed("group", "member", publication_authorized=True)
         )
         self.assertTrue(
-            cm.publication_allowed(
-                "group", "observer", publication_authorized=True
-            )
+            cm.publication_allowed("group", "observer", publication_authorized=True)
         )
         self.assertFalse(
-            cm.publication_allowed(
-                "group", "contributor", publication_authorized=True
-            )
+            cm.publication_allowed("group", "contributor", publication_authorized=True)
         )
         self.assertTrue(
-            cm.publication_allowed(
-                "channel", "observer", publication_authorized=True
-            )
+            cm.publication_allowed("channel", "observer", publication_authorized=True)
         )
         self.assertFalse(
             cm.publication_allowed(
@@ -123,9 +108,7 @@ class CommunityModelTests(unittest.TestCase):
             )
         )
         self.assertFalse(
-            cm.publication_allowed(
-                "unknown", "member", publication_authorized=True
-            )
+            cm.publication_allowed("unknown", "member", publication_authorized=True)
         )
         self.assertFalse(
             cm.publication_allowed(

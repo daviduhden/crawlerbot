@@ -58,7 +58,7 @@ _SCHEMES = ("http://", "https://", "simplex:/", "simplex:")
 # Hard limits for untrusted input (DoS protection): per-link, per-query,
 # whole-message, and returned-link-count caps plus control/whitespace rejection.
 MAX_LINK_LEN = 4096
-MAX_QUERY_LEN = 2048
+MAX_QUERY_LEN = 4096
 MAX_INPUT_LEN = 65536
 MAX_LINKS_PER_MESSAGE = 50
 _CONTROL_OR_SPACE = re.compile(r"[\x00-\x20\x7f]")
@@ -118,7 +118,7 @@ def _parse_query_params(query_string, short_link=True):
             return None
         if key not in valid_params:
             return None  # unrecognized parameter = prose
-        if len(value) > 2048 or not _QUERY_VALUE_RE.match(value):
+        if len(value) > MAX_QUERY_LEN or not _QUERY_VALUE_RE.match(value):
             return None
         # Check that the value has valid characters
         # p= digits, h= base64url+host chars, c= base64url
@@ -128,8 +128,8 @@ def _parse_query_params(query_string, short_link=True):
             return None
         if key == "h" and not all(c in _B64URL_CHARS or c in ".,:-" for c in value):
             return None
-        if key == "data" and len(value) > 4096:
-            return None
+        if key in params:
+            return None  # duplicate query parameters are ambiguous
         params[key] = value
     return params if params else None
 

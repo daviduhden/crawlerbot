@@ -13,6 +13,7 @@ webui.log
 *.db
 *.db-journal
 *.db-wal
+*.db-shm
 
 # OS
 .DS_Store

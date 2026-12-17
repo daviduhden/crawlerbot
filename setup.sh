@@ -63,8 +63,8 @@ fi
 [ -f bot-data/crawler.db ] && echo "  (note: existing SQLite crawler.db preserved — optional migration is explicit; see docs/MIGRATION.md)"
 
 echo "[2/4] Checking pinned SimpleX source manifests..."
-# Minimal preflight check: commits must be full 40-hex SHAs. Compatibility
-# between simplex-chat's cabal project and simplexmq is verified at build time.
+# Verify full 40-hex commits and that upstream simplex-chat's cabal.project
+# actually pins the recorded simplexmq commit before building images.
 python3 - <<'PY'
 import json, re
 for path in ("sources/simplex-chat.lock", "sources/simplexmq.lock"):
@@ -73,6 +73,19 @@ for path in ("sources/simplex-chat.lock", "sources/simplexmq.lock"):
         raise SystemExit(f"invalid commit in {path}")
     print(f"  ✓ {d['name']} {d['version']} @ {d['commit'][:12]}")
 PY
+COMPAT_DIR=$(mktemp -d "${TMPDIR:-/tmp}/crawlerbot-setup-XXXXXX")
+trap 'rm -rf "$COMPAT_DIR"' EXIT
+CHAT_PIN=$(python3 -c 'import json; print(json.load(open("sources/simplex-chat.lock"))["commit"])')
+MQ_PIN=$(python3 -c 'import json; print(json.load(open("sources/simplexmq.lock"))["commit"])')
+if ! curl --proto '=https' --tlsv1.2 -fsSL --max-time 60 \
+	"https://raw.githubusercontent.com/simplex-chat/simplex-chat/${CHAT_PIN}/cabal.project" \
+	-o "$COMPAT_DIR/cabal.project"; then
+	echo "ERROR: could not fetch simplex-chat cabal.project to verify compatibility" >&2
+	exit 1
+fi
+python3 scripts/ci/verify-sources.py sources/simplex-chat.lock "$COMPAT_DIR/cabal.project" "$MQ_PIN"
+rm -rf "$COMPAT_DIR"
+trap - EXIT
 
 echo "[3/4] Building and starting containers (first source build takes a long time)..."
 # Builds all images from the pinned manifests and starts them detached.

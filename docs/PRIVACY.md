@@ -26,7 +26,9 @@
 `OSINT_ENABLED=0` by default disables roster indexing and `/osint` + web member
 APIs (including group member listing). Enabling requires explicit
 policy/consent; operator opt-in does not replace consent of the people
-affected. Profile/PFP hashes are heuristic correlation, not anonymity.
+affected. Retention pruning for previously collected member rows/avatars still
+runs when OSINT is disabled so old data does not remain indefinitely.
+Profile/PFP hashes are heuristic correlation, not anonymity.
 Retention via `OSINT_RETENTION_DAYS` (default 90), `DM_RETENTION_DAYS`
 (default 30), `MEDIA_RETENTION_DAYS` (default 30) and `CAPTCHA_RETENTION_DAYS`
 (default 7). `/notify off all` removes

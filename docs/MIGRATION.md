@@ -11,7 +11,10 @@ Workflow:
 1. Stop writes (stop scraper/frontend/web) or use a consistent SQLite backup.
 2. Test first:
    `./migrate_sqlite_to_pg.py --sqlite bot-data/crawler.db --postgres <DSN> --dry-run --report /tmp/migration-plan.json`
-   Inspect tables, row counts, skipped columns and warnings. The tool copies
+   Inspect tables, row counts, skipped columns and warnings. Note that SQLite
+   OSINT data may live in a sibling `osint_roster.db` when OSINT was enabled;
+   back it up separately and verify whether it must be migrated explicitly.
+   The tool copies
    columns common to source and target; run PostgreSQL migrations first so
    newer community/link columns from `005_community_links_and_roles.sql` are
    available and copied (older SQLite columns not present are simply skipped).

@@ -93,23 +93,16 @@ def normalize_effective_role(value: Any) -> str:
 
 
 def normalize_join_role(value: Any, community_type: str = COMMUNITY_UNKNOWN) -> str:
-    """Normalize a stored/requested join role against a community type.
+    """Normalize a canonical join role against a community type.
 
-    Unknown or incompatible values become ``unknown`` rather than silently
-    falling back to a default role.
+    Unknown, raw CLI role names (for example channel CLI ``member``) and
+    incompatible values become ``unknown`` rather than being silently mapped
+    or escalated. Use ``join_role_from_cli_role`` for official CLI responses.
     """
     ctype = normalize_community_type(community_type)
     raw = str(value or "").strip().lower()
     if raw in ALLOWED_JOIN_ROLES.get(ctype, ()):
         return raw
-    if ctype == COMMUNITY_CHANNEL and raw in ("member", "contributor"):
-        return JOIN_ROLE_CONTRIBUTOR
-    if ctype == COMMUNITY_GROUP and raw == "member":
-        return JOIN_ROLE_MEMBER
-    if ctype == COMMUNITY_GROUP and raw == "observer":
-        return JOIN_ROLE_OBSERVER
-    if ctype == COMMUNITY_CHANNEL and raw == "observer":
-        return JOIN_ROLE_OBSERVER
     return JOIN_ROLE_UNKNOWN
 
 
@@ -155,7 +148,9 @@ def allowed_join_roles(community_type: Any) -> tuple[str, ...]:
 
 def default_join_role(community_type: Any) -> str:
     """Default only for newly created managed links; never for discovered links."""
-    return DEFAULT_JOIN_ROLE.get(normalize_community_type(community_type), JOIN_ROLE_UNKNOWN)
+    return DEFAULT_JOIN_ROLE.get(
+        normalize_community_type(community_type), JOIN_ROLE_UNKNOWN
+    )
 
 
 def join_role_allowed(community_type: Any, join_role: Any) -> bool:
@@ -226,9 +221,7 @@ def community_type_from_cli(group_info: Any) -> tuple[str, bool]:
     public = profile.get("publicGroup")
     use_relays = group_info.get("useRelays")
     public_raw = public.get("groupType") if isinstance(public, dict) else None
-    public_type = (
-        public_raw.strip().lower() if isinstance(public_raw, str) else ""
-    )
+    public_type = public_raw.strip().lower() if isinstance(public_raw, str) else ""
     if isinstance(public, dict):
         if public_type == COMMUNITY_CHANNEL:
             if use_relays is False:

@@ -45,7 +45,7 @@ services:
   # writes, UTC time and slow-statement logging. postgres-data is the database
   # volume; ./postgres/init runs only on first initialization of an empty volume.
   postgres:
-    image: postgres:17-alpine
+    image: postgres:17-alpine@sha256:af0fdbc877fc571fd90e131fc083cd84b6ab35e2123a34192592c016cffb8428
     container_name: crawlerbot-postgres
     restart: unless-stopped
     profiles:
@@ -265,6 +265,10 @@ services:
       - ./config.py:/app/config.py:ro,Z
       - ./db.py:/app/db.py:ro,Z
       - ./i18n.py:/app/i18n.py:ro,Z
+      - ./community_model.py:/app/community_model.py:ro,Z
+      - ./community_search.py:/app/community_search.py:ro,Z
+      - ./link_utils.py:/app/link_utils.py:ro,Z
+      - ./schema_contract.py:/app/schema_contract.py:ro,Z
       - ./managed_links.py:/app/managed_links.py:ro,Z
       - ./migrations:/app/migrations:ro,Z
       - ./locales:/app/locales:ro,Z
@@ -390,6 +394,10 @@ services:
       - ./config.py:/app/config.py:ro,Z
       - ./db.py:/app/db.py:ro,Z
       - ./i18n.py:/app/i18n.py:ro,Z
+      - ./community_model.py:/app/community_model.py:ro,Z
+      - ./community_search.py:/app/community_search.py:ro,Z
+      - ./link_utils.py:/app/link_utils.py:ro,Z
+      - ./schema_contract.py:/app/schema_contract.py:ro,Z
       - ./managed_links.py:/app/managed_links.py:ro,Z
       - ./migrations:/app/migrations:ro,Z
       - ./locales:/app/locales:ro,Z
@@ -462,6 +470,10 @@ services:
       - ./simplex_link_parser.py:/app/simplex_link_parser.py:ro,Z
       - ./db.py:/app/db.py:ro,Z
       - ./i18n.py:/app/i18n.py:ro,Z
+      - ./community_model.py:/app/community_model.py:ro,Z
+      - ./community_search.py:/app/community_search.py:ro,Z
+      - ./link_utils.py:/app/link_utils.py:ro,Z
+      - ./schema_contract.py:/app/schema_contract.py:ro,Z
       - ./managed_links.py:/app/managed_links.py:ro,Z
       - ./migrations:/app/migrations:ro,Z
       - ./locales:/app/locales:ro,Z
@@ -475,8 +487,9 @@ services:
       - WEBUI_HOST=0.0.0.0
       - WEBUI_PORT=8000
       - OSINT_ENABLED=${OSINT_ENABLED:-0}
-      # Optional dashboard password for non-loopback clients (HTTP Basic auth).
-      # Without it, non-loopback requests are rejected (fail-closed).
+      # Optional dashboard password (HTTP Basic auth). When configured it is
+      # required for loopback and proxied clients too; without a password only
+      # loopback requests are allowed and non-loopback is rejected (fail-closed).
       # Prefer a secret file; using WEBUI_PASSWORD_FILE also requires adding a
       # read-only volume mount for /run/secrets/webui_password in web-ui.
       # - WEBUI_PASSWORD_FILE=/run/secrets/webui_password

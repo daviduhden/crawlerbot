@@ -21,6 +21,10 @@ telemetry, centralized mandatory services, ads or monetization.
   (`member`/`observer`/`contributor`), CLI role mapping, search filters and
   publication policy (authorized public links only; channel `contributor`
   requires an extra explicit contributor consent).
+- `community_search.py`, `link_utils.py`, `schema_contract.py`: pure search
+  parsing/boolean matching, shared link normalization for bot/web, and shared
+  SQLite compatibility DDL plus required-column schema contract; keep Docker
+  COPY lists and Compose bind mounts in sync (validated by packaging tests).
 - `managed_links.py`: permanent address and reusable community (group or
   channel) link persistence, discovery provenance, multi-link relation,
   conflict-safe rotation/role actions and publication policy using only
@@ -33,7 +37,12 @@ telemetry, centralized mandatory services, ads or monetization.
   profile, SimpleX isolation and Tor-only network.
 - `migrations/postgres/`: versioned schema including `005` community types,
   join roles, link provenance/verification/availability and multi-link
-  constraints; keep SQLite startup migrations and PostgreSQL parity aligned.
+  constraints and `006` catalog composite indexes; keep SQLite startup
+  migrations, `schema_contract.py` and PostgreSQL parity aligned. Wrap
+  multi-statement critical writes in `db_layer.transaction(conn)` (not just
+  legacy `commit()` calls). Web dashboard enforces explicit Host allowlist and
+  applies configured Basic auth to loopback/proxied clients too. Manual-only
+  workflows (`workflow_dispatch` sole trigger) must remain unchanged in mode.
 - `sources/simplex-chat.lock`, `sources/simplexmq.lock`: immutable source pins.
 - `scripts/`, `entrypoint-cli.sh`, `update-simplex.sh`, `setup.sh`:
   administration and recovery. `tests/`, `.github/workflows/ci.yml`: validation.

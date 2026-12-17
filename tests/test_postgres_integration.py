@@ -67,6 +67,9 @@ class PostgresIntegrationTests(unittest.TestCase):
                 ],
                 1,
             )
+            import schema_contract
+
+            schema_contract.validate_required_schema(conn, "postgres")
         finally:
             conn.close()
 
@@ -107,9 +110,7 @@ class PostgresIntegrationTests(unittest.TestCase):
                 "accept_member_role": "member",
             }
             with self.assertRaises(managed_links.GroupLinkConflictError):
-                managed_links.record_group_link(
-                    conn, "scraper", gid, parsed_conflict
-                )
+                managed_links.record_group_link(conn, "scraper", gid, parsed_conflict)
             addr = managed_links.record_address(
                 conn, "frontend", "simplex:/contact#/?addr=ci", "simplex:/a#ci"
             )

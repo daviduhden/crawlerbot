@@ -28,6 +28,16 @@ class SourceManifestTests(unittest.TestCase):
         self.assertEqual(chat["branch"], "master")
         self.assertTrue(re.search(r"[0-9a-f]{40}", chat["notes"]))
 
+    def test_workflows_are_manual_only(self):
+        """workflow_dispatch must be the sole trigger for every workflow."""
+        import yaml
+
+        for path in sorted((ROOT / ".github" / "workflows").glob("*.yml")):
+            data = yaml.safe_load(path.read_text(encoding="utf-8"))
+            triggers = data.get("on", data.get(True))
+            self.assertIsInstance(triggers, dict, path.name)
+            self.assertEqual(set(triggers), {"workflow_dispatch"}, path.name)
+
     def test_ghc914_toolchain_is_pinned_consistently(self):
         dockerfile = (ROOT / "Dockerfile.simplex-cli").read_text(encoding="utf-8")
         self.assertIn("ARG GHC_VERSION=9.14.2", dockerfile)

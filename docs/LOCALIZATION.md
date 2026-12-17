@@ -29,7 +29,11 @@ service is used and no user data is sent for translation.
 
 `i18n.validate_catalogs()` checks JSON validity, key parity, exact placeholder
 multiplicities and format-string validity (without executing interpolation);
-CI runs it. Add the English key first, then translations with identical
+CI runs it and both bot/web startup call `i18n.validate_or_raise()` so broken
+catalogs fail fast. Locale aliases (including underscore forms such as
+`es_ES`) resolve through `i18n.resolve_locale()` consistently in `/language`
+and web routes; transient non-default catalog read failures fall back to en-US
+without permanently caching the fallback. Add the English key first, then translations with identical
 placeholder names and counts; never put HTML/untrusted templating in catalog
 strings. Bot command, search/browse, notification, OSINT and result-formatting
 responses use the per-contact locale; errors, logs and the WebUI's own

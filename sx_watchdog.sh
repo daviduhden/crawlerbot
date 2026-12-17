@@ -34,8 +34,7 @@
 # Files:
 #   watchdog/state         alert state ("key|status|epoch" per line)
 #   watchdog/last_heartbeat
-#   /tmp/crawlerbot_watchdog.log   run log (kept outside the project tree;
-#                                  use a tmpfs-backed /tmp for zero disk writes)
+#   watchdog/watchdog.log          run log (private 0600/0700 state directory)
 # ============================================================================
 # No 'set -e': a failing probe or notification attempt must not abort the
 # remaining checks or prevent state from being saved and the cycle logged.
@@ -48,7 +47,8 @@ STATE_FILE="$WD_DIR/state"
 NTFY_TOPIC="${NTFY_TOPIC:-}"            # empty = notifications disabled
 NTFY_URL="${NTFY_URL:-https://ntfy.sh}" # self-hosted ntfy supported
 NTFY_PROXY="${NTFY_PROXY:-}"            # e.g. socks5h://127.0.0.1:9050
-LOG="/tmp/crawlerbot_watchdog.log"
+umask 077
+LOG="$WD_DIR/watchdog.log"
 STALE_BOT_LOG=1800 # 30 min without fresh bot logs = alert
 CRAWLER_LOG_SCRAPER="$APP_DIR/logs/crawler.log"
 CRAWLER_LOG_FRONTEND="$APP_DIR/logs-frontend/crawler.log"

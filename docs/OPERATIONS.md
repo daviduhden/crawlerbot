@@ -38,7 +38,7 @@ building/starting; existing SQLite identities are not converted automatically.
 ```bash
 ./update-simplex.sh --show
 ./update-simplex.sh --check      # queries branches recorded in the lock manifests
-./update-simplex.sh --update     # refuses incompatible commit pairs
+./update-simplex.sh --update     # selects latest chat + its pinned simplexmq; refuses explicit mismatches
 ./update-simplex.sh --build      # rebuild images + recreate CLI pair safely
 ```
 
@@ -57,8 +57,9 @@ restoring manifests from `sources/backups/` and rebuilding.
 
 Treat as secrets:
 - Default SQLite/SQLCipher files: `bot-data/crawler.db` (plus `-wal`/`-shm`),
-  `simplex-data/*.db` and `simplex-data-frontend/*.db`; keep them owner-only
-  and back them up with the stack stopped for consistency.
+  `bot-data/osint_roster.db` (when OSINT was enabled), `simplex-data/*.db` and
+  `simplex-data-frontend/*.db`; keep them owner-only and back them up with the
+  stack stopped for consistency.
 - Optional PostgreSQL databases (`crawlerbot`, `simplex_scraper`,
   `simplex_frontend`) — PostgreSQL is not SQLCipher-encrypted at rest by
   default; use encrypted storage/backups and host disk encryption.
@@ -69,12 +70,18 @@ Treat as secrets:
   export temp files follow `EXPORT_MAX_AGE_HOURS`.
 
 ```bash
+# Backups contain identity keys/secrets: create them owner-only.
+umask 077
 # Default SQLite/SQLCipher backup (stop stack first)
-tar -C . -czf backup-sqlite-secrets.tgz bot-data/crawler.db   simplex-data simplex-data-frontend
+tar -C . -czf backup-sqlite-secrets.tgz \
+  bot-data/crawler.db bot-data/osint_roster.db \
+  simplex-data simplex-data-frontend secrets
+chmod 600 backup-sqlite-secrets.tgz
 # Optional PostgreSQL backup when the postgres profile is enabled
 podman exec crawlerbot-postgres pg_dump -U postgres -Fc crawlerbot > backup-crawlerbot.dump
 podman exec crawlerbot-postgres pg_dump -U postgres -Fc simplex_scraper > backup-simplex-scraper.dump
 podman exec crawlerbot-postgres pg_dump -U postgres -Fc simplex_frontend > backup-simplex-frontend.dump
+chmod 600 backup-*.dump
 ```
 
 Restore only into a stopped/new deployment; never overwrite a running SimpleX
@@ -131,8 +138,9 @@ and are not auto-converted to PostgreSQL (see `docs/MIGRATION.md`).
 5. Verify SQLite->PostgreSQL migration on synthetic data, idempotence,
    verification and backups; never migrate SimpleX SQLite identities without
    an upstream-supported procedure.
-6. Verify dashboard auth/loopback binding/CSRF/CSP/QR/i18n and no external
-   requests; when PostgreSQL is enabled verify it has no public port and SCRAM
-   roles are isolated.
+6. Verify dashboard Host/auth/loopback binding/CSRF/CSP/QR/i18n and no external
+   requests (including proxy mode where configured passwords apply to loopback);
+   when PostgreSQL is enabled verify it has no public port and SCRAM roles are
+   isolated.
 7. Verify SQLite and PostgreSQL bot tests, integration/E2E suites and recovery
    scenarios in CI.

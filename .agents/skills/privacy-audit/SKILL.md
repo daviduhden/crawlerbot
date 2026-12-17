@@ -24,7 +24,8 @@ member indexing or notification features.
    include DM/SimpleX DBs/tokens.
 4. Enforce retention (`DM_RETENTION_DAYS`, `OSINT_RETENTION_DAYS`,
    `EXPORT_MAX_AGE_HOURS`, `MEDIA_RETENTION_DAYS`, `CAPTCHA_RETENTION_DAYS`) and
-   subscription deletion (`/notify off all`). Do not answer ignored contacts;
+   subscription deletion (`/notify off all`); OSINT retention pruning must run
+   even when collection is later disabled so old member data does not persist. Do not answer ignored contacts;
    gate member endpoints on `OSINT_ENABLED`; validate `/source` archives exclude
    secrets/VCS/DB/key files.
 5. Do not expand correlation of people; hashes are not anonymity.
@@ -36,7 +37,9 @@ member indexing or notification features.
 ## Mandatory requirements and common errors
 Do not log untrusted content, add trackers/telemetry, expose full links or
 unpublished/contributor-unauthorized channel links in results/notifications/
-rankings/exports/public APIs/QR, or enable OSINT by default. Absent channel
+rankings/exports/public APIs/QR, or enable OSINT by default. Backups contain
+identity/secrets and must be owner-only and include OSINT roster data when
+present. Absent channel
 subscriber counts stay `N/A` rather than being fabricated as zero. Redact
 errors before logging.
 

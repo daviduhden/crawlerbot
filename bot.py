@@ -21,8 +21,6 @@ import signal
 import sqlite3
 import sys
 import time
-import unicodedata
-import urllib.parse
 from datetime import UTC, datetime
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
@@ -34,7 +32,20 @@ import community_model as community
 import db as db_layer
 import i18n
 import managed_links
+import schema_contract
+from community_search import boolean_terms as _boolean_terms
+from community_search import normalize_search_text as _normalize_search_text
+from community_search import (
+    parse_community_search_query as _parse_community_search_query,
+)
+from community_search import row_matches_search as _row_matches_search
 from config import ConfigError, load_security_config
+from link_utils import (
+    canonicalize_link_for_storage as _canonicalize_link_for_storage_impl,
+)
+from link_utils import clean_link as _clean_link_impl
+from link_utils import extract_group_link_id as _extract_group_link_id
+from link_utils import is_short_community_link as _is_short_community_link
 from net_utils import http_get_via_socks
 from security_utils import (
     MAX_QUERY_LEN,
@@ -42,10 +53,8 @@ from security_utils import (
     UnsafeRegexError,
     compile_safe_regex,
     escape_sql_like,
-    safe_regex_search,
 )
 from simplex_link_parser import MAX_LINK_LEN as _MAX_LINK_LEN
-from simplex_link_parser import classify_link_kind as _classify_link_kind
 from simplex_link_parser import extract_simplex_links as _parser_extract_links
 from simplex_link_parser import validate_group_link as _validate_group_link
 
@@ -292,7 +301,8 @@ SOURCE_COOLDOWN_SECONDS = _env_int("SOURCE_COOLDOWN_SECONDS", 3600, 0, 30 * 8640
 TOR_SOCKS_HOST = _STARTUP_CFG.tor_socks_host
 TOR_SOCKS_PORT = _STARTUP_CFG.tor_socks_port
 SIMPLEX_CHAT_DB_PATH = os.getenv(
-    "SIMPLEX_CHAT_DB_PATH", "/app/simplex-data/chat_chat.db"
+    "SIMPLEX_CHAT_DB_PATH",
+    os.getenv("SIMPLEX_CLI_DB", "/app/simplex-data/chat_chat.db"),
 )
 MEDIA_RETENTION_DAYS = _env_int("MEDIA_RETENTION_DAYS", 30, 0, 3650)
 CAPTCHA_RETENTION_DAYS = _env_int("CAPTCHA_RETENTION_DAYS", 7, 0, 365)
@@ -334,114 +344,14 @@ log = logging.getLogger("crawler")
 
 
 # ── Link extraction (handles obfuscated spacing) ─────────────────
-def classify_simplex_link(link: str) -> str:
-    """Returns 'channel', 'group', or 'unknown'."""
-    kind = _classify_link_kind(link)
-    if kind == "channel":
-        return "channel"
-    if kind == "group":
-        return "group"
-    low = (link or "").lower()
-    if "/g#" in low:
-        return "group"
-    return "unknown"
-
-
-def _is_short_community_link(link: str) -> bool:
-    """True for SimpleX short group (/g#) or channel (/c#) links."""
-    low = (link or "").lower()
-    return "/g#" in low or "/c#" in low
-
-
-def _trim_short_group_link_tail(link: str) -> str:
-    """Trim prose accidentally glued after short /g# group links.
-
-    SimpleX short group links pack fixed-length base64url values:
-      - the group token after /g#  : 43 chars (32-byte base64url)
-      - the ?c= correlation value  : 43 chars (32-byte base64url)
-      - the ?h= onion host value   : 56 chars
-      - the ?p= port               : digits only
-    When such a link appears inside free text (e.g. a group description) with
-    no whitespace after it, the words that follow get glued to the last value.
-    Because each value has a known fixed length, we can cut the glued prose off
-    every base64url parameter while preserving the real link + query string.
-    """
-    if not _is_short_community_link(link):
-        return link
-
-    # 1) Cut prose glued to the 43-char token when there is NO query string.
-    m = re.search(r"(/(?:g|c)#)([A-Za-z0-9_-]{43})(.*)$", link, flags=re.IGNORECASE)
-    if m:
-        tail = m.group(3)
-        if not (
-            tail.startswith(("?", "&"))
-            or tail.lower().startswith("%3f")
-            or tail.lower().startswith("%26")
-        ):
-            # no proper query string -> everything after 43 chars is prose
-            link = link[: m.start(3)]
-
-    # 2) Fixed-length base64url params: cut any prose glued past the value.
-    def _cut_b64(s: str, name: str, length: int) -> str:
-        pat = re.compile(
-            r"([?&]"
-            + name
-            + r"=)([A-Za-z0-9_-]{"
-            + str(length)
-            + r"})((?:[A-Za-z0-9_-]|\.[A-Za-z0-9_-]+)+)?"
-        )
-        return pat.sub(lambda mm: mm.group(1) + mm.group(2), s)
-
-    def _cut_host(s: str) -> str:
-        # h= is a 56-char onion label optionally followed by ".onion".
-        pat = re.compile(
-            r"([?&]h=)([A-Za-z0-9_-]{56})(\.onion)?(?:[A-Za-z0-9_-]|\.[A-Za-z0-9_-]+)*"
-        )
-        return pat.sub(lambda mm: mm.group(1) + mm.group(2) + (mm.group(3) or ""), s)
-
-    link = _cut_b64(link, "c", 43)
-    link = _cut_host(link)
-    return link
-
-
 def clean_link(raw: str) -> str:
-    """Remove all whitespace/trailing garbage and normalize the protocol of a simplex link."""
-    link = re.sub(r"\s+", "", raw).strip()
-    # NOTE: strip glued parenthesized suffixes like (Found, (Added, (Discovered
-    # The SIMPLEX_LINK_RE regex captures (Found as part of the link when there is no space
-    link = re.sub(r"\([^)]*$", "", link)  # remove ( and everything after (if unclosed)
-    # Remove common trailing junk accidentally glued after the link.
-    link = re.sub(r"(?:Added|added)+$", "", link)
-    # If a JSON-encoded groupLinkId is present, keep exactly through the encoded JSON terminator.
-    # This prevents tails like `THEIROWNLAWS` or prose from becoming part of the URL.
-    m_end = re.search(
-        r"(%7D|})(?=[^/?#&=]*$|[A-Z][A-Za-z0-9_.-]*$)", link, flags=re.IGNORECASE
-    )
-    if m_end and "grouplinkid" in urllib.parse.unquote(link).lower():
-        link = link[: m_end.end()]
-    link = re.sub(r"(?<=[}\]=0-9A-Za-z])(\d+\.[A-Za-z][A-Za-z0-9_.-]*)$", "", link)
-    link = _trim_short_group_link_tail(link)
-    if "grouplinkid" in urllib.parse.unquote(link).lower():
-        link = re.sub(r"(?<=[}\]=0-9A-Za-z])([A-Z][A-Za-z0-9_.-]{3,})$", "", link)
-    # NOTE: cut prose glued after ?c= or ?h= values in short links
-    if _is_short_community_link(link):
-        for _param in ["c", "h", "p", "srv", "dh", "q", "v"]:
-            _pat = re.compile(r"[?&]" + _param + r"=([A-Za-z0-9%._~+-]+)")
-            _m = _pat.search(link)
-            if _m:
-                _end = _m.end()
-                if _end < len(link) and link[_end] not in ("&", "/", "#"):
-                    link = link[:_end]
-                    break
-    link = link.rstrip(".,;:!?)}]>\"'")
-    low = link.lower()
-    if low.startswith(("http://", "https://")):
-        return link
-    if low.startswith(("simplex:", "simplex/")):
-        if low.startswith("simplex/"):
-            return "simplex:" + link[7:].lstrip(":/")
-        return link
-    return "https://" + link
+    """Normalize link text using the shared link_utils implementation."""
+    return _clean_link_impl(raw)
+
+
+def canonicalize_link_for_storage(raw: str) -> str:
+    """Normalize a link for storage using the shared link_utils implementation."""
+    return _canonicalize_link_for_storage_impl(raw)
 
 
 def extract_simplex_links(text: str) -> list[str]:
@@ -975,6 +885,11 @@ def init_db():
                 _cleanup_conn.close()
         except Exception as exc:
             log.warning("Legacy contact image cleanup skipped: %s", type(exc).__name__)
+        _vconn = _connect()
+        try:
+            schema_contract.validate_required_schema(_vconn, "postgres")
+        finally:
+            _vconn.close()
         log.info("Database migrations applied on PostgreSQL")
         return
     conn = _connect()
@@ -1537,73 +1452,22 @@ def init_db():
             log.warning("SQLite managed-link index skipped: %s", exc)
 
     try:
+        compat_errors = schema_contract.apply_sqlite_compat(conn)
+        if compat_errors:
+            log.warning(
+                "SQLite shared schema warnings: %s", "; ".join(compat_errors[:3])
+            )
+        schema_contract.validate_required_schema(conn, "sqlite")
         # Remove legacy profile image data URIs from contacts.image (avatar
         # files are stored separately under AVATAR_DIR image_file basenames).
-        conn.execute("UPDATE contacts SET image='' WHERE image LIKE 'data:%'")
-    except sqlite3.Error as exc:
-        log.warning("Legacy contact image cleanup skipped: %s", type(exc).__name__)
-    conn.commit()
-    conn.close()
-    log.info("Database initialised at %s", DB_PATH)
-
-
-def canonicalize_link_for_storage(raw: str) -> str:
-    """Normalize SimpleX links before storing/aliasing.
-
-    - removes whitespace and common glued suffixes (`Added`, prose after `%7D`)
-    - converts simplex.chat/contact to simplex:/contact for display de-duplication
-    - keeps short /g# links conservative via clean_link()
-    """
-    link = sanitize(clean_link(raw or ""), 4096)
-    if not link:
-        return ""
-    # Reject control characters/newlines/quotes before storing (defense in
-    # depth against command injection into the SimpleX CLI).
-    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in link):
-        return ""
-    if any(ch in link for ch in ('"', "'", "`", ";", "|")):
-        return ""
-    # Remove any repeated legacy suffixes left by old scraping.
-    changed = True
-    while changed:
-        old = link
-        link = re.sub(
-            r"(?:Added|Crawlersimplex)+$", "", link, flags=re.IGNORECASE
-        ).strip()
-        changed = old != link
-    try:
-        u = urllib.parse.urlsplit(link)
-        if (
-            u.scheme in ("http", "https")
-            and u.netloc.lower() in ("simplex.chat", "www.simplex.chat")
-            and u.path.startswith("/contact")
-        ):
-            link = "simplex:/contact" + (("#" + u.fragment) if u.fragment else "")
-    except Exception:
-        pass
-    return link.rstrip(".,;:!?)}]>\"'")
-
-
-def _extract_group_link_id(link: str) -> str:
-    if not link:
-        return ""
-    try:
-        decoded = urllib.parse.unquote(link)
-    except Exception:
-        decoded = link
-    m = re.search(
-        r'groupLinkId["\']?\s*[:=]\s*["\']?([A-Za-z0-9_\-+=/]+)', decoded, re.IGNORECASE
-    )
-    if m:
-        return m.group(1)
-    # fallback for partially truncated / percent-encoded data payloads
-    m = re.search(r"groupLinkId%22%3A%22([A-Za-z0-9_\-]+(?:%3D)*)", link, re.IGNORECASE)
-    if m:
         try:
-            return urllib.parse.unquote(m.group(1))
-        except Exception:
-            return m.group(1)
-    return ""
+            conn.execute("UPDATE contacts SET image='' WHERE image LIKE 'data:%'")
+        except sqlite3.Error as exc:
+            log.warning("Legacy contact image cleanup skipped: %s", type(exc).__name__)
+        conn.commit()
+    finally:
+        conn.close()
+    log.info("Database initialised at %s", DB_PATH)
 
 
 def _is_short_group_link(link: str) -> bool:
@@ -2539,689 +2403,715 @@ def upsert_group(
     profile and membership-state updates.
     """
     conn = _connect()
-    existing = conn.execute(
-        "SELECT status, duplicate_of_group_id, public_group_id, name, full_name, description, short_descr, COALESCE(community_type,'unknown') AS community_type FROM groups WHERE group_id=?",
-        (group_id,),
-    ).fetchone()
-    if existing and existing["status"] == "deleted":
-        conn.close()
-        return
-
-    clean_name = sanitize(name)
-    clean_full_name = sanitize(full_name)
-    clean_description = sanitize(description)
-    clean_short_descr = sanitize(short_descr)
-    clean_link = canonicalize_link_for_storage(link) if link else ""
-    clean_community_type = (
-        community.normalize_community_type(community_type)
-        if community_type
-        else ""
-    )
-    clean_member_role = community.normalize_effective_role(member_role) if member_role else ""
-    clean_member_count_known = (
-        1
-        if member_count_known is True or (member_count_known is None and int(member_count or 0) > 0)
-        else 0
-    )
-    clean_membership_status = sanitize(membership_status, 100)
-    clean_group_link_id = sanitize(_extract_group_link_id(clean_link), 300)
-    # profile_dedup: prefer rare protocol publicGroupId if present; else OUR profile:<hash>.
-    # Stored in column public_group_id (historical name only).
-    profile_key = _profile_dedup_key(
-        clean_name, clean_full_name, clean_description, clean_short_descr
-    )
-    clean_public_group_id = sanitize(public_group_id, 300) or (
-        f"profile:{profile_key}" if profile_key else ""
-    )
-    # clean_public_group_id == profile_dedup_id for almost all P2P groups
-
-    # NOTE (recycled groupId bug):
-    # The SimpleX CLI uses SQLite AUTOINCREMENT for group_id. When a group is
-    # deleted by the CLI (via /_delete entity), SQLite CAN recycle the same group_id
-    # for a LATER, different group. This causes a critical bug:
-    # - groupId 22 used to be group X (profile hash A) → deleted
-    # - a group deleted by its creator and re-created gets a DIFFERENT profile hash
-    # - crawler.db still has the old entry with duplicate_of_group_id=21
-    # - the code treats the new event as a "replay" → auto-leave of the WRONG group
-    #
-    # Fix: if the groupId exists but the new profile hash is DIFFERENT from the old
-    # stored public_group_id, the groupId was recycled for a different group.
-    # In that case:
-    # 1. Reset duplicate_of_group_id=NULL (the new group is not a duplicate of the old canonical)
-    # 2. Treat the groupId as NEW (existing = None for the dedup logic)
-    if (
-        existing
-        and existing["public_group_id"]
-        and clean_public_group_id
-        and existing["public_group_id"] != clean_public_group_id
-    ):
-        # NOTE: the periodic refresh reports, for left rows,
-        # a DEGRADED profile from a zombie (displayName only, empty description):
-        # the hash changes and this branch mistook a KNOWN duplicate for a
-        # "recycled groupId", clearing duplicate_of_group_id. With the mark set to
-        # NULL the zombie became the canonical of its own pgid sub-cluster
-        # (a lower-priority row became canonical) and the webui showed the group twice
-        # until the repair fixed it (a ~5 min oscillation).
-        # If the row is left and its canonical is ALIVE, the mark is reliable:
-        # do NOT recycle, keep existing (and the mark).
-        _zombie_keep = False
-        if existing["status"] in ("left",) and existing["duplicate_of_group_id"]:
-            _zt = conn.execute(
-                "SELECT status FROM groups WHERE group_id=?",
-                (existing["duplicate_of_group_id"],),
-            ).fetchone()
-            if _zt and _zt["status"] in (
-                "joined",
-                "pending_review",
-                "pending_approval",
-                "connecting",
-            ):
-                _zombie_keep = True
-        if _zombie_keep:
-            log.info(
-                "Group #%s profile hash changed (zombie refresh, name=%s) but is a known "
-                "duplicate of live #%s: keeping duplicate_of_group_id mark",
-                group_id,
-                clean_name or "?",
-                existing["duplicate_of_group_id"],
-            )
-        else:
-            log.warning(
-                "Group #%s recycled by CLI: old profile=%s (name=%s), new profile=%s (name=%s). "
-                "Resetting duplicate_of_group_id and treating as new group.",
-                group_id,
-                existing["public_group_id"][:60],
-                existing["name"] or "?",
-                clean_public_group_id[:60],
-                clean_name or "?",
-            )
-            conn.execute(
-                "UPDATE groups SET duplicate_of_group_id=NULL WHERE group_id=?",
+    try:
+        with db_layer.transaction(conn):
+            existing = conn.execute(
+                "SELECT status, duplicate_of_group_id, public_group_id, name, full_name, description, short_descr, COALESCE(community_type,'unknown') AS community_type FROM groups WHERE group_id=?",
                 (group_id,),
-            )
-            existing = None
-
-    duplicate_of_group_id = None
-    # /notify NOTE: profile row of the old canonical when the
-    # new groupId is a REJOIN of an already-known cluster (canonical flip branch
-    # inactive, typical of auto_rejoin_left after a group kick).
-    _notify_rejoin_old_row = None
-    existing_duplicate_of = (
-        existing["duplicate_of_group_id"]
-        if existing and existing["duplicate_of_group_id"] is not None
-        else None
-    )
-    # Post-join dedup: detect if this group matches an existing canonical
-    is_already_duplicate = existing_duplicate_of is not None
-    # Re-parent: if this group is already flagged as a duplicate but its canonical
-    # has since gone inactive (left/leaving/deleted/deleted_by_creator) while this
-    # group is still alive, flip canonicality so the live group is the visible one.
-    # Without this, re-joined groups stay hidden behind a dead canonical row - the
-    # "disappeared groups" bug (many joined groups were hidden this way).
-    if (
-        is_already_duplicate
-        and existing
-        and existing["status"]
-        not in ("left", "leaving", "deleted", "deleted_by_creator")
-    ):
-        _canon_row = conn.execute(
-            "SELECT status FROM groups WHERE group_id=?", (existing_duplicate_of,)
-        ).fetchone()
-        if _canon_row and _canon_row["status"] in (
-            "left",
-            "leaving",
-            "deleted",
-            "deleted_by_creator",
-        ):
-            log.info(
-                "Dedup: canonical #%s now inactive (%s); re-parenting group #%s as canonical",
-                existing_duplicate_of,
-                _canon_row["status"],
-                group_id,
-            )
-            _promote_canonical(conn, group_id, existing_duplicate_of)
-            conn.execute(
-                "UPDATE group_alias_links SET canonical_group_id=? WHERE canonical_group_id=?",
-                (group_id, existing_duplicate_of),
-            )
-            existing_duplicate_of = None
-            is_already_duplicate = False
-    # CRITICAL NOTE: the _choose_existing_canonical dedup must
-    # activate ONLY for NEVER-SEEN groupIds. For known groupIds (existing),
-    # treat the event as a 'state confirmation', NOT as a dedup/leave trigger.
-    # This prevents massive auto-leaves after a CLI restart, when the CLI
-    # re-emits userJoinedGroup events for already-joined groups (SMP re-sync).
-    # NOTE: if the group has a /g# link, ALWAYS try _find_canonical_by_known_link
-    # even if clean_public_group_id is empty (happens for pending_review with empty profile).
-    # This catches the case where SimpleX CLI recycled a connection with a stale cached name
-    # (e.g. one group whose link resolves to a different cached name — same group).
-    if not is_already_duplicate and not existing:
-        canonical = None
-        if clean_public_group_id:
-            canonical = _choose_existing_canonical(
-                conn, group_id, clean_public_group_id, clean_group_link_id
-            )
-        # NOTE: EXACT-LINK fallback. If the profile hash does not
-        # match (because the admin changed the description), check whether the EXACT
-        # link is associated with an existing group in submitted_links or
-        # appears in group_alias_links. If yes, it is a rejoin with a known link — update
-        # the existing group instead of creating a new one.
-        if not canonical and clean_link:
-            canonical = _find_canonical_by_known_link(conn, group_id, clean_link)
-        if canonical:
-            # Check status of the canonical group
-            canon_row = conn.execute(
-                "SELECT status FROM groups WHERE group_id=?", (canonical,)
             ).fetchone()
-            if canon_row and canon_row["status"] in ("left", "leaving", "deleted"):
-                # Old canonical is inactive; make this new group canonical and mark the old one as duplicate
-                log.info(
-                    "Dedup: old canonical #%s is inactive (%s). Making new group #%s canonical.",
-                    canonical,
-                    canon_row["status"],
-                    group_id,
-                )
-                # /notify NOTE: rejoin of an ALREADY-KNOWN cluster
-                # (e.g. auto_rejoin_left after a kick): NOT a new discovery,
-                # must not generate false 'New group matching'. Capture the
-                # old canonical's profile BEFORE the flip: it is only needed
-                # for a possible 'Group updated' (if the text changed).
-                _notify_rejoin_old_row = conn.execute(
-                    "SELECT name, full_name, description, short_descr FROM groups WHERE group_id=?",
-                    (canonical,),
-                ).fetchone()
-                _promote_canonical(conn, group_id, canonical)
-                conn.execute(
-                    "UPDATE group_alias_links SET canonical_group_id=? WHERE canonical_group_id=?",
-                    (group_id, canonical),
-                )
-                # FIX: migrate submitted_links from the old canonical to the new canonical
-                conn.execute(
-                    "UPDATE submitted_links SET group_id=? WHERE group_id=?",
-                    (group_id, canonical),
-                )
-                conn.execute(
-                    "UPDATE group_alias_links SET group_id=? WHERE group_id=?",
-                    (group_id, canonical),
-                )
-            else:
-                duplicate_of_group_id = canonical
-                # When a NEW groupId (rejoin via a known link, found by
-                # _find_canonical_by_known_link) matches an ACTIVE canonical, the
-                # canonical absorbs the fresh profile observed at rejoin: the right
-                # behaviour when it discovers a new title through a rejoin is to
-                # update the group's info, not to create another one
-                # (title/description renamed by the admin while we were out).
-                # Otherwise the new row is hidden as a duplicate carrying the NEW
-                # profile while the canonical keeps the OLD one -> stale data
-                # in webui/search. Only for an actually established membership (not
-                # left/removed and not a 1-member join-zombie).
-                if clean_membership_status not in (
-                    "left",
-                    "removed",
-                    "deleted",
-                    "rejected",
-                ) and (
-                    clean_membership_status
-                    in ("connected", "accepted", "announced", "introduced")
-                    or (member_count and int(member_count) > 1)
+            if existing and existing["status"] == "deleted":
+                return
+
+            clean_name = sanitize(name)
+            clean_full_name = sanitize(full_name)
+            clean_description = sanitize(description)
+            clean_short_descr = sanitize(short_descr)
+            clean_link = canonicalize_link_for_storage(link) if link else ""
+            clean_community_type = (
+                community.normalize_community_type(community_type)
+                if community_type
+                else ""
+            )
+            clean_member_role = (
+                community.normalize_effective_role(member_role) if member_role else ""
+            )
+            clean_member_count_known = (
+                1
+                if member_count_known is True
+                or (member_count_known is None and int(member_count or 0) > 0)
+                else 0
+            )
+            clean_membership_status = sanitize(membership_status, 100)
+            clean_group_link_id = sanitize(_extract_group_link_id(clean_link), 300)
+            # profile_dedup: prefer rare protocol publicGroupId if present; else OUR profile:<hash>.
+            # Stored in column public_group_id (historical name only).
+            profile_key = _profile_dedup_key(
+                clean_name, clean_full_name, clean_description, clean_short_descr
+            )
+            clean_public_group_id = sanitize(public_group_id, 300) or (
+                f"profile:{profile_key}" if profile_key else ""
+            )
+            # clean_public_group_id == profile_dedup_id for almost all P2P groups
+
+            # NOTE (recycled groupId bug):
+            # The SimpleX CLI uses SQLite AUTOINCREMENT for group_id. When a group is
+            # deleted by the CLI (via /_delete entity), SQLite CAN recycle the same group_id
+            # for a LATER, different group. This causes a critical bug:
+            # - groupId 22 used to be group X (profile hash A) → deleted
+            # - a group deleted by its creator and re-created gets a DIFFERENT profile hash
+            # - crawler.db still has the old entry with duplicate_of_group_id=21
+            # - the code treats the new event as a "replay" → auto-leave of the WRONG group
+            #
+            # Fix: if the groupId exists but the new profile hash is DIFFERENT from the old
+            # stored public_group_id, the groupId was recycled for a different group.
+            # In that case:
+            # 1. Reset duplicate_of_group_id=NULL (the new group is not a duplicate of the old canonical)
+            # 2. Treat the groupId as NEW (existing = None for the dedup logic)
+            if (
+                existing
+                and existing["public_group_id"]
+                and clean_public_group_id
+                and existing["public_group_id"] != clean_public_group_id
+            ):
+                # NOTE: the periodic refresh reports, for left rows,
+                # a DEGRADED profile from a zombie (displayName only, empty description):
+                # the hash changes and this branch mistook a KNOWN duplicate for a
+                # "recycled groupId", clearing duplicate_of_group_id. With the mark set to
+                # NULL the zombie became the canonical of its own pgid sub-cluster
+                # (a lower-priority row became canonical) and the webui showed the group twice
+                # until the repair fixed it (a ~5 min oscillation).
+                # If the row is left and its canonical is ALIVE, the mark is reliable:
+                # do NOT recycle, keep existing (and the mark).
+                _zombie_keep = False
+                if (
+                    existing["status"] in ("left",)
+                    and existing["duplicate_of_group_id"]
                 ):
-                    _canon_prof = conn.execute(
-                        "SELECT name, full_name, description, short_descr, member_count,"
-                        " COALESCE(public_group_id,'') AS pgid, COALESCE(image_file,'') AS img"
-                        " FROM groups WHERE group_id=?",
-                        (canonical,),
+                    _zt = conn.execute(
+                        "SELECT status FROM groups WHERE group_id=?",
+                        (existing["duplicate_of_group_id"],),
                     ).fetchone()
-                    _sets, _vals = [], []
-                    if clean_name and clean_name != _canon_prof["name"]:
-                        _sets.append("name=?")
-                        _vals.append(clean_name)
-                    if clean_full_name and clean_full_name != _canon_prof["full_name"]:
-                        _sets.append("full_name=?")
-                        _vals.append(clean_full_name)
-                    if (
-                        clean_description
-                        and clean_description != _canon_prof["description"]
+                    if _zt and _zt["status"] in (
+                        "joined",
+                        "pending_review",
+                        "pending_approval",
+                        "connecting",
                     ):
-                        _sets.append("description=?")
-                        _vals.append(clean_description)
-                    if clean_short_descr and clean_short_descr != (
-                        _canon_prof["short_descr"] or ""
+                        _zombie_keep = True
+                if _zombie_keep:
+                    log.info(
+                        "Group #%s profile hash changed (zombie refresh, name=%s) but is a known "
+                        "duplicate of live #%s: keeping duplicate_of_group_id mark",
+                        group_id,
+                        clean_name or "?",
+                        existing["duplicate_of_group_id"],
+                    )
+                else:
+                    log.warning(
+                        "Group #%s recycled by CLI: old profile=%s (name=%s), new profile=%s (name=%s). "
+                        "Resetting duplicate_of_group_id and treating as new group.",
+                        group_id,
+                        existing["public_group_id"][:60],
+                        existing["name"] or "?",
+                        clean_public_group_id[:60],
+                        clean_name or "?",
+                    )
+                    conn.execute(
+                        "UPDATE groups SET duplicate_of_group_id=NULL WHERE group_id=?",
+                        (group_id,),
+                    )
+                    existing = None
+
+            duplicate_of_group_id = None
+            # /notify NOTE: profile row of the old canonical when the
+            # new groupId is a REJOIN of an already-known cluster (canonical flip branch
+            # inactive, typical of auto_rejoin_left after a group kick).
+            _notify_rejoin_old_row = None
+            existing_duplicate_of = (
+                existing["duplicate_of_group_id"]
+                if existing and existing["duplicate_of_group_id"] is not None
+                else None
+            )
+            # Post-join dedup: detect if this group matches an existing canonical
+            is_already_duplicate = existing_duplicate_of is not None
+            # Re-parent: if this group is already flagged as a duplicate but its canonical
+            # has since gone inactive (left/leaving/deleted/deleted_by_creator) while this
+            # group is still alive, flip canonicality so the live group is the visible one.
+            # Without this, re-joined groups stay hidden behind a dead canonical row - the
+            # "disappeared groups" bug (many joined groups were hidden this way).
+            if (
+                is_already_duplicate
+                and existing
+                and existing["status"]
+                not in ("left", "leaving", "deleted", "deleted_by_creator")
+            ):
+                _canon_row = conn.execute(
+                    "SELECT status FROM groups WHERE group_id=?",
+                    (existing_duplicate_of,),
+                ).fetchone()
+                if _canon_row and _canon_row["status"] in (
+                    "left",
+                    "leaving",
+                    "deleted",
+                    "deleted_by_creator",
+                ):
+                    log.info(
+                        "Dedup: canonical #%s now inactive (%s); re-parenting group #%s as canonical",
+                        existing_duplicate_of,
+                        _canon_row["status"],
+                        group_id,
+                    )
+                    _promote_canonical(conn, group_id, existing_duplicate_of)
+                    conn.execute(
+                        "UPDATE group_alias_links SET canonical_group_id=? WHERE canonical_group_id=?",
+                        (group_id, existing_duplicate_of),
+                    )
+                    existing_duplicate_of = None
+                    is_already_duplicate = False
+            # CRITICAL NOTE: the _choose_existing_canonical dedup must
+            # activate ONLY for NEVER-SEEN groupIds. For known groupIds (existing),
+            # treat the event as a 'state confirmation', NOT as a dedup/leave trigger.
+            # This prevents massive auto-leaves after a CLI restart, when the CLI
+            # re-emits userJoinedGroup events for already-joined groups (SMP re-sync).
+            # NOTE: if the group has a /g# link, ALWAYS try _find_canonical_by_known_link
+            # even if clean_public_group_id is empty (happens for pending_review with empty profile).
+            # This catches the case where SimpleX CLI recycled a connection with a stale cached name
+            # (e.g. one group whose link resolves to a different cached name — same group).
+            if not is_already_duplicate and not existing:
+                canonical = None
+                if clean_public_group_id:
+                    canonical = _choose_existing_canonical(
+                        conn, group_id, clean_public_group_id, clean_group_link_id
+                    )
+                # NOTE: EXACT-LINK fallback. If the profile hash does not
+                # match (because the admin changed the description), check whether the EXACT
+                # link is associated with an existing group in submitted_links or
+                # appears in group_alias_links. If yes, it is a rejoin with a known link — update
+                # the existing group instead of creating a new one.
+                if not canonical and clean_link:
+                    canonical = _find_canonical_by_known_link(
+                        conn, group_id, clean_link
+                    )
+                if canonical:
+                    # Check status of the canonical group
+                    canon_row = conn.execute(
+                        "SELECT status FROM groups WHERE group_id=?", (canonical,)
+                    ).fetchone()
+                    if canon_row and canon_row["status"] in (
+                        "left",
+                        "leaving",
+                        "deleted",
                     ):
-                        _sets.append("short_descr=?")
-                        _vals.append(clean_short_descr)
-                    if (
-                        clean_public_group_id
-                        and clean_public_group_id != _canon_prof["pgid"]
-                    ):
-                        _sets.append("public_group_id=?")
-                        _vals.append(clean_public_group_id)
-                    if image_file and image_file != _canon_prof["img"]:
-                        _sets.append("image_file=?")
-                        _vals.append(image_file)
-                    if member_count and int(member_count) > int(
-                        _canon_prof["member_count"] or 0
-                    ):
-                        _sets.append("member_count=?")
-                        _vals.append(int(member_count))
-                    if _sets:
-                        _vals.append(canonical)
+                        # Old canonical is inactive; make this new group canonical and mark the old one as duplicate
+                        log.info(
+                            "Dedup: old canonical #%s is inactive (%s). Making new group #%s canonical.",
+                            canonical,
+                            canon_row["status"],
+                            group_id,
+                        )
+                        # /notify NOTE: rejoin of an ALREADY-KNOWN cluster
+                        # (e.g. auto_rejoin_left after a kick): NOT a new discovery,
+                        # must not generate false 'New group matching'. Capture the
+                        # old canonical's profile BEFORE the flip: it is only needed
+                        # for a possible 'Group updated' (if the text changed).
+                        _notify_rejoin_old_row = conn.execute(
+                            "SELECT name, full_name, description, short_descr FROM groups WHERE group_id=?",
+                            (canonical,),
+                        ).fetchone()
+                        _promote_canonical(conn, group_id, canonical)
                         conn.execute(
-                            f"UPDATE groups SET {', '.join(_sets)}, last_updated=datetime('now') WHERE group_id=?",
-                            _vals,
+                            "UPDATE group_alias_links SET canonical_group_id=? WHERE canonical_group_id=?",
+                            (group_id, canonical),
+                        )
+                        # FIX: migrate submitted_links from the old canonical to the new canonical
+                        conn.execute(
+                            "UPDATE submitted_links SET group_id=? WHERE group_id=?",
+                            (group_id, canonical),
+                        )
+                        conn.execute(
+                            "UPDATE group_alias_links SET group_id=? WHERE group_id=?",
+                            (group_id, canonical),
+                        )
+                    else:
+                        duplicate_of_group_id = canonical
+                        # When a NEW groupId (rejoin via a known link, found by
+                        # _find_canonical_by_known_link) matches an ACTIVE canonical, the
+                        # canonical absorbs the fresh profile observed at rejoin: the right
+                        # behaviour when it discovers a new title through a rejoin is to
+                        # update the group's info, not to create another one
+                        # (title/description renamed by the admin while we were out).
+                        # Otherwise the new row is hidden as a duplicate carrying the NEW
+                        # profile while the canonical keeps the OLD one -> stale data
+                        # in webui/search. Only for an actually established membership (not
+                        # left/removed and not a 1-member join-zombie).
+                        if clean_membership_status not in (
+                            "left",
+                            "removed",
+                            "deleted",
+                            "rejected",
+                        ) and (
+                            clean_membership_status
+                            in ("connected", "accepted", "announced", "introduced")
+                            or (member_count and int(member_count) > 1)
+                        ):
+                            _canon_prof = conn.execute(
+                                "SELECT name, full_name, description, short_descr, member_count,"
+                                " COALESCE(public_group_id,'') AS pgid, COALESCE(image_file,'') AS img"
+                                " FROM groups WHERE group_id=?",
+                                (canonical,),
+                            ).fetchone()
+                            _sets, _vals = [], []
+                            if clean_name and clean_name != _canon_prof["name"]:
+                                _sets.append("name=?")
+                                _vals.append(clean_name)
+                            if (
+                                clean_full_name
+                                and clean_full_name != _canon_prof["full_name"]
+                            ):
+                                _sets.append("full_name=?")
+                                _vals.append(clean_full_name)
+                            if (
+                                clean_description
+                                and clean_description != _canon_prof["description"]
+                            ):
+                                _sets.append("description=?")
+                                _vals.append(clean_description)
+                            if clean_short_descr and clean_short_descr != (
+                                _canon_prof["short_descr"] or ""
+                            ):
+                                _sets.append("short_descr=?")
+                                _vals.append(clean_short_descr)
+                            if (
+                                clean_public_group_id
+                                and clean_public_group_id != _canon_prof["pgid"]
+                            ):
+                                _sets.append("public_group_id=?")
+                                _vals.append(clean_public_group_id)
+                            if image_file and image_file != _canon_prof["img"]:
+                                _sets.append("image_file=?")
+                                _vals.append(image_file)
+                            if member_count and int(member_count) > int(
+                                _canon_prof["member_count"] or 0
+                            ):
+                                _sets.append("member_count=?")
+                                _vals.append(int(member_count))
+                            if _sets:
+                                _vals.append(canonical)
+                                conn.execute(
+                                    f"UPDATE groups SET {', '.join(_sets)}, last_updated=datetime('now') WHERE group_id=?",
+                                    _vals,
+                                )
+                                log.info(
+                                    "Dedup: canonical #%s profile refreshed from rejoin of new groupId #%s (name=%r, members=%s)",
+                                    canonical,
+                                    group_id,
+                                    clean_name[:40],
+                                    member_count,
+                                )
+                        # New row not inserted yet; still force canonical stays visible.
+                        conn.execute(
+                            "UPDATE groups SET duplicate_of_group_id=NULL WHERE group_id=?",
+                            (canonical,),
+                        )
+                        conn.execute(
+                            "UPDATE group_alias_links SET canonical_group_id=? WHERE group_id=? OR canonical_group_id=?",
+                            (canonical, group_id, group_id),
+                        )
+                        # FIX: also migrate submitted_links from the duplicate to the canonical,
+                        # otherwise links joined through the duplicate stay attached
+                        # to the duplicate and never show up as aliases of the canonical.
+                        conn.execute(
+                            "UPDATE submitted_links SET group_id=? WHERE group_id=?",
+                            (canonical, group_id),
+                        )
+                        # Also migrate the canonical's links towards the duplicate (if the duplicate
+                        # had primary links the canonical lacks)
+                        conn.execute(
+                            "UPDATE group_alias_links SET group_id=? WHERE group_id=?",
+                            (canonical, group_id),
                         )
                         log.info(
-                            "Dedup: canonical #%s profile refreshed from rejoin of new groupId #%s (name=%r, members=%s)",
-                            canonical,
+                            "Dedup: group #%s matches active canonical #%s, will auto-leave",
                             group_id,
-                            clean_name[:40],
-                            member_count,
+                            canonical,
                         )
-                # New row not inserted yet; still force canonical stays visible.
-                conn.execute(
-                    "UPDATE groups SET duplicate_of_group_id=NULL WHERE group_id=?",
-                    (canonical,),
-                )
-                conn.execute(
-                    "UPDATE group_alias_links SET canonical_group_id=? WHERE group_id=? OR canonical_group_id=?",
-                    (canonical, group_id, group_id),
-                )
-                # FIX: also migrate submitted_links from the duplicate to the canonical,
-                # otherwise links joined through the duplicate stay attached
-                # to the duplicate and never show up as aliases of the canonical.
-                conn.execute(
-                    "UPDATE submitted_links SET group_id=? WHERE group_id=?",
-                    (canonical, group_id),
-                )
-                # Also migrate the canonical's links towards the duplicate (if the duplicate
-                # had primary links the canonical lacks)
-                conn.execute(
-                    "UPDATE group_alias_links SET group_id=? WHERE group_id=?",
-                    (canonical, group_id),
-                )
-                log.info(
-                    "Dedup: group #%s matches active canonical #%s, will auto-leave",
+            elif existing and not is_already_duplicate:
+                # groupId already known: diagnostic log, NO dedup action
+                log.debug(
+                    "Dedup: group #%s already known (status=%s), skipping dedup (replay protection)",
                     group_id,
-                    canonical,
+                    existing["status"],
                 )
-    elif existing and not is_already_duplicate:
-        # groupId already known: diagnostic log, NO dedup action
-        log.debug(
-            "Dedup: group #%s already known (status=%s), skipping dedup (replay protection)",
-            group_id,
-            existing["status"],
-        )
-    target_status = "joined"
-    if clean_membership_status in ("pending_review", "pending_approval"):
-        target_status = clean_membership_status
-    elif clean_membership_status in ("left", "removed", "deleted", "rejected"):
-        target_status = "left"
+            target_status = "joined"
+            if clean_membership_status in ("pending_review", "pending_approval"):
+                target_status = clean_membership_status
+            elif clean_membership_status in ("left", "removed", "deleted", "rejected"):
+                target_status = "left"
 
-    # /notify: flag for event-driven matching. A NEW group =
-    # a never-seen groupId (or one recycled by the CLI) that is NOT a duplicate
-    # and that we keep (joined/pending). The old profile is needed for
-    # updates: notify only if the NEW text matches and the
-    # OLD one did not (the group only NOW enters the search).
-    # /notify NOTE: a new groupId that belongs to an already-known
-    # cluster (rejoin) is NOT a new discovery: no false
-    # 'New group matching'. The profile comparison stays active.
-    _notify_is_new = (
-        existing is None
-        and duplicate_of_group_id is None
-        and _notify_rejoin_old_row is None
-        and target_status in ("joined", "pending_review", "pending_approval")
-    )
-    _notify_profile_changed = False
-    _notify_old_row = None
-    if existing is not None:
-        _notify_old_row = {
-            "name": existing["name"] or "",
-            "full_name": existing["full_name"] or "",
-            "description": existing["description"] or "",
-            "short_descr": existing["short_descr"] or "",
-        }
-        _notify_profile_changed = (
-            (clean_name or "") != (existing["name"] or "")
-            or (clean_full_name or "") != (existing["full_name"] or "")
-            or (clean_description or "") != (existing["description"] or "")
-            or (clean_short_descr or "") != (existing["short_descr"] or "")
-        )
-    if existing is None and _notify_rejoin_old_row is not None:
-        # /notify NOTE: rejoin of a known cluster: notify ONLY as
-        # 'Group updated, now matching' if the profile really changed
-        # (renamed / new description while we were out).
-        _notify_old_row = {
-            "name": _notify_rejoin_old_row["name"] or "",
-            "full_name": _notify_rejoin_old_row["full_name"] or "",
-            "description": _notify_rejoin_old_row["description"] or "",
-            "short_descr": _notify_rejoin_old_row["short_descr"] or "",
-        }
-        _notify_profile_changed = (
-            (clean_name or "") != _notify_old_row["name"]
-            or (clean_full_name or "") != _notify_old_row["full_name"]
-            or (clean_description or "") != _notify_old_row["description"]
-            or (clean_short_descr or "") != _notify_old_row["short_descr"]
-        )
-
-    if clean_link:
-        conn.execute(
-            """
-            INSERT INTO groups (group_id, name, full_name, description, short_descr, link, member_count, status, membership_status, public_group_id, group_link_id, duplicate_of_group_id, image_file, member_role, community_type, member_count_known)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            ON CONFLICT(group_id) DO UPDATE SET
-                name=excluded.name, full_name=excluded.full_name,
-                description=excluded.description, short_descr=excluded.short_descr,
-                link=CASE WHEN excluded.link != '' AND (excluded.link LIKE '%/g#%' OR excluded.link LIKE '%/c#%') THEN excluded.link
-                          WHEN excluded.link != '' AND excluded.link NOT LIKE '%/g#%' AND excluded.link NOT LIKE '%/c#%' AND (groups.link = '' OR (groups.link NOT LIKE '%/g#%' AND groups.link NOT LIKE '%/c#%'))
-                               AND NOT EXISTS (SELECT 1 FROM submitted_links sl WHERE sl.group_link_id = excluded.group_link_id AND (sl.link LIKE '%/g#%' OR sl.link LIKE '%/c#%'))
-                               THEN excluded.link
-                          WHEN excluded.link != '' AND groups.link != '' AND EXISTS (
-                               SELECT 1 FROM submitted_links sl WHERE sl.link=groups.link AND sl.status='failed')
-                               THEN excluded.link
-                          ELSE groups.link END,
-                member_count=CASE WHEN excluded.member_count_known = 1 THEN excluded.member_count WHEN excluded.member_count > 0 THEN excluded.member_count ELSE groups.member_count END,
-                membership_status=excluded.membership_status,
-                public_group_id=CASE WHEN excluded.public_group_id != '' THEN excluded.public_group_id ELSE groups.public_group_id END,
-                group_link_id=CASE WHEN excluded.group_link_id != '' THEN excluded.group_link_id ELSE groups.group_link_id END,
-                duplicate_of_group_id=CASE WHEN groups.duplicate_of_group_id IS NOT NULL THEN groups.duplicate_of_group_id ELSE excluded.duplicate_of_group_id END,
-                status=CASE WHEN groups.status IN ('deleted', 'deleted_by_creator') AND excluded.status IN ('left','leaving','deleted','deleted_by_creator') THEN groups.status WHEN groups.status IN ('deleted', 'deleted_by_creator') THEN excluded.status WHEN groups.status='leaving' AND excluded.status NOT IN ('left','deleted','deleted_by_creator') THEN groups.status WHEN groups.status='left' AND groups.duplicate_of_group_id IS NOT NULL AND excluded.status IN ('pending_review','pending_approval') THEN groups.status ELSE excluded.status END,
-                image_file=CASE WHEN excluded.image_file != '' THEN excluded.image_file ELSE groups.image_file END,
-                member_role=CASE WHEN excluded.member_role != '' THEN excluded.member_role ELSE groups.member_role END,
-                community_type=CASE WHEN excluded.community_type != '' THEN excluded.community_type ELSE groups.community_type END,
-                is_channel=CASE WHEN excluded.community_type = 'channel' THEN 1 WHEN excluded.community_type = 'group' THEN 0 ELSE groups.is_channel END,
-                member_count_known=CASE WHEN excluded.member_count_known = 1 THEN 1 ELSE groups.member_count_known END,
-                last_updated=datetime('now')
-        """,
-            (
-                group_id,
-                clean_name,
-                clean_full_name,
-                clean_description,
-                clean_short_descr,
-                clean_link,
-                member_count,
-                target_status,
-                clean_membership_status,
-                clean_public_group_id,
-                clean_group_link_id,
-                duplicate_of_group_id,
-                image_file,
-                clean_member_role,
-                clean_community_type,
-                clean_member_count_known,
-            ),
-        )
-    else:
-        conn.execute(
-            """
-            INSERT INTO groups (group_id, name, full_name, description, short_descr, member_count, status, membership_status, public_group_id, group_link_id, duplicate_of_group_id, image_file, member_role, community_type, member_count_known)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            ON CONFLICT(group_id) DO UPDATE SET
-                name=excluded.name, full_name=excluded.full_name,
-                description=excluded.description, short_descr=excluded.short_descr,
-                member_count=CASE WHEN excluded.member_count_known = 1 THEN excluded.member_count WHEN excluded.member_count > 0 THEN excluded.member_count ELSE groups.member_count END,
-                membership_status=excluded.membership_status,
-                public_group_id=CASE WHEN excluded.public_group_id != '' THEN excluded.public_group_id ELSE groups.public_group_id END,
-                group_link_id=CASE WHEN excluded.group_link_id != '' THEN excluded.group_link_id ELSE groups.group_link_id END,
-                duplicate_of_group_id=CASE WHEN groups.duplicate_of_group_id IS NOT NULL THEN groups.duplicate_of_group_id ELSE excluded.duplicate_of_group_id END,
-                image_file=CASE WHEN excluded.image_file != '' THEN excluded.image_file ELSE groups.image_file END,
-                member_role=CASE WHEN excluded.member_role != '' THEN excluded.member_role ELSE groups.member_role END,
-                community_type=CASE WHEN excluded.community_type != '' THEN excluded.community_type ELSE groups.community_type END,
-                is_channel=CASE WHEN excluded.community_type = 'channel' THEN 1 WHEN excluded.community_type = 'group' THEN 0 ELSE groups.is_channel END,
-                member_count_known=CASE WHEN excluded.member_count_known = 1 THEN 1 ELSE groups.member_count_known END,
-                status=CASE WHEN groups.status IN ('deleted', 'deleted_by_creator') AND excluded.status IN ('left','leaving','deleted','deleted_by_creator') THEN groups.status WHEN groups.status IN ('deleted', 'deleted_by_creator') THEN excluded.status WHEN groups.status='leaving' AND excluded.status NOT IN ('left','deleted','deleted_by_creator') THEN groups.status WHEN groups.status='left' AND groups.duplicate_of_group_id IS NOT NULL AND excluded.status IN ('pending_review','pending_approval') THEN groups.status ELSE excluded.status END,
-                last_updated=datetime('now')
-        """,
-            (
-                group_id,
-                clean_name,
-                clean_full_name,
-                clean_description,
-                clean_short_descr,
-                member_count,
-                target_status,
-                clean_membership_status,
-                clean_public_group_id,
-                clean_group_link_id,
-                duplicate_of_group_id,
-                image_file,
-                clean_member_role,
-                clean_community_type,
-                clean_member_count_known,
-            ),
-        )
-
-    if clean_link:
-        # Prefer short /g# links - NEVER save long simplex:/contact# links as alias
-        # if a short /g# link already exists for this group.
-        # NOTE: search by GROUP_ID (not group_link_id, which is unreliable).
-        # A long simplex:/contact# link must NEVER be stored when a
-        # short /g# link for the same group already exists.
-        _is_short = _is_short_community_link(clean_link)
-        _is_long = "simplex:/contact#" in clean_link or (
-            "/contact#" in clean_link and not _is_short_community_link(clean_link)
-        )
-        _skip_alias = False
-        if _is_long:
-            # This is a long link. Check whether a short /g# link already exists
-            # for this group (by group_id, NOT by group_link_id)
-            _canon_id = duplicate_of_group_id or group_id
-            _has_short = conn.execute(
-                "SELECT 1 FROM group_alias_links WHERE (canonical_group_id=? OR group_id=?) AND (link LIKE ? OR link LIKE ?) LIMIT 1",
-                (_canon_id, _canon_id, "%/g#%", "%/c#%"),
-            ).fetchone()
-            if not _has_short:
-                _has_short = conn.execute(
-                    "SELECT 1 FROM submitted_links WHERE group_id=? AND (link LIKE ? OR link LIKE ?) LIMIT 1",
-                    (_canon_id, "%/g#%", "%/c#%"),
-                ).fetchone()
-            if not _has_short:
-                _has_short = conn.execute(
-                    "SELECT 1 FROM groups WHERE group_id=? AND (link LIKE ? OR link LIKE ?) LIMIT 1",
-                    (_canon_id, "%/g#%", "%/c#%"),
-                ).fetchone()
-            _skip_alias = bool(_has_short)
-            if _skip_alias:
-                log.info(
-                    "Skipping long link alias for group #%s (short /g# link already exists)",
-                    _canon_id,
+            # /notify: flag for event-driven matching. A NEW group =
+            # a never-seen groupId (or one recycled by the CLI) that is NOT a duplicate
+            # and that we keep (joined/pending). The old profile is needed for
+            # updates: notify only if the NEW text matches and the
+            # OLD one did not (the group only NOW enters the search).
+            # /notify NOTE: a new groupId that belongs to an already-known
+            # cluster (rejoin) is NOT a new discovery: no false
+            # 'New group matching'. The profile comparison stays active.
+            _notify_is_new = (
+                existing is None
+                and duplicate_of_group_id is None
+                and _notify_rejoin_old_row is None
+                and target_status in ("joined", "pending_review", "pending_approval")
+            )
+            _notify_profile_changed = False
+            _notify_old_row = None
+            if existing is not None:
+                _notify_old_row = {
+                    "name": existing["name"] or "",
+                    "full_name": existing["full_name"] or "",
+                    "description": existing["description"] or "",
+                    "short_descr": existing["short_descr"] or "",
+                }
+                _notify_profile_changed = (
+                    (clean_name or "") != (existing["name"] or "")
+                    or (clean_full_name or "") != (existing["full_name"] or "")
+                    or (clean_description or "") != (existing["description"] or "")
+                    or (clean_short_descr or "") != (existing["short_descr"] or "")
                 )
-        if not _skip_alias:
-            conn.execute(
-                """
-            INSERT INTO group_alias_links (canonical_group_id, group_id, link, group_link_id)
-            VALUES (?, ?, ?, ?)
-            ON CONFLICT(link) DO UPDATE SET
-                canonical_group_id=excluded.canonical_group_id,
-                group_id=excluded.group_id,
-                group_link_id=CASE WHEN excluded.group_link_id!='' THEN excluded.group_link_id ELSE group_alias_links.group_link_id END,
-                discovered_at=datetime('now')
-            """,
-                (
-                    duplicate_of_group_id or group_id,
-                    group_id,
-                    clean_link,
-                    clean_group_link_id,
-                ),
-            )
-    old_community_type = (
-        community.normalize_community_type(existing["community_type"])
-        if existing is not None
-        else community.COMMUNITY_UNKNOWN
-    )
-    if clean_community_type and clean_community_type != old_community_type:
-        try:
-            managed_links.reconcile_group_community_type(
-                conn, group_id, old_community_type, clean_community_type
-            )
-        except Exception as _type_err:
-            log.debug("community type reconcile skipped: %s", type(_type_err).__name__)
-    # Post-join dedup: auto-leave duplicate groups and update submitted_links.
-    # CRITICAL NOTE: auto-leave ONLY for new groupIds (not existing).
-    # For known groupIds, do NOT re-queue /_leave (prevents massive auto-leaves
-    # after a CLI restart, when the CLI re-emits events for already-joined groups).
-    effective_duplicate_of = duplicate_of_group_id or existing_duplicate_of
-    if (
-        effective_duplicate_of
-        and target_status not in ("left", "leaving")
-        and not existing
-    ):
-        # NOTE: Smart leave — keep the profile with the best role/status.
-        # Priority (lower = exits first): pending_review > pending_approval >
-        # observer > member > moderator > admin > owner
-        # If same role, keep the older one (lower discovered_at).
-        _role_order = {
-            "": 0,
-            "pending_review": 0,
-            "pending_approval": 1,
-            "observer": 2,
-            "member": 3,
-            "moderator": 4,
-            "admin": 5,
-            "owner": 6,
-        }
-        _my_score = _role_order.get(clean_member_role, 0)
-        if target_status in ("pending_review", "pending_approval"):
-            _my_score = 0  # pending always exits first
-        _canon_row = conn.execute(
-            "SELECT status, membership_status, COALESCE(member_role,'') as mr FROM groups WHERE group_id=?",
-            (effective_duplicate_of,),
-        ).fetchone()
-        _canon_score = 0
-        if _canon_row:
-            _canon_status = _canon_row["status"]
-            _canon_ms = _canon_row["membership_status"] or ""
-            _canon_mr = _canon_row["mr"] or ""
-            if _canon_status in ("pending_review", "pending_approval") or _canon_ms in (
-                "pending_review",
-                "pending_approval",
-            ):
-                _canon_score = 0
+            if existing is None and _notify_rejoin_old_row is not None:
+                # /notify NOTE: rejoin of a known cluster: notify ONLY as
+                # 'Group updated, now matching' if the profile really changed
+                # (renamed / new description while we were out).
+                _notify_old_row = {
+                    "name": _notify_rejoin_old_row["name"] or "",
+                    "full_name": _notify_rejoin_old_row["full_name"] or "",
+                    "description": _notify_rejoin_old_row["description"] or "",
+                    "short_descr": _notify_rejoin_old_row["short_descr"] or "",
+                }
+                _notify_profile_changed = (
+                    (clean_name or "") != _notify_old_row["name"]
+                    or (clean_full_name or "") != _notify_old_row["full_name"]
+                    or (clean_description or "") != _notify_old_row["description"]
+                    or (clean_short_descr or "") != _notify_old_row["short_descr"]
+                )
+
+            if clean_link:
+                conn.execute(
+                    """
+                    INSERT INTO groups (group_id, name, full_name, description, short_descr, link, member_count, status, membership_status, public_group_id, group_link_id, duplicate_of_group_id, image_file, member_role, community_type, member_count_known)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(group_id) DO UPDATE SET
+                        name=excluded.name, full_name=excluded.full_name,
+                        description=excluded.description, short_descr=excluded.short_descr,
+                        link=CASE WHEN excluded.link != '' AND (excluded.link LIKE '%/g#%' OR excluded.link LIKE '%/c#%') THEN excluded.link
+                                  WHEN excluded.link != '' AND excluded.link NOT LIKE '%/g#%' AND excluded.link NOT LIKE '%/c#%' AND (groups.link = '' OR (groups.link NOT LIKE '%/g#%' AND groups.link NOT LIKE '%/c#%'))
+                                       AND NOT EXISTS (SELECT 1 FROM submitted_links sl WHERE sl.group_link_id = excluded.group_link_id AND (sl.link LIKE '%/g#%' OR sl.link LIKE '%/c#%'))
+                                       THEN excluded.link
+                                  WHEN excluded.link != '' AND groups.link != '' AND EXISTS (
+                                       SELECT 1 FROM submitted_links sl WHERE sl.link=groups.link AND sl.status='failed')
+                                       THEN excluded.link
+                                  ELSE groups.link END,
+                        member_count=CASE WHEN excluded.member_count_known = 1 THEN excluded.member_count WHEN excluded.member_count > 0 THEN excluded.member_count ELSE groups.member_count END,
+                        membership_status=excluded.membership_status,
+                        public_group_id=CASE WHEN excluded.public_group_id != '' THEN excluded.public_group_id ELSE groups.public_group_id END,
+                        group_link_id=CASE WHEN excluded.group_link_id != '' THEN excluded.group_link_id ELSE groups.group_link_id END,
+                        duplicate_of_group_id=CASE WHEN groups.duplicate_of_group_id IS NOT NULL THEN groups.duplicate_of_group_id ELSE excluded.duplicate_of_group_id END,
+                        status=CASE WHEN groups.status IN ('deleted', 'deleted_by_creator') AND excluded.status IN ('left','leaving','deleted','deleted_by_creator') THEN groups.status WHEN groups.status IN ('deleted', 'deleted_by_creator') THEN excluded.status WHEN groups.status='leaving' AND excluded.status NOT IN ('left','deleted','deleted_by_creator') THEN groups.status WHEN groups.status='left' AND groups.duplicate_of_group_id IS NOT NULL AND excluded.status IN ('pending_review','pending_approval') THEN groups.status ELSE excluded.status END,
+                        image_file=CASE WHEN excluded.image_file != '' THEN excluded.image_file ELSE groups.image_file END,
+                        member_role=CASE WHEN excluded.member_role != '' THEN excluded.member_role ELSE groups.member_role END,
+                        community_type=CASE WHEN excluded.community_type != '' THEN excluded.community_type ELSE groups.community_type END,
+                        is_channel=CASE WHEN excluded.community_type = 'channel' THEN 1 WHEN excluded.community_type = 'group' THEN 0 ELSE groups.is_channel END,
+                        member_count_known=CASE WHEN excluded.member_count_known = 1 THEN 1 ELSE groups.member_count_known END,
+                        last_updated=datetime('now')
+                """,
+                    (
+                        group_id,
+                        clean_name,
+                        clean_full_name,
+                        clean_description,
+                        clean_short_descr,
+                        clean_link,
+                        member_count,
+                        target_status,
+                        clean_membership_status,
+                        clean_public_group_id,
+                        clean_group_link_id,
+                        duplicate_of_group_id,
+                        image_file,
+                        clean_member_role,
+                        clean_community_type,
+                        clean_member_count_known,
+                    ),
+                )
             else:
-                _canon_score = _role_order.get(_canon_mr, 0)
+                conn.execute(
+                    """
+                    INSERT INTO groups (group_id, name, full_name, description, short_descr, member_count, status, membership_status, public_group_id, group_link_id, duplicate_of_group_id, image_file, member_role, community_type, member_count_known)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(group_id) DO UPDATE SET
+                        name=excluded.name, full_name=excluded.full_name,
+                        description=excluded.description, short_descr=excluded.short_descr,
+                        member_count=CASE WHEN excluded.member_count_known = 1 THEN excluded.member_count WHEN excluded.member_count > 0 THEN excluded.member_count ELSE groups.member_count END,
+                        membership_status=excluded.membership_status,
+                        public_group_id=CASE WHEN excluded.public_group_id != '' THEN excluded.public_group_id ELSE groups.public_group_id END,
+                        group_link_id=CASE WHEN excluded.group_link_id != '' THEN excluded.group_link_id ELSE groups.group_link_id END,
+                        duplicate_of_group_id=CASE WHEN groups.duplicate_of_group_id IS NOT NULL THEN groups.duplicate_of_group_id ELSE excluded.duplicate_of_group_id END,
+                        image_file=CASE WHEN excluded.image_file != '' THEN excluded.image_file ELSE groups.image_file END,
+                        member_role=CASE WHEN excluded.member_role != '' THEN excluded.member_role ELSE groups.member_role END,
+                        community_type=CASE WHEN excluded.community_type != '' THEN excluded.community_type ELSE groups.community_type END,
+                        is_channel=CASE WHEN excluded.community_type = 'channel' THEN 1 WHEN excluded.community_type = 'group' THEN 0 ELSE groups.is_channel END,
+                        member_count_known=CASE WHEN excluded.member_count_known = 1 THEN 1 ELSE groups.member_count_known END,
+                        status=CASE WHEN groups.status IN ('deleted', 'deleted_by_creator') AND excluded.status IN ('left','leaving','deleted','deleted_by_creator') THEN groups.status WHEN groups.status IN ('deleted', 'deleted_by_creator') THEN excluded.status WHEN groups.status='leaving' AND excluded.status NOT IN ('left','deleted','deleted_by_creator') THEN groups.status WHEN groups.status='left' AND groups.duplicate_of_group_id IS NOT NULL AND excluded.status IN ('pending_review','pending_approval') THEN groups.status ELSE excluded.status END,
+                        last_updated=datetime('now')
+                """,
+                    (
+                        group_id,
+                        clean_name,
+                        clean_full_name,
+                        clean_description,
+                        clean_short_descr,
+                        member_count,
+                        target_status,
+                        clean_membership_status,
+                        clean_public_group_id,
+                        clean_group_link_id,
+                        duplicate_of_group_id,
+                        image_file,
+                        clean_member_role,
+                        clean_community_type,
+                        clean_member_count_known,
+                    ),
+                )
 
-        if _my_score > _canon_score:
-            # The NEW group has a better role — keep it, leave the OLD canonical
-            log.info(
-                "Smart dedup: new #%s (role=%s, score=%d) is better than canonical #%s (role=%s, score=%d) — swapping canonical",
-                group_id,
-                member_role,
-                _my_score,
-                effective_duplicate_of,
-                _canon_row["mr"] if _canon_row else "?",
-                _canon_score,
-            )
-            # Make the new group the canonical
-            _old_canonical = effective_duplicate_of
-            # Old canonical becomes duplicate of new
-            # NOTE (verified against the Haskell source): ALWAYS /_leave,
-            # for any status (pending_review, pending_approval, joined).
-            # /_leave sends XGrpLeave to the group's admins/owner.
-            # /_delete entity sends NO message to the group (local cleanup only).
-            # Status 'leaving' (NOT 'left') until the CLI confirms with CRLeftMemberUser.
-            queue_command_once_conn(conn, f"/_leave #{_old_canonical}")
-            # ALWAYS use _promote_canonical so keep=NULL and no A<->B cycles
-            _promote_canonical(conn, group_id, _old_canonical)
-            conn.execute(
-                "UPDATE groups SET status='leaving', last_updated=datetime('now') WHERE group_id=?",
-                (_old_canonical,),
-            )
-            # Migrate links from old canonical to new canonical
-            conn.execute(
-                "UPDATE submitted_links SET group_id=? WHERE group_id=?",
-                (group_id, _old_canonical),
-            )
-            conn.execute(
-                "UPDATE group_alias_links SET canonical_group_id=?, group_id=? WHERE group_id=? OR canonical_group_id=?",
-                (group_id, group_id, _old_canonical, _old_canonical),
-            )
-            # Add the new canonical's link as an alias of itself (if not already present)
             if clean_link:
-                try:
+                # Prefer short /g# links - NEVER save long simplex:/contact# links as alias
+                # if a short /g# link already exists for this group.
+                # NOTE: search by GROUP_ID (not group_link_id, which is unreliable).
+                # A long simplex:/contact# link must NEVER be stored when a
+                # short /g# link for the same group already exists.
+                _is_short = _is_short_community_link(clean_link)
+                _is_long = "simplex:/contact#" in clean_link or (
+                    "/contact#" in clean_link
+                    and not _is_short_community_link(clean_link)
+                )
+                _skip_alias = False
+                if _is_long:
+                    # This is a long link. Check whether a short /g# link already exists
+                    # for this group (by group_id, NOT by group_link_id)
+                    _canon_id = duplicate_of_group_id or group_id
+                    _has_short = conn.execute(
+                        "SELECT 1 FROM group_alias_links WHERE (canonical_group_id=? OR group_id=?) AND (link LIKE ? OR link LIKE ?) LIMIT 1",
+                        (_canon_id, _canon_id, "%/g#%", "%/c#%"),
+                    ).fetchone()
+                    if not _has_short:
+                        _has_short = conn.execute(
+                            "SELECT 1 FROM submitted_links WHERE group_id=? AND (link LIKE ? OR link LIKE ?) LIMIT 1",
+                            (_canon_id, "%/g#%", "%/c#%"),
+                        ).fetchone()
+                    if not _has_short:
+                        _has_short = conn.execute(
+                            "SELECT 1 FROM groups WHERE group_id=? AND (link LIKE ? OR link LIKE ?) LIMIT 1",
+                            (_canon_id, "%/g#%", "%/c#%"),
+                        ).fetchone()
+                    _skip_alias = bool(_has_short)
+                    if _skip_alias:
+                        log.info(
+                            "Skipping long link alias for group #%s (short /g# link already exists)",
+                            _canon_id,
+                        )
+                if not _skip_alias:
                     conn.execute(
-                        "INSERT OR IGNORE INTO group_alias_links (canonical_group_id, group_id, link, group_link_id) VALUES (?, ?, ?, ?)",
-                        (group_id, group_id, clean_link, clean_group_link_id),
-                    )
-                except Exception:
-                    pass
-            # Break any residual cycle: anyone pointing at new must not, and keep only old->new
-            conn.execute(
-                "UPDATE groups SET duplicate_of_group_id=? WHERE duplicate_of_group_id=? AND group_id!=?",
-                (group_id, group_id, group_id),
-            )
-            # (no-op filter: rows that pointed at self shouldn't exist; clear self-loops)
-            conn.execute(
-                "UPDATE groups SET duplicate_of_group_id=NULL WHERE group_id=duplicate_of_group_id"
-            )
-            log.info(
-                "Smart dedup swap: #%s is NEW canonical, #%s leaves — links migrated",
-                group_id,
-                _old_canonical,
-            )
-        else:
-            # The OLD canonical has a better or equal role — leave the NEW group.
-            # NOTE (verified against the Haskell source): ALWAYS /_leave,
-            # for any status. /_leave sends XGrpLeave to the group's admins
-            # even if we are pending. /_delete entity sends NO message to the group.
-            # Status 'leaving' (NOT 'left') until the CLI confirms.
-            queue_command_once_conn(conn, f"/_leave #{group_id}")
-            conn.execute(
-                "UPDATE groups SET status='leaving', last_updated=datetime('now') WHERE group_id=? AND status NOT IN ('left','deleted')",
-                (group_id,),
-            )
-            log.info(
-                "Smart dedup: #%s (status=%s) /_leave queued, #%s stays canonical",
-                group_id,
-                target_status,
-                effective_duplicate_of,
-            )
-            # NOTE: migrate ALL links from the duplicate to the canonical.
-            # It used to migrate only pending links, losing the connected ones (the
-            # working, freshly joined ones). Now it migrates all submitted_links
-            # and group_alias_links to the canonical group_id.
-            # NOTE: effective_duplicate_of here is still the valid canonical (NOT None)
-            conn.execute(
-                "UPDATE submitted_links SET group_id=? WHERE group_id=?",
-                (effective_duplicate_of, group_id),
-            )
-            conn.execute(
-                "UPDATE group_alias_links SET canonical_group_id=?, group_id=? WHERE group_id=? OR canonical_group_id=?",
-                (effective_duplicate_of, effective_duplicate_of, group_id, group_id),
-            )
-            if clean_link:
-                # Add the duplicate's link as an alias of the canonical
-                try:
-                    conn.execute(
-                        "INSERT OR IGNORE INTO group_alias_links (canonical_group_id, group_id, link, group_link_id) VALUES (?, ?, ?, ?)",
+                        """
+                    INSERT INTO group_alias_links (canonical_group_id, group_id, link, group_link_id)
+                    VALUES (?, ?, ?, ?)
+                    ON CONFLICT(link) DO UPDATE SET
+                        canonical_group_id=excluded.canonical_group_id,
+                        group_id=excluded.group_id,
+                        group_link_id=CASE WHEN excluded.group_link_id!='' THEN excluded.group_link_id ELSE group_alias_links.group_link_id END,
+                        discovered_at=datetime('now')
+                    """,
                         (
-                            effective_duplicate_of,
-                            effective_duplicate_of,
+                            duplicate_of_group_id or group_id,
+                            group_id,
                             clean_link,
                             clean_group_link_id,
                         ),
                     )
-                except Exception:
-                    pass
-            log.info(
-                "Dedup auto-leave: group #%s is duplicate of canonical #%s, migrated links",
-                group_id,
-                effective_duplicate_of,
+            old_community_type = (
+                community.normalize_community_type(existing["community_type"])
+                if existing is not None
+                else community.COMMUNITY_UNKNOWN
             )
-    elif effective_duplicate_of and existing:
-        # groupId already known: do NOT re-queue /_leave (replay protection)
-        log.debug(
-            "Dedup: group #%s already known, skip auto-leave (replay protection)",
-            group_id,
-        )
-    conn.commit()
-    # NOTE: post-update dedup. If the group was
-    # updated (name/description change), the new profile hash might
-    # match a different group. Re-check and deduplicate.
-    if not effective_duplicate_of and clean_public_group_id:
-        _dedup_canon = _check_dedup_after_update(conn, group_id, clean_public_group_id)
-        if _dedup_canon:
-            conn.commit()
-    conn.close()
+            if clean_community_type and clean_community_type != old_community_type:
+                try:
+                    managed_links.reconcile_group_community_type(
+                        conn, group_id, old_community_type, clean_community_type
+                    )
+                except Exception as _type_err:
+                    log.debug(
+                        "community type reconcile skipped: %s", type(_type_err).__name__
+                    )
+            # Post-join dedup: auto-leave duplicate groups and update submitted_links.
+            # CRITICAL NOTE: auto-leave ONLY for new groupIds (not existing).
+            # For known groupIds, do NOT re-queue /_leave (prevents massive auto-leaves
+            # after a CLI restart, when the CLI re-emits events for already-joined groups).
+            effective_duplicate_of = duplicate_of_group_id or existing_duplicate_of
+            if (
+                effective_duplicate_of
+                and target_status not in ("left", "leaving")
+                and not existing
+            ):
+                # NOTE: Smart leave — keep the profile with the best role/status.
+                # Priority (lower = exits first): pending_review > pending_approval >
+                # observer > member > moderator > admin > owner
+                # If same role, keep the older one (lower discovered_at).
+                _role_order = {
+                    "": 0,
+                    "pending_review": 0,
+                    "pending_approval": 1,
+                    "observer": 2,
+                    "member": 3,
+                    "moderator": 4,
+                    "admin": 5,
+                    "owner": 6,
+                }
+                _my_score = _role_order.get(clean_member_role, 0)
+                if target_status in ("pending_review", "pending_approval"):
+                    _my_score = 0  # pending always exits first
+                _canon_row = conn.execute(
+                    "SELECT status, membership_status, COALESCE(member_role,'') as mr FROM groups WHERE group_id=?",
+                    (effective_duplicate_of,),
+                ).fetchone()
+                _canon_score = 0
+                if _canon_row:
+                    _canon_status = _canon_row["status"]
+                    _canon_ms = _canon_row["membership_status"] or ""
+                    _canon_mr = _canon_row["mr"] or ""
+                    if _canon_status in (
+                        "pending_review",
+                        "pending_approval",
+                    ) or _canon_ms in (
+                        "pending_review",
+                        "pending_approval",
+                    ):
+                        _canon_score = 0
+                    else:
+                        _canon_score = _role_order.get(_canon_mr, 0)
+
+                if _my_score > _canon_score:
+                    # The NEW group has a better role — keep it, leave the OLD canonical
+                    log.info(
+                        "Smart dedup: new #%s (role=%s, score=%d) is better than canonical #%s (role=%s, score=%d) — swapping canonical",
+                        group_id,
+                        member_role,
+                        _my_score,
+                        effective_duplicate_of,
+                        _canon_row["mr"] if _canon_row else "?",
+                        _canon_score,
+                    )
+                    # Make the new group the canonical
+                    _old_canonical = effective_duplicate_of
+                    # Old canonical becomes duplicate of new
+                    # NOTE (verified against the Haskell source): ALWAYS /_leave,
+                    # for any status (pending_review, pending_approval, joined).
+                    # /_leave sends XGrpLeave to the group's admins/owner.
+                    # /_delete entity sends NO message to the group (local cleanup only).
+                    # Status 'leaving' (NOT 'left') until the CLI confirms with CRLeftMemberUser.
+                    queue_command_once_conn(conn, f"/_leave #{_old_canonical}")
+                    # ALWAYS use _promote_canonical so keep=NULL and no A<->B cycles
+                    _promote_canonical(conn, group_id, _old_canonical)
+                    conn.execute(
+                        "UPDATE groups SET status='leaving', last_updated=datetime('now') WHERE group_id=?",
+                        (_old_canonical,),
+                    )
+                    # Migrate links from old canonical to new canonical
+                    conn.execute(
+                        "UPDATE submitted_links SET group_id=? WHERE group_id=?",
+                        (group_id, _old_canonical),
+                    )
+                    conn.execute(
+                        "UPDATE group_alias_links SET canonical_group_id=?, group_id=? WHERE group_id=? OR canonical_group_id=?",
+                        (group_id, group_id, _old_canonical, _old_canonical),
+                    )
+                    # Add the new canonical's link as an alias of itself (if not already present)
+                    if clean_link:
+                        try:
+                            conn.execute(
+                                "INSERT OR IGNORE INTO group_alias_links (canonical_group_id, group_id, link, group_link_id) VALUES (?, ?, ?, ?)",
+                                (group_id, group_id, clean_link, clean_group_link_id),
+                            )
+                        except Exception:
+                            pass
+                    # Break any residual cycle: anyone pointing at new must not, and keep only old->new
+                    conn.execute(
+                        "UPDATE groups SET duplicate_of_group_id=? WHERE duplicate_of_group_id=? AND group_id!=?",
+                        (group_id, group_id, group_id),
+                    )
+                    # (no-op filter: rows that pointed at self shouldn't exist; clear self-loops)
+                    conn.execute(
+                        "UPDATE groups SET duplicate_of_group_id=NULL WHERE group_id=duplicate_of_group_id"
+                    )
+                    log.info(
+                        "Smart dedup swap: #%s is NEW canonical, #%s leaves — links migrated",
+                        group_id,
+                        _old_canonical,
+                    )
+                else:
+                    # The OLD canonical has a better or equal role — leave the NEW group.
+                    # NOTE (verified against the Haskell source): ALWAYS /_leave,
+                    # for any status. /_leave sends XGrpLeave to the group's admins
+                    # even if we are pending. /_delete entity sends NO message to the group.
+                    # Status 'leaving' (NOT 'left') until the CLI confirms.
+                    queue_command_once_conn(conn, f"/_leave #{group_id}")
+                    conn.execute(
+                        "UPDATE groups SET status='leaving', last_updated=datetime('now') WHERE group_id=? AND status NOT IN ('left','deleted')",
+                        (group_id,),
+                    )
+                    log.info(
+                        "Smart dedup: #%s (status=%s) /_leave queued, #%s stays canonical",
+                        group_id,
+                        target_status,
+                        effective_duplicate_of,
+                    )
+                    # NOTE: migrate ALL links from the duplicate to the canonical.
+                    # It used to migrate only pending links, losing the connected ones (the
+                    # working, freshly joined ones). Now it migrates all submitted_links
+                    # and group_alias_links to the canonical group_id.
+                    # NOTE: effective_duplicate_of here is still the valid canonical (NOT None)
+                    conn.execute(
+                        "UPDATE submitted_links SET group_id=? WHERE group_id=?",
+                        (effective_duplicate_of, group_id),
+                    )
+                    conn.execute(
+                        "UPDATE group_alias_links SET canonical_group_id=?, group_id=? WHERE group_id=? OR canonical_group_id=?",
+                        (
+                            effective_duplicate_of,
+                            effective_duplicate_of,
+                            group_id,
+                            group_id,
+                        ),
+                    )
+                    if clean_link:
+                        # Add the duplicate's link as an alias of the canonical
+                        try:
+                            conn.execute(
+                                "INSERT OR IGNORE INTO group_alias_links (canonical_group_id, group_id, link, group_link_id) VALUES (?, ?, ?, ?)",
+                                (
+                                    effective_duplicate_of,
+                                    effective_duplicate_of,
+                                    clean_link,
+                                    clean_group_link_id,
+                                ),
+                            )
+                        except Exception:
+                            pass
+                    log.info(
+                        "Dedup auto-leave: group #%s is duplicate of canonical #%s, migrated links",
+                        group_id,
+                        effective_duplicate_of,
+                    )
+            elif effective_duplicate_of and existing:
+                # groupId already known: do NOT re-queue /_leave (replay protection)
+                log.debug(
+                    "Dedup: group #%s already known, skip auto-leave (replay protection)",
+                    group_id,
+                )
+            # NOTE: post-update dedup. If the group was
+            # updated (name/description change), the new profile hash might
+            # match a different group. Re-check and deduplicate.
+            if not effective_duplicate_of and clean_public_group_id:
+                _check_dedup_after_update(conn, group_id, clean_public_group_id)
+    finally:
+        conn.close()
     # /notify: the post-update dedup above may have marked the
     # group as a duplicate; notify_group_event re-checks visibility
     # (canonical / not deleted / not hidden) before notifying.
@@ -3254,35 +3144,6 @@ def update_group_stats(group_id: int, stat_type: str):
     conn.commit()
     conn.close()
     log.info("Incremented %s for group #%s", col, group_id)
-
-
-def update_group_metadata(
-    group_id: int, member_count=None, name=None, description=None
-):
-    conn = _connect()
-    sets = []
-    params = []
-    if member_count is not None:
-        sets.append("member_count = ?")
-        params.append(int(member_count))
-    if name:
-        sets.append("name = ?")
-        params.append(sanitize(name))
-    if description:
-        sets.append("description = ?")
-        params.append(sanitize(description))
-    try:
-        if sets:
-            # Never touch deleted/leaving/left groups — prevents resurrection via member events
-            params.append(group_id)
-            conn.execute(
-                f"UPDATE groups SET {', '.join(sets)}, last_updated=datetime('now') "
-                f"WHERE group_id = ? AND status NOT IN ('deleted','leaving','left')",
-                params,
-            )
-            conn.commit()
-    finally:
-        conn.close()
 
 
 def record_group_activity(group_id, event_type="msg"):
@@ -3372,7 +3233,9 @@ def mark_link_joined(
             try:
                 canonical_link = canonicalize_link_for_storage(link)
                 if canonical_link:
-                    managed_links.sync_link_group_id(conn, canonical_link, int(group_id))
+                    managed_links.sync_link_group_id(
+                        conn, canonical_link, int(group_id)
+                    )
                     # Store as an alias only if it is a short community link, or if no
                     # short community link exists yet for this group
                     is_short_g = _is_short_community_link(canonical_link)
@@ -4530,70 +4393,6 @@ def reconcile_leaving_from_simplex_db_sync() -> int:
 _MSG42H_SUBQ = "(SELECT COUNT(*) FROM group_activity WHERE group_activity.group_id=g.group_id AND datetime(group_activity.ts) >= datetime('now','-42 hours'))"
 
 
-def _parse_search_query(query: str):
-    safe_q = sanitize(query, MAX_QUERY_LEN).strip()
-    sort = "recent"
-    for flag, sname in (
-        ("-members", "members"),
-        ("-popular", "popular"),
-        ("-name", "name"),
-    ):
-        if re.search(
-            r"(^|\s)" + re.escape(flag) + r"(\s|$)", safe_q, flags=re.IGNORECASE
-        ):
-            sort = sname
-            safe_q = re.sub(
-                r"(^|\s)" + re.escape(flag) + r"(\s|$)",
-                " ",
-                safe_q,
-                flags=re.IGNORECASE,
-            ).strip()
-    use_regex = False
-    if re.search(r"(^|\s)-+regex(\s|$)", safe_q, flags=re.IGNORECASE):
-        use_regex = True
-        safe_q = re.sub(
-            r"(^|\s)-+regex(\s|$)", " ", safe_q, flags=re.IGNORECASE
-        ).strip()
-    # NOTE: -hidedead flag — hide groups with no working link
-    # (no submitted_links with status='connected').
-    # Same parsing pattern as -regex and -filterresults.
-    hide_dead = False
-    if re.search(r"(^|\s)-+hidedead(\s|$)", safe_q, flags=re.IGNORECASE):
-        hide_dead = True
-        safe_q = re.sub(
-            r"(^|\s)-+hidedead(\s|$)", " ", safe_q, flags=re.IGNORECASE
-        ).strip()
-    # NOTE: quoted phrases are extracted into exact
-    # ONLY when there are no AND/OR/NOT operators. With operators the
-    # quotes stay in safe_q and the boolean evaluator handles them
-    # per term (before, "phrase" AND x only matched "phrase").
-    exact = None
-    _has_bool = (" AND " in safe_q) or (" OR " in safe_q) or (" NOT " in safe_q)
-    if (
-        not _has_bool
-        and len(safe_q) >= 2
-        and safe_q.startswith('"')
-        and safe_q.endswith('"')
-    ):
-        exact = sanitize(safe_q[1:-1].strip(), MAX_QUERY_LEN)
-        safe_q = ""
-    elif not _has_bool:
-        m = re.search(r'"([^"]+)"', safe_q)
-        if m:
-            exact = sanitize(m.group(1).strip(), MAX_QUERY_LEN)
-            safe_q = re.sub(r'"[^"]+"', " ", safe_q).strip()
-    return safe_q, exact, use_regex, sort, hide_dead
-
-
-def _parse_community_search_query(query: str):
-    """Parse search flags/phrases plus community type:/role: filters."""
-    filters = community.extract_search_filters(sanitize(query, MAX_QUERY_LEN))
-    safe_q, exact, use_regex, sort, hide_dead = _parse_search_query(
-        filters.clean_query
-    )
-    return safe_q, exact, use_regex, sort, hide_dead, filters
-
-
 def _public_roles_by_group(
     conn,
 ) -> dict[tuple[int, str], set[str]]:
@@ -4654,9 +4453,7 @@ def _is_restricted_contributor_link(
         return False
     for row in rows:
         d = dict(row)
-        row_links = " ".join(
-            str(d.get(k) or "") for k in ("full_link", "short_link")
-        )
+        row_links = " ".join(str(d.get(k) or "") for k in ("full_link", "short_link"))
         if (
             d.get("full_link") != link
             and d.get("short_link") != link
@@ -4674,204 +4471,6 @@ def _is_restricted_contributor_link(
         if int(d.get("contributor_publication_authorized") or 0) != 1:
             return True
     return False
-
-
-def _normalize_search_text(text: str) -> str:
-    """Normalize Unicode text for search matching.
-    Uses NFKD to convert Mathematical Alphanumeric Symbols (𝕸𝖆𝖌𝖎𝖈) and other
-    fancy Unicode to their ASCII equivalents (Magic), then lowercases.
-    Without it, searching 'magic' would not match '𝕸𝖆𝖌𝖎𝖈'.
-    """
-    return unicodedata.normalize("NFKD", text).lower()
-
-
-def _row_matches_search(r, raw_q: str, exact: str | None, use_regex: bool) -> bool:
-    hay = " ".join(
-        [
-            str(r.get("name") or ""),
-            str(r.get("full_name") or ""),
-            str(r.get("description") or ""),
-            str(r.get("short_descr") or ""),
-        ]
-    )
-    # NOTE: use NFKD normalization so Unicode fancy text matches ASCII search
-    hay_norm = _normalize_search_text(hay)
-    has_and = " AND " in raw_q
-    has_or = " OR " in raw_q
-    has_not = " NOT " in raw_q
-    has_parens = "(" in raw_q or ")" in raw_q
-    if use_regex:
-        # NOTE: regex + AND/OR/NOT/parentheses together (before, with
-        # -regex the operators were literal text and were ignored).
-        # With operators every term is a regex (re.I, raw haystack,
-        # like the old mode); without operators the whole query stays ONE
-        # regex, exactly as before.
-        if has_and or has_or or has_not or has_parens:
-            return _eval_boolean_search(raw_q, hay_norm, hay_raw=hay, use_regex=True)
-        return safe_regex_search(exact or raw_q or ".*", hay, re.IGNORECASE)
-    if exact:
-        return _normalize_search_text(exact) in hay_norm
-    if not raw_q:
-        return True
-    # Support uppercase AND/OR/NOT and parenthesized groups with precedence
-    # NOT > AND > OR. Grouping lets queries like
-    # "(monero OR bitcoin) AND type:channel" work after filter extraction.
-    raw_q_norm = _normalize_search_text(raw_q)
-    if has_and or has_or or has_not or has_parens:
-        return _eval_boolean_search(raw_q, hay_norm)
-    # Simple substring match (existing behavior)
-    return raw_q_norm in hay_norm
-
-
-def _boolean_tokenize(query: str) -> list[tuple[str, str]]:
-    """Tokenize a search query into parentheses, operators and terms.
-
-    Operators are exact uppercase AND/OR/NOT; quoted phrases stay one term;
-    adjacent non-operator words form one substring term (legacy behavior).
-    """
-    tokens: list[tuple[str, str]] = []
-    i = 0
-    n = len(query or "")
-    while i < n:
-        ch = query[i]
-        if ch.isspace():
-            i += 1
-            continue
-        if ch in "()":
-            tokens.append((ch, ""))
-            i += 1
-            continue
-        if ch == '"':
-            end = query.find('"', i + 1)
-            if end < 0:
-                term = query[i + 1 :]
-                i = n
-            else:
-                term = query[i + 1 : end]
-                i = end + 1
-            tokens.append(("TERM", term))
-            continue
-        j = i
-        while j < n and not query[j].isspace() and query[j] not in '()"':
-            j += 1
-        word = query[i:j]
-        i = j
-        if word in ("AND", "OR", "NOT"):
-            tokens.append((word, ""))
-        else:
-            tokens.append(("TERM", word))
-    merged: list[tuple[str, str]] = []
-    for kind, value in tokens:
-        if kind == "TERM":
-            if merged and merged[-1][0] == "TERM":
-                merged[-1] = ("TERM", (merged[-1][1] + " " + value).strip())
-            elif value:
-                merged.append(("TERM", value))
-        else:
-            merged.append((kind, value))
-    return merged
-
-
-def _boolean_terms(query: str) -> list[str]:
-    """Return the normalized term list used by the boolean evaluator."""
-    return [value for kind, value in _boolean_tokenize(query) if kind == "TERM" and value]
-
-
-def _eval_boolean_search(
-    query: str, hay_norm: str, hay_raw: str | None = None, use_regex: bool = False
-) -> bool:
-    """Evaluate a search query with AND/OR/NOT and parentheses.
-
-    Operators must be UPPERCASE; NOT > AND > OR precedence. A term directly
-    following another term/group (or NOT) implies AND, preserving the legacy
-    "linux NOT arch" behavior. With use_regex=True every term is a regular
-    expression matched against the raw haystack.
-    """
-    if len(query) > MAX_QUERY_LEN:
-        return False
-    tokens = _boolean_tokenize(query)
-    if not tokens or len(tokens) > 256:
-        return False
-    terms = _boolean_terms(query)
-    if use_regex and len(terms) > MAX_REGEX_TERMS:
-        return False
-    pos = 0
-    depth = 0
-
-    def parse_primary() -> bool:
-        nonlocal pos, depth
-        if pos >= len(tokens):
-            return False
-        kind, value = tokens[pos]
-        if kind == "(":
-            if depth >= 32:
-                return False
-            depth += 1
-            pos += 1
-            result = parse_or()
-            if pos < len(tokens) and tokens[pos][0] == ")":
-                pos += 1
-            else:
-                result = False
-            depth -= 1
-            return result
-        if kind == "TERM":
-            pos += 1
-            return _term_matches(value, hay_norm, hay_raw, use_regex)
-        return False
-
-    def parse_not() -> bool:
-        nonlocal pos
-        if pos < len(tokens) and tokens[pos][0] == "NOT":
-            pos += 1
-            return not parse_not()
-        return parse_primary()
-
-    def parse_and() -> bool:
-        nonlocal pos
-        left = parse_not()
-        while pos < len(tokens):
-            kind = tokens[pos][0]
-            if kind == "AND":
-                pos += 1
-                right = parse_not()
-                left = left and right
-            elif kind in ("NOT", "TERM", "("):
-                right = parse_not()
-                left = left and right
-            else:
-                break
-        return left
-
-    def parse_or() -> bool:
-        nonlocal pos
-        left = parse_and()
-        while pos < len(tokens) and tokens[pos][0] == "OR":
-            pos += 1
-            right = parse_and()
-            left = left or right
-        return left
-
-    result = parse_or()
-    return bool(result and pos == len(tokens))
-
-
-def _term_matches(
-    term: str, hay_norm: str, hay_raw: str | None = None, use_regex: bool = False
-) -> bool:
-    """Check if a single search term matches the haystack.
-    Supports quoted exact phrases: "linux arch".
-    With use_regex=True the term is a regular expression (re.I) matched
-    against the RAW haystack; an invalid regex matches nothing.
-    """
-    term = term.strip().strip('"')
-    if not term:
-        return True
-    if use_regex:
-        return safe_regex_search(
-            term, hay_raw if hay_raw is not None else hay_norm, re.IGNORECASE
-        )
-    return _normalize_search_text(term) in hay_norm
 
 
 # ------------------------------------------------------------------
@@ -4955,9 +4554,7 @@ def _notify_row_matches(query: str, row_new: dict, row_old, conn=None):
     A notification is only emitted when the community has at least one active,
     authorized public link whose type/role is consistent with the filters.
     """
-    safe_q, exact, use_regex, _sort, _hd, filters = _parse_community_search_query(
-        query
-    )
+    safe_q, exact, use_regex, _sort, _hd, filters = _parse_community_search_query(query)
     if filters.invalid:
         return False
     if not safe_q and not exact and not filters.types and not filters.roles:
@@ -4983,9 +4580,7 @@ def _notify_row_matches(query: str, row_new: dict, row_old, conn=None):
         row_new, filters, public_join_roles=public_roles
     ):
         return False
-    if (safe_q or exact) and not _row_matches_search(
-        row_new, safe_q, exact, use_regex
-    ):
+    if (safe_q or exact) and not _row_matches_search(row_new, safe_q, exact, use_regex):
         return False
     if row_old is not None:
         old_type = community.normalize_community_type(
@@ -5263,7 +4858,11 @@ def _dedupe_short_links_for_display(conn, links):
 
     has_short = bool(out)
     for lnk, disc in other:
-        if has_short and "simplex:/contact#" in lnk and not _is_short_community_link(lnk):
+        if (
+            has_short
+            and "simplex:/contact#" in lnk
+            and not _is_short_community_link(lnk)
+        ):
             continue
         out.append((lnk, disc))
     return out
@@ -5497,6 +5096,16 @@ def search_groups(
             "AND EXISTS (SELECT 1 FROM submitted_links s "
             "WHERE s.group_id=g.group_id AND s.status='connected')"
         )
+    type_clause = ""
+    type_params: list[str] = []
+    if filters.types:
+        types_sorted = sorted(filters.types)
+        type_clause = (
+            "AND COALESCE(g.community_type,'unknown') IN ("
+            + ",".join("?" for _ in types_sorted)
+            + ")"
+        )
+        type_params.extend(types_sorted)
     rows = conn.execute(
         f"""
         SELECT g.*, {_MSG42H_SUBQ} AS msg_42h
@@ -5505,10 +5114,11 @@ def search_groups(
           AND g.duplicate_of_group_id IS NULL
           AND COALESCE(g.hidden,0)=0
           {hide_dead_clause}
+          {type_clause}
         ORDER BY {order_by}
         LIMIT ?
     """,
-        (MAX_GROUP_SCAN_ROWS,),
+        (*type_params, MAX_GROUP_SCAN_ROWS),
     ).fetchall()
     conn.execute("UPDATE stats SET total_searches = total_searches + 1 WHERE id = 1")
     conn.commit()
@@ -5525,9 +5135,7 @@ def search_groups(
         if filter_blacklist and name_low in blacklist:
             continue
         roles = (
-            public_roles.get(
-                (int(d.get("group_id") or 0), d["community_type"]), set()
-            )
+            public_roles.get((int(d.get("group_id") or 0), d["community_type"]), set())
             if filters.roles
             else None
         )
@@ -5912,7 +5520,9 @@ def _prune_messages_conn(conn: Any, keep: int) -> None:
             "DELETE FROM messages WHERE contact_id IS NOT NULL AND datetime(timestamp) < datetime('now', ?)",
             (f"-{int(DM_RETENTION_DAYS)} days",),
         )
-    if OSINT_ENABLED and OSINT_RETENTION_DAYS > 0:
+    if OSINT_RETENTION_DAYS > 0:
+        # Retention is enforced even when OSINT collection is currently disabled,
+        # so previously collected member data does not persist indefinitely.
         try:
             conn.execute(
                 "DELETE FROM member_presence WHERE datetime(last_seen) < datetime('now', ?)",
@@ -5925,15 +5535,19 @@ def _prune_messages_conn(conn: Any, keep: int) -> None:
         except sqlite3.Error:
             pass
         try:
-            oc = _osint_connect()
-            try:
-                oc.execute(
-                    "DELETE FROM osint_members WHERE datetime(last_seen) < datetime('now', ?)",
-                    (f"-{int(OSINT_RETENTION_DAYS)} days",),
-                )
-                oc.commit()
-            finally:
-                oc.close()
+            osint_path = os.getenv(
+                "OSINT_DB_PATH", str(Path(DB_PATH).parent / "osint_roster.db")
+            )
+            if db_layer.is_postgres() or Path(osint_path).exists():
+                oc = _osint_connect()
+                try:
+                    oc.execute(
+                        "DELETE FROM osint_members WHERE datetime(last_seen) < datetime('now', ?)",
+                        (f"-{int(OSINT_RETENTION_DAYS)} days",),
+                    )
+                    oc.commit()
+                finally:
+                    oc.close()
         except Exception as e:
             log.warning("OSINT retention cleanup failed: %s", type(e).__name__)
 
@@ -5986,7 +5600,7 @@ def _prune_export_files() -> None:
                             path.unlink()
                     except OSError:
                         pass
-        if OSINT_ENABLED and OSINT_RETENTION_DAYS > 0:
+        if OSINT_RETENTION_DAYS > 0:
             osint_cutoff = now - OSINT_RETENTION_DAYS * 86400
             avatar_root = Path(AVATAR_DIR)
             if avatar_root.is_dir():
@@ -6580,9 +6194,7 @@ class CrawlerBot:
             ).fetchone()
             if row_types and row_types[0]:
                 loaded_types = json.loads(row_types[0])
-                self.all_types = {
-                    int(k): v for k, v in loaded_types.items() if v
-                }
+                self.all_types = {int(k): v for k, v in loaded_types.items() if v}
             # Load report_lists
             row_reports = conn.execute(
                 "SELECT value FROM bot_state WHERE key='report_lists'"
@@ -7053,7 +6665,13 @@ class CrawlerBot:
                     seen_gids.add(gid)
                     _ctype_idx = _group_community_type_arg(gi)
                     member_count, _mc_known_idx = _group_member_count(
-                        gi, _ctype_idx or community.normalize_community_type(profile.get("publicGroup", {}).get("groupType") if isinstance(profile.get("publicGroup"), dict) else "")
+                        gi,
+                        _ctype_idx
+                        or community.normalize_community_type(
+                            profile.get("publicGroup", {}).get("groupType")
+                            if isinstance(profile.get("publicGroup"), dict)
+                            else ""
+                        ),
                     )
                     membership = gi.get("membership", {}) or {}
                     if not isinstance(membership, dict):
@@ -7303,7 +6921,7 @@ class CrawlerBot:
         SimpleX CLI does NOT replay events to a reconnected WebSocket — messages
         received during downtime are silently lost from the bot's perspective.
         This function reads the CLI's own SQLite DB (read-only, mounted at
-        SIMPLEX_CLI_DB) and reprocesses received DMs from the last 10 minutes
+        SIMPLEX_CHAT_DB_PATH) and reprocesses received DMs from the last 10 minutes
         that are not already in crawler.db. Legacy log text still mentions a
         4h window, but the SQL filter is -10 minutes.
         """
@@ -7312,12 +6930,10 @@ class CrawlerBot:
                 "_catchup_missed_dms: SQLite CLI DB is unavailable with PostgreSQL-backed SimpleX Chat; relying on events"
             )
             return
-        SIMPLEX_CLI_DB = os.environ.get(
-            "SIMPLEX_CLI_DB", "/app/simplex-data/chat_chat.db"
-        )
-        if not os.path.exists(SIMPLEX_CLI_DB):
+        if not os.path.exists(SIMPLEX_CHAT_DB_PATH):
             log.info(
-                "_catchup_missed_dms: CLI DB not found at %s, skipping", SIMPLEX_CLI_DB
+                "_catchup_missed_dms: CLI DB not found at %s, skipping",
+                SIMPLEX_CHAT_DB_PATH,
             )
             return
         try:
@@ -7325,7 +6941,7 @@ class CrawlerBot:
             # crawler.db". This avoids relying on a global last_ts, which skipped
             # messages from less active contacts.
             try:
-                _cli_uri = Path(SIMPLEX_CLI_DB).resolve().as_uri()
+                _cli_uri = Path(SIMPLEX_CHAT_DB_PATH).resolve().as_uri()
             except ValueError:
                 log.warning("_catchup_missed_dms: invalid CLI DB path")
                 return
@@ -8278,7 +7894,10 @@ class CrawlerBot:
                                 raise PermissionError(
                                     "community type is unknown; reconcile with SimpleX Chat first"
                                 )
-                            if action_name == "create_group_link" and not action_role_raw:
+                            if (
+                                action_name == "create_group_link"
+                                and not action_role_raw
+                            ):
                                 requested_role = community.default_join_role(ctype)
                             else:
                                 requested_role = community.normalize_join_role(
@@ -8289,9 +7908,10 @@ class CrawlerBot:
                                     f"join role {requested_role or 'unknown'} not allowed for {ctype}"
                                 )
                             expected_role = requested_role
-                            cli_role = community.cli_role_for_join_role(
-                                ctype, expected_role
-                            ) or ""
+                            cli_role = (
+                                community.cli_role_for_join_role(ctype, expected_role)
+                                or ""
+                            )
                             if not cli_role:
                                 raise ValueError("no official CLI role for join role")
                         finally:
@@ -8439,17 +8059,15 @@ class CrawlerBot:
                         result = "group_link_role_updated"
                     elif action_name == "rotate_group_link":
                         if parsed:
-                            cid = await send_cmd(
-                                self.ws, f"/_delete link #{gid}"
-                            )
+                            cid = await send_cmd(self.ws, f"/_delete link #{gid}")
                             del_resp = await self._wait_response(cid, timeout=30)
                             if del_resp is None:
                                 raise RuntimeError(
                                     "group link deletion timeout; refusing to create a replacement"
                                 )
-                            if _is_error_response(del_resp) and not _is_explicit_no_group_link(
+                            if _is_error_response(
                                 del_resp
-                            ):
+                            ) and not _is_explicit_no_group_link(del_resp):
                                 raise RuntimeError("group link deletion failed")
                             conn_w = _connect()
                             try:
@@ -8470,14 +8088,10 @@ class CrawlerBot:
                             raise RuntimeError(
                                 "group link rotation failed while creating replacement"
                             )
-                        self._sync_group_community_type_from_response(
-                            create_resp, gid
-                        )
+                        self._sync_group_community_type_from_response(create_resp, gid)
                         parsed = managed_links.parse_group_link(create_resp)
                         if not parsed:
-                            raise RuntimeError(
-                                "group link rotation returned no link"
-                            )
+                            raise RuntimeError("group link rotation returned no link")
                         actual = community.join_role_from_cli_role(
                             ctype, parsed.get("accept_member_role")
                         )
@@ -9072,7 +8686,10 @@ class CrawlerBot:
                                             "UPDATE groups SET community_type=?, is_channel=?, last_updated=datetime('now') WHERE group_id=?",
                                             (
                                                 _mr_ctype,
-                                                1 if _mr_ctype == community.COMMUNITY_CHANNEL else 0,
+                                                1
+                                                if _mr_ctype
+                                                == community.COMMUNITY_CHANNEL
+                                                else 0,
                                                 gid,
                                             ),
                                         )
@@ -10980,16 +10597,8 @@ class CrawlerBot:
                         )
                         return
                     requested = arg.strip()
-                    if requested.lower() not in {
-                        x.lower() for x in i18n.available_locales()
-                    } and requested.lower().replace("_", "-") not in {
-                        "en",
-                        "es",
-                        "ru",
-                        "zh",
-                        "zh-cn",
-                        "zh-hans",
-                    }:
+                    resolved_locale = i18n.resolve_locale(requested)
+                    if not resolved_locale:
                         await send_message(
                             self.ws,
                             chat_ref,
@@ -10998,7 +10607,9 @@ class CrawlerBot:
                         return
                     conn_l = _connect()
                     try:
-                        new_locale = i18n.set_user_locale(conn_l, contact_id, requested)
+                        new_locale = i18n.set_user_locale(
+                            conn_l, contact_id, resolved_locale
+                        )
                     finally:
                         conn_l.close()
                     user_lang = new_locale
@@ -11679,9 +11290,11 @@ class CrawlerBot:
                         name = r["name"] or f"User #{r['group_id']}"
                         if filter_b and name.strip().lower() in blacklist:
                             continue
-                        if _fast_type and community.normalize_community_type(
-                            r["community_type"]
-                        ) != _fast_type:
+                        if (
+                            _fast_type
+                            and community.normalize_community_type(r["community_type"])
+                            != _fast_type
+                        ):
                             continue
                         filtered_rows.append(r)
 
@@ -12017,9 +11630,7 @@ class CrawlerBot:
                         ).fetchone()
                         if canon_row and canon_row["duplicate_of_group_id"]:
                             canon_id = canon_row["duplicate_of_group_id"]
-                            canon_row = conn.execute(
-                                _sel_group, (canon_id,)
-                            ).fetchone()
+                            canon_row = conn.execute(_sel_group, (canon_id,)).fetchone()
                         if canon_row:
                             gid = canon_row["group_id"]
                             gname = canon_row["name"] or "Unknown"
@@ -12083,9 +11694,7 @@ class CrawlerBot:
                                     pl.get("join_role"),
                                     pl.get("community_type") or _gctype,
                                 )
-                                role_label = i18n.t(
-                                    user_lang, f"bot.join_role_{role}"
-                                )
+                                role_label = i18n.t(user_lang, f"bot.join_role_{role}")
                                 shown_links.append((lnk, role_label))
                                 if len(shown_links) >= 15:
                                     break
@@ -12323,9 +11932,7 @@ class CrawlerBot:
                             counts[name] = counts.get(name, 0) + 1
                     finally:
                         conn.close()
-                    ranked = sorted(
-                        counts.items(), key=lambda kv: (-kv[1], kv[0])
-                    )[:10]
+                    ranked = sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))[:10]
                     if ranked:
                         out = [i18n.t(user_lang, "bot.rank_header")]
                         for idx, (name, count) in enumerate(ranked, 1):
@@ -12876,18 +12483,16 @@ class CrawlerBot:
         else:
             _m42_markup = "!1 0!"
         entry += "\n" + i18n.t(lang, "bot.fmt_messages", count=_m42_markup)
-        count_known = bool(r.get("member_count_known")) or int(
-            r.get("member_count", 0) or 0
-        ) > 0
+        count_known = (
+            bool(r.get("member_count_known")) or int(r.get("member_count", 0) or 0) > 0
+        )
         if r.get("status") in ("pending_review", "pending_approval") or not count_known:
             label = (
                 "bot.fmt_subscribers_na"
                 if ctype == community.COMMUNITY_CHANNEL
                 else "bot.fmt_members_na"
             )
-            entry += "\n" + i18n.t(
-                lang, label, status=r.get("status") or "unknown"
-            )
+            entry += "\n" + i18n.t(lang, label, status=r.get("status") or "unknown")
         else:
             _mc = r.get("member_count", 0) or 0
             if _mc >= 100:
@@ -13410,13 +13015,19 @@ class CrawlerBot:
             try:
                 conn = _connect()
                 try:
+                    role_scope = (
+                        "AND group_id IS NOT NULL"
+                        if self.role == "scraper"
+                        else "AND contact_id IS NOT NULL"
+                    )
                     rows = conn.execute(
-                        """
+                        f"""
                         SELECT id, chat_item_id, group_id, contact_id
                         FROM messages
                         WHERE chat_item_id IS NOT NULL
                           AND deleted_from_cli = 0
                           AND COALESCE(sender,'') != 'Bot'
+                          {role_scope}
                         ORDER BY id ASC
                         LIMIT ?
                     """,
@@ -14911,8 +14522,13 @@ class CrawlerBot:
                                     known_gi,
                                     _kctype
                                     or community.normalize_community_type(
-                                        (known_gi or {}).get("groupProfile", {}).get("publicGroup", {}).get("groupType")
-                                        if isinstance((known_gi or {}).get("groupProfile"), dict)
+                                        (known_gi or {})
+                                        .get("groupProfile", {})
+                                        .get("publicGroup", {})
+                                        .get("groupType")
+                                        if isinstance(
+                                            (known_gi or {}).get("groupProfile"), dict
+                                        )
                                         else ""
                                     ),
                                 )
@@ -14927,9 +14543,15 @@ class CrawlerBot:
                                     known_mstatus or _st,
                                     "",
                                     "",
-                                    (((known_gi or {}).get("membership") or {}).get("memberRole", "")
-                                     if isinstance((known_gi or {}).get("membership"), dict)
-                                     else ""),
+                                    (
+                                        ((known_gi or {}).get("membership") or {}).get(
+                                            "memberRole", ""
+                                        )
+                                        if isinstance(
+                                            (known_gi or {}).get("membership"), dict
+                                        )
+                                        else ""
+                                    ),
                                     _kctype,
                                     _kmc_known,
                                 )
@@ -15207,6 +14829,19 @@ class CrawlerBot:
                                                 :10
                                             ],
                                         )
+                        elif max_item_id > last_id:
+                            # Event-only batches still advance the cursor so the
+                            # same items are not re-fetched and newer text messages
+                            # are eventually reached in descending windows.
+                            conn = _connect()
+                            try:
+                                conn.execute(
+                                    "UPDATE groups SET last_chat_item_id=? WHERE group_id=?",
+                                    (max_item_id, gid),
+                                )
+                                conn.commit()
+                            finally:
+                                conn.close()
                         # Pause between groups to avoid flooding the CLI
                         await asyncio.sleep(2.0)
                     except Exception as e:
@@ -15409,6 +15044,11 @@ async def main():
     and one-shot tasks are not restarted.
     """
     log.info("main(): start")
+    try:
+        i18n.validate_or_raise()
+    except i18n.LocalizationError as loc_err:
+        log.critical("Invalid localization catalogs: %s", loc_err)
+        raise SystemExit(2)
     try:
         sec_cfg = load_security_config()
     except ConfigError as cfg_err:

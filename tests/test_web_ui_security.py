@@ -37,6 +37,27 @@ class WebUiSecurityTests(unittest.TestCase):
         self.assertTrue(web_ui._is_loopback("::ffff:127.0.0.1"))
         self.assertFalse(web_ui._is_loopback("10.0.0.5"))
 
+    def test_host_header_validation_blocks_dns_rebinding(self):
+        """Host validation accepts loopback hosts and rejects foreign names."""
+        from unittest import mock
+
+        with mock.patch.dict(os.environ, {"WEBUI_ALLOWED_HOSTS": ""}, clear=False):
+            self.assertTrue(web_ui._host_header_allowed("127.0.0.1:8000"))
+            self.assertTrue(web_ui._host_header_allowed("localhost:8000"))
+            self.assertTrue(web_ui._host_header_allowed("[::1]:8000"))
+            self.assertFalse(web_ui._host_header_allowed("evil.example"))
+            self.assertFalse(web_ui._host_header_allowed("127.0.0.1.evil.example"))
+            self.assertFalse(web_ui._host_header_allowed(""))
+
+    def test_basic_auth_decision_with_proxy_hardening(self):
+        """Configured passwords are enforced for loopback unless explicitly exempted."""
+        self.assertFalse(web_ui._requires_basic_auth(False, False))
+        self.assertTrue(web_ui._requires_basic_auth(True, False))
+        self.assertTrue(web_ui._requires_basic_auth(False, True))
+        self.assertTrue(web_ui._requires_basic_auth(True, True))
+        self.assertFalse(web_ui._requires_basic_auth(False, True, True))
+        self.assertTrue(web_ui._requires_basic_auth(True, True, True))
+
     def test_osint_disabled_by_default(self):
         """With OSINT_ENABLED=0 the dashboard does not expose OSINT features."""
         self.assertFalse(web_ui._osint_enabled())

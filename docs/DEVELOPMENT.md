@@ -17,9 +17,11 @@ python3 -c 'import i18n; assert not i18n.validate_catalogs()'
 python3 scripts/ci/check-compose.py podman-compose.yml
 ```
 
-The workflow is manual-only (`workflow_dispatch` is the sole trigger; no push,
-pull request, schedule or automatic execution). CI mirrors the static checks
-plus mypy/bandit/ShellCheck/Hadolint/YAML checks, PostgreSQL integration,
+The workflow is manual-only (`workflow_dispatch` is the sole trigger; never add
+push, pull request, schedule or automatic triggers). CI mirrors the static
+checks plus mypy/bandit/ShellCheck/Hadolint/YAML checks, `pip-audit` dependency
+auditing, coverage reporting, container image import smoke checks, PostgreSQL
+integration,
 matrix source builds for SimpleX SQLite/SQLCipher and PostgreSQL clients,
 isolated local SimpleX smoke tests for both backends and image
 build/isolation checks. Regression tests cover config bounds/NaN, CLI command
@@ -42,6 +44,8 @@ Update all four catalogs with matching placeholders; validate with
 `i18n.validate_catalogs()`. Upstream snapshots must be compatible immutable
 commits; verify with `scripts/ci/verify-sources.py` and update only through
 `update-simplex.sh`. See docs/LOCALIZATION.md, docs/BUILDING.md.
+Development-only test/CI tools live in `requirements-dev.txt` (`httpx`,
+`coverage`, `pip-audit`) and are not copied into runtime images.
 
 ## Git and secrets
 

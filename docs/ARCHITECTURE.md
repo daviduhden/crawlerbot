@@ -49,7 +49,8 @@ required.
   statement/lock timeouts, autocommit by default, hybrid dict/index rows) plus
   a SQL compatibility translator for legacy SQLite SQL. Multi-statement writes
   use `db.transaction(conn)` (`BEGIN IMMEDIATE` on SQLite, explicit transaction
-  on PostgreSQL); migrations are versioned in `migrations/postgres/`, applied
+  on PostgreSQL; critical group-link submission/upsert paths are wrapped);
+  migrations are versioned in `migrations/postgres/`, applied
   atomically per file under a session advisory lock. `executemany` batches omit
   `RETURNING id`. PostgreSQL queries avoid SQLite-only `date()`/`HAVING` aliases
   and backend-specific CASTs.
@@ -57,9 +58,11 @@ required.
   language preference; `003` SQLite-compatible UTC `datetime()/strftime()`
   functions; `004` managed-link actions and group publication authorization;
   `005` community types/join roles, link provenance/verification/availability,
-  per-link contributor consent and multi-link indexes. All existing SQLite
-  startup migrations are mirrored non-destructively (`ALTER TABLE ... ADD
-  COLUMN` if missing) for SQLite databases.
+  per-link contributor consent and multi-link indexes; `006` additional
+  catalog composite indexes. Shared SQLite compatibility DDL and the required
+  schema-column contract live in `schema_contract.py` (validated at bot init
+  and PostgreSQL integration tests); `community_search.py` and `link_utils.py`
+  isolate pure search/link logic shared by bot/web.
 - SQLite/SQLCipher is the default (`CRAWLER_DB_BACKEND=sqlite`); PostgreSQL is
   optional (`CRAWLER_DB_BACKEND=postgres`, Compose profile `postgres`).
 - SimpleX Chat/SimpleXMQ manage their own SQLite/SQLCipher files or optional

@@ -8,26 +8,32 @@
 # Secrets are read from read-only mounts under /run/secrets and never logged.
 set -eu
 
-# Read a password file, failing closed if the mount is missing/unreadable.
+# Read a password file, failing closed if missing, unreadable or empty.
 read_secret() {
 	file="$1"
 	if [ ! -r "$file" ]; then
 		echo "ERROR: missing PostgreSQL secret file: $file" >&2
 		exit 1
 	fi
-	cat "$file"
+	value=$(cat "$file")
+	if [ -z "$value" ]; then
+		echo "ERROR: empty PostgreSQL secret file: $file" >&2
+		exit 1
+	fi
+	printf '%s' "$value"
 }
 
 CRAWLERBOT_PW=$(read_secret /run/secrets/crawlerbot_db_password)
 SCRAPER_PW=$(read_secret /run/secrets/simplex_scraper_db_password)
 FRONTEND_PW=$(read_secret /run/secrets/simplex_frontend_db_password)
+export CRAWLERBOT_PW SCRAPER_PW FRONTEND_PW
 
-# psql substitutes :'var' as a safely quoted SQL literal, so arbitrary
-# generated passwords cannot break out of the statement.
-psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname postgres \
-	-v crawlerbot_pw="$CRAWLERBOT_PW" \
-	-v scraper_pw="$SCRAPER_PW" \
-	-v frontend_pw="$FRONTEND_PW" <<'SQL'
+# Pass secrets through environment variables read with psql \getenv; never
+# place password values in the psql process arguments.
+psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname postgres <<'SQL'
+\getenv crawlerbot_pw CRAWLERBOT_PW
+\getenv scraper_pw SCRAPER_PW
+\getenv frontend_pw FRONTEND_PW
 CREATE ROLE crawlerbot LOGIN PASSWORD :'crawlerbot_pw';
 CREATE ROLE simplex_scraper LOGIN PASSWORD :'scraper_pw';
 CREATE ROLE simplex_frontend LOGIN PASSWORD :'frontend_pw';

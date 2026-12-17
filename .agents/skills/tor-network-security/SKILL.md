@@ -11,9 +11,12 @@ fetches/notifications or healthchecks.
 ## Procedure
 1. Verify only `tor` attaches to `egress`; SimpleX CLIs attach only internal
    networks; bots share CLI netns; optional PostgreSQL/web networks are internal.
-   The scraper CLI mounts only `bot-data/exports` (handoff/zombie flags), never
-   the full `bot-data` directory; entrypoint passes explicit `--socks-mode
-   always` and `--smp-proxy-fallback no` with fail-closed Tor/PostgreSQL gates.
+   `torrc` must bind Socks/DNS only to loopback + static internal addresses
+   (not `0.0.0.0` on egress). The scraper CLI mounts only `bot-data/exports`
+   (handoff/zombie flags), never the full `bot-data` directory; entrypoint
+   passes explicit `--socks-mode always` and `--smp-proxy-fallback no`, fails
+   closed on missing/invalid compiled backend marker, and uses fail-closed
+   Tor/PostgreSQL gates.
 2. Ensure CLI DNS points to Tor DNSPort and Postgres uses internal IP/static
    mapping; verify no leak via local resolver.
 3. Entrypoint waits for Tor (and optional PostgreSQL when enabled) and stops

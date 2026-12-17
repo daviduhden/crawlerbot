@@ -58,7 +58,13 @@ import community_model
 import db as db_layer
 import i18n
 import managed_links
+import schema_contract
 from config import ConfigError, load_security_config
+from link_utils import (
+    canonicalize_link_for_storage,
+    clean_link,
+)
+from link_utils import is_short_community_link as _is_short_community_link
 from security_utils import (
     MAX_QUERY_LEN,
     clamp,
@@ -76,6 +82,10 @@ try:
     _SEC_CFG = load_security_config()
 except ConfigError as _cfg_err:
     raise RuntimeError(f"Invalid configuration: {_cfg_err}") from _cfg_err
+try:
+    i18n.validate_or_raise()
+except i18n.LocalizationError as _loc_err:
+    raise RuntimeError(f"Invalid localization catalogs: {_loc_err}") from _loc_err
 
 
 # Request limits and sliding-window rate-limit state. The buckets are
@@ -217,6 +227,71 @@ def _is_loopback(ip: str) -> bool:
     return ip in ("127.0.0.1", "::1", "localhost")
 
 
+def _env_flag(name: str, default: bool = False) -> bool:
+    raw = (os.getenv(name, "") or "").strip().lower()
+    if raw in ("1", "true", "yes", "on", "enabled"):
+        return True
+    if raw in ("0", "false", "no", "off", "disabled"):
+        return False
+    return default
+
+
+def _allowed_webui_hosts() -> set[str]:
+    """Return allowed Host header names (default loopback hostnames)."""
+    raw = (os.getenv("WEBUI_ALLOWED_HOSTS", "") or "").strip()
+    entries = [x.strip().lower() for x in raw.split(",") if x.strip()]
+    if not entries:
+        entries = ["127.0.0.1", "localhost", "::1"]
+    hosts: set[str] = set()
+    for entry in entries:
+        host = entry.strip("[]")
+        if host and all(ch.isalnum() or ch in ".-:_" for ch in host):
+            hosts.add(host)
+    return hosts
+
+
+def _host_header_allowed(value: str) -> bool:
+    """Validate the HTTP Host header against explicit allowed hostnames."""
+    value = (value or "").strip()
+    if not value or any(ch in value for ch in "/\\@ \t\r\n"):
+        return False
+    try:
+        parsed = urllib.parse.urlsplit("//" + value)
+        host = (parsed.hostname or "").lower()
+        _ = parsed.port  # validates port syntax
+    except ValueError:
+        return False
+    if not host or parsed.path or parsed.query or parsed.fragment:
+        return False
+    if parsed.username or parsed.password:
+        return False
+    return host in _allowed_webui_hosts()
+
+
+def _webui_password_configured() -> bool:
+    """True when a dashboard password is configured via env or secret file."""
+    return bool(
+        os.getenv("WEBUI_PASSWORD_FILE", "").strip()
+        or os.getenv("WEBUI_PASSWORD", "").strip()
+    )
+
+
+def _requires_basic_auth(
+    remote: bool, password_configured: bool, allow_loopback_no_auth: bool = False
+) -> bool:
+    """Decide whether Basic auth is required for a request.
+
+    Loopback is passwordless only when no password is configured, or when the
+    explicit local development opt-out is enabled. If a password is configured
+    it is enforced for loopback too, preventing proxy/tunnel bypass.
+    """
+    if remote:
+        return True
+    if allow_loopback_no_auth:
+        return False
+    return password_configured
+
+
 def _rate_hit(
     bucket: dict, lock: threading.Lock, key: str, limit: int, window: float = 60.0
 ) -> bool:
@@ -293,13 +368,16 @@ def _apply_security_headers(resp: Response) -> Response:
 async def security_middleware(request: Request, call_next):
     """Authentication, CSRF, body-size, rate-limit and security headers.
 
-    - Loopback clients are allowed without a password.
-    - Non-loopback clients are DENIED unless WEBUI_PASSWORD is configured,
-      and must authenticate with constant-time checked HTTP Basic credentials.
+    - Host header must match explicit allowed hostnames (default loopback
+      hostnames; extend with WEBUI_ALLOWED_HOSTS) to block DNS rebinding.
+    - Loopback clients are passwordless only when no password is configured,
+      or when WEBUI_ALLOW_LOOPBACK_NO_AUTH=1 is explicitly set for development.
+      Configured passwords are enforced for loopback too, preventing bypass via
+      local reverse proxies/tunnels. Non-loopback without a password is denied.
     - State-changing requests must carry X-Requested-With: XMLHttpRequest
       (the dashboard's fetch wrapper adds it), preventing cross-site form
       CSRF against browser-cached Basic credentials.
-    - Requests with a foreign Origin header are rejected.
+    - Requests with a foreign Origin header are rejected against allowed hosts.
 
     Additional guards: query strings over 16 KiB get 414, the global
     per-client rate limit returns 429, failed Basic auth is separately rate
@@ -310,6 +388,9 @@ async def security_middleware(request: Request, call_next):
     client_ip = (request.client.host if request.client else "") or ""
     remote = not _is_loopback(client_ip)
 
+    if not _host_header_allowed(request.headers.get("Host", "")):
+        return _apply_security_headers(Response("Invalid Host header", status_code=400))
+
     if len(request.url.query or "") > 16384:
         return _apply_security_headers(Response("URI Too Long", status_code=414))
 
@@ -319,12 +400,21 @@ async def security_middleware(request: Request, call_next):
     ):
         return _apply_security_headers(Response("Too Many Requests", status_code=429))
 
-    if remote:
+    password_configured = _webui_password_configured()
+    allow_loopback_no_auth = _env_flag("WEBUI_ALLOW_LOOPBACK_NO_AUTH", False)
+    if remote and not password_configured:
+        return _apply_security_headers(
+            Response(
+                "Remote access disabled. Configure WEBUI_PASSWORD to allow non-loopback clients.",
+                status_code=403,
+            )
+        )
+    if _requires_basic_auth(remote, password_configured, allow_loopback_no_auth):
         webui_password = _webui_password()
         if not webui_password:
             return _apply_security_headers(
                 Response(
-                    "Remote access disabled. Configure WEBUI_PASSWORD to allow non-loopback clients.",
+                    "Authentication configuration unavailable.",
                     status_code=403,
                 )
             )
@@ -375,6 +465,8 @@ async def security_middleware(request: Request, call_next):
                 r_url = _urlsplit("//" + request.headers.get("Host", ""))
                 r_host = (r_url.hostname or "").lower()
                 r_port = r_url.port
+                if o_host not in _allowed_webui_hosts():
+                    raise ValueError("host not allowed")
                 port_mismatch = False
                 if r_port is not None and o_port is not None:
                     port_mismatch = int(o_port) != int(r_port)
@@ -428,121 +520,6 @@ async def security_middleware(request: Request, call_next):
 DB_PATH = os.getenv("BOT_DB_PATH", "/app/data/crawler.db")
 
 
-def _is_short_community_link(link: str) -> bool:
-    """True for SimpleX short group (/g#) or channel (/c#) links."""
-    low = (link or "").lower()
-    return "/g#" in low or "/c#" in low
-
-
-def _trim_short_group_link_tail(link: str) -> str:
-    """Trim prose / glued URLs after short /g# or /c# community links.
-
-    SimpleX short community links pack fixed-length base64url values:
-      - the community token after /g# or /c# : 43 chars (32-byte base64url)
-      - the ?c= correlation value            : 43 chars
-      - the ?h= onion host value             : 56 chars
-    When such a link appears inside free text with no whitespace after it,
-    following words (or a second pasted URL) get glued on. Because each value
-    has a known fixed length, we cut glued prose off every base64url parameter
-    while preserving the real link + query string. A final pass also strips a
-    glued trailing protocol fragment such as "+https" or "https://...".
-    """
-    if not _is_short_community_link(link):
-        return link
-
-    # 1) Cut prose glued to the 43-char token when there is NO query string.
-    m = re.search(r"(/(?:g|c)#)([A-Za-z0-9_-]{43})(.*)$", link, flags=re.IGNORECASE)
-    if m:
-        tail = m.group(3)
-        if not (
-            tail.startswith(("?", "&"))
-            or tail.lower().startswith("%3f")
-            or tail.lower().startswith("%26")
-        ):
-            link = link[: m.start(3)]
-
-    # 2) Fixed-length base64url params: cut any prose glued past the value.
-    def _cut_b64(s: str, name: str, length: int) -> str:
-        pat = re.compile(
-            r"([?&]"
-            + name
-            + r"=)([A-Za-z0-9_-]{"
-            + str(length)
-            + r"})((?:[A-Za-z0-9_-]|\.[A-Za-z0-9_-]+)+)?"
-        )
-        return pat.sub(lambda mm: mm.group(1) + mm.group(2), s)
-
-    def _cut_host(s: str) -> str:
-        pat = re.compile(
-            r"([?&]h=)([A-Za-z0-9_-]{56})(\.onion)?(?:[A-Za-z0-9_-]|\.[A-Za-z0-9_-]+)*"
-        )
-        return pat.sub(lambda mm: mm.group(1) + mm.group(2) + (mm.group(3) or ""), s)
-
-    link = _cut_b64(link, "c", 43)
-    link = _cut_host(link)
-
-    # 3) Final guard: strip a glued trailing protocol fragment that survived the
-    #    fixed-length cuts (e.g. "?c=<43>+https" or "...?c=<43>https://other").
-    #    Operate only on the query tail (after the /g# token) so we never strip
-    #    the link's own leading "https://" scheme.
-    _mtail = re.search(r"(/(?:g|c)#[A-Za-z0-9_-]{43})(.*)$", link, flags=re.IGNORECASE)
-    if _mtail:
-        _t = _mtail.group(2)
-        _t = re.sub(
-            r"[+&](?:https?://\S*|simplex:/?\S*|https?)$", "", _t, flags=re.IGNORECASE
-        )
-        _t = re.sub(r"(?:https?://\S*|simplex:/?\S*)$", "", _t, flags=re.IGNORECASE)
-        link = link[: _mtail.start(2)] + _t
-    return link
-
-
-def clean_link(raw: str) -> str:
-    """Remove all whitespace/trailing garbage and normalize the protocol of a simplex link."""
-    link = re.sub(r"\s+", "", raw).strip()
-    link = re.sub(r"(?:Added|added)+$", "", link)
-    m_end = re.search(
-        r"(%7D|})(?=[^/?#&=]*$|[A-Z][A-Za-z0-9_.-]*$)", link, flags=re.IGNORECASE
-    )
-    if m_end and "grouplinkid" in urllib.parse.unquote(link).lower():
-        link = link[: m_end.end()]
-    link = re.sub(r"(?<=[}\]=0-9A-Za-z])(\d+\.[A-Za-z][A-Za-z0-9_.-]*)$", "", link)
-    link = _trim_short_group_link_tail(link)
-    if "grouplinkid" in urllib.parse.unquote(link).lower():
-        link = re.sub(r"(?<=[}\]=0-9A-Za-z])([A-Z][A-Za-z0-9_.-]{3,})$", "", link)
-    link = link.rstrip(".,;:!?)}]>\"'")
-    low = link.lower()
-    if low.startswith(("http://", "https://")):
-        return link
-    if low.startswith(("simplex:", "simplex/")):
-        if low.startswith("simplex/"):
-            return "simplex:" + link[7:].lstrip(":/")
-        return link
-    return "https://" + link
-
-
-def canonicalize_link_for_storage(raw: str) -> str:
-    """Normalize SimpleX links for storage/display de-duplication."""
-    link = clean_link(raw or "")
-    changed = True
-    while changed:
-        old = link
-        link = re.sub(
-            r"(?:Added|Crawlersimplex)+$", "", link, flags=re.IGNORECASE
-        ).strip()
-        changed = old != link
-    try:
-        u = urllib.parse.urlsplit(link)
-        if (
-            u.scheme in ("http", "https")
-            and u.netloc.lower() in ("simplex.chat", "www.simplex.chat")
-            and u.path.startswith("/contact")
-        ):
-            link = "simplex:/contact" + (("#" + u.fragment) if u.fragment else "")
-    except Exception:
-        pass
-    return link.rstrip(".,;:!?)}]>\"'")
-
-
 _WEB_SCHEMA_LOCK = threading.Lock()
 _WEB_SCHEMA_READY = False
 
@@ -587,31 +564,25 @@ def _ensure_web_schema() -> None:
                     updated_at TEXT DEFAULT (datetime('now')),
                     PRIMARY KEY (chat_type, chat_id)
                 )""",
-                # Non-destructive parity with bot.init_db() for web-only starts.
-                "ALTER TABLE groups ADD COLUMN community_type TEXT DEFAULT 'unknown'",
-                "ALTER TABLE groups ADD COLUMN member_count_known INTEGER DEFAULT 0",
-                "ALTER TABLE managed_links ADD COLUMN community_type TEXT DEFAULT 'unknown'",
-                "ALTER TABLE managed_links ADD COLUMN join_role TEXT DEFAULT 'unknown'",
-                "ALTER TABLE managed_links ADD COLUMN provenance TEXT DEFAULT 'managed'",
-                "ALTER TABLE managed_links ADD COLUMN is_managed INTEGER DEFAULT 1",
-                "ALTER TABLE managed_links ADD COLUMN verification_state TEXT DEFAULT 'unknown'",
-                "ALTER TABLE managed_links ADD COLUMN availability_state TEXT DEFAULT 'unknown'",
-                "ALTER TABLE managed_links ADD COLUMN contributor_publication_authorized INTEGER DEFAULT 0",
-                "ALTER TABLE managed_links ADD COLUMN public_evidence TEXT DEFAULT ''",
-                "ALTER TABLE managed_link_actions ADD COLUMN join_role TEXT DEFAULT ''",
-                "ALTER TABLE managed_link_actions ADD COLUMN contributor_publication_authorized INTEGER DEFAULT 0",
-                "DROP INDEX IF EXISTS idx_managed_links_active_group",
-                "CREATE INDEX IF NOT EXISTS idx_managed_links_group_active ON managed_links(component, group_id, state)",
-                "CREATE INDEX IF NOT EXISTS idx_managed_links_public ON managed_links(link_type, state, publication_authorized)",
-                "CREATE INDEX IF NOT EXISTS idx_groups_community_type ON groups(community_type)",
             ):
                 try:
                     conn.execute(stmt)
                 except sqlite3.Error:
                     pass
+            compat_errors = schema_contract.apply_sqlite_compat(conn)
+            if compat_errors:
+                # Main bot schema may not exist yet during parallel startup;
+                # retry on the next request instead of caching a partial state.
+                log.debug(
+                    "web schema compatibility deferred: %s",
+                    "; ".join(compat_errors[:2]),
+                )
+            else:
+                _WEB_SCHEMA_READY = True
+        except sqlite3.Error as exc:
+            log.debug("web schema initialization deferred: %s", type(exc).__name__)
         finally:
             conn.close()
-        _WEB_SCHEMA_READY = True
 
 
 def _connect():
@@ -693,7 +664,7 @@ def _safe_avatar_path(filename: str) -> Path | None:
 # Static dashboard files are read from the application directory on request
 # and served without caching so container redeploys take effect immediately.
 @app.get("/shared_styles.css")
-async def get_shared_styles():
+def get_shared_styles():
     import pathlib
 
     p = pathlib.Path(__file__).parent / "shared_styles.css"
@@ -709,7 +680,7 @@ async def get_shared_styles():
 
 
 @app.get("/chart-lite.js")
-async def get_chart_lite():
+def get_chart_lite():
     import pathlib
 
     p = pathlib.Path(__file__).parent / "chart-lite.js"
@@ -727,7 +698,7 @@ async def get_chart_lite():
 
 
 @app.get("/i18n.js")
-async def get_i18n_js():
+def get_i18n_js():
     import pathlib
 
     p = pathlib.Path(__file__).parent / "i18n.js"
@@ -745,7 +716,7 @@ async def get_i18n_js():
 
 
 @app.get("/api/i18n/locales")
-async def get_locales():
+def get_locales():
     return {
         "default": i18n.DEFAULT_LOCALE,
         "locales": list(i18n.available_locales()),
@@ -753,7 +724,7 @@ async def get_locales():
 
 
 @app.get("/api/i18n/{locale}")
-async def get_locale_catalog(locale: str):
+def get_locale_catalog(locale: str):
     """Return a normalized message catalog for the requested locale."""
     loc = i18n.normalize_locale(locale)
     try:
@@ -785,7 +756,7 @@ _STATS_TTL = 8.0
 
 
 @app.get("/api/stats")
-async def get_stats():
+def get_stats():
     """Return cached dashboard counters, bot address/status and directory import state."""
     now = time.time()
     cached = _stats_cache.get("v")
@@ -963,7 +934,7 @@ async def get_stats():
 
 
 @app.get("/api/health")
-async def health():
+def health():
     """Lightweight health probe.
 
     Container introspection through the Podman/Docker socket was removed: the
@@ -988,7 +959,7 @@ async def health():
 
 # ── API: Analytics ────────────────────────────────────────────────
 @app.get("/api/analytics")
-async def get_analytics(days: int = Query(default=30, ge=1, le=90)):
+def get_analytics(days: int = Query(default=30, ge=1, le=90)):
     """Return time-series and top-10 aggregates for the dashboard charts.
 
     ``days`` is clamped to 1..90 and applies to group growth and daily message
@@ -1095,7 +1066,7 @@ def _group_match(row, raw_q: str, exact: str | None, use_regex: bool) -> bool:
 
 
 @app.get("/api/groups")
-async def get_groups(
+def get_groups(
     q: str = Query(default=""),
     sort: str = Query(default="recent"),
     filter: str = Query(default="active"),
@@ -1176,9 +1147,7 @@ async def get_groups(
                 pgid = int(pub["group_id"])
             except (TypeError, ValueError):
                 continue
-            ctype = community_model.normalize_community_type(
-                pub.get("community_type")
-            )
+            ctype = community_model.normalize_community_type(pub.get("community_type"))
             role = community_model.normalize_join_role(
                 pub.get("join_role"), pub.get("community_type")
             )
@@ -1224,6 +1193,11 @@ async def get_groups(
         if filter == "deleted_by_creator"
         else ("g.status NOT IN ('deleted') AND g.duplicate_of_group_id IS NULL")
     )
+    ctype_clause = ""
+    ctype_params: list[str] = []
+    if ctype_filter:
+        ctype_clause = "AND COALESCE(g.community_type,'unknown') = ?"
+        ctype_params.append(ctype_filter)
     base_query = f"""
         SELECT g.*, {msg_42h_subq} as msg_42h,
                (SELECT MAX(m.id) FROM messages m WHERE m.group_id=g.group_id) as last_msg_id,
@@ -1243,6 +1217,7 @@ async def get_groups(
         WHERE g.group_id IS NOT NULL
           AND ({filter_status_clause})
           {banned_clause}
+          {ctype_clause}
         ORDER BY {order_by}
         LIMIT ? OFFSET ?
         """
@@ -1255,7 +1230,9 @@ async def get_groups(
         # in bounded SQL chunks until enough matches for the requested page
         # have been found instead of applying LIMIT before filtering.
         while len(out) < wanted:
-            rows = conn.execute(base_query, (chunk_size, sql_offset)).fetchall()
+            rows = conn.execute(
+                base_query, (*ctype_params, chunk_size, sql_offset)
+            ).fetchall()
             if not rows:
                 break
             sql_offset += len(rows)
@@ -1333,9 +1310,10 @@ async def get_groups(
                     d["member_count_display"] = d.get("member_count") or 0
                     d["msg_42h_display"] = d.get("msg_42h") or 0
                     d["review_label"] = ""
-                _mc_known = bool(d.get("member_count_known")) or int(
-                    d.get("member_count") or 0
-                ) > 0
+                _mc_known = (
+                    bool(d.get("member_count_known"))
+                    or int(d.get("member_count") or 0) > 0
+                )
                 if (
                     d["community_type"] == community_model.COMMUNITY_CHANNEL
                     and not _mc_known
@@ -1360,7 +1338,7 @@ async def get_groups(
 
 # ── API: Messages (paginated) ────────────────────────────────────
 @app.get("/api/messages")
-async def get_messages(
+def get_messages(
     limit: int = Query(default=50, le=200, ge=1),
     before_id: int = Query(default=0, ge=0),
     group_id: int = Query(default=0),
@@ -1405,7 +1383,7 @@ async def get_messages(
 
 # ── API: Live link feed (origin + status of each received link) ──
 @app.get("/api/link_feed")
-async def get_link_feed(limit: int = Query(default=50, ge=1, le=200)):
+def get_link_feed(limit: int = Query(default=50, ge=1, le=200)):
     """Recent submitted links with their processing outcome and origin.
 
     Drives the right-pane live feed when no group is selected. Derives a
@@ -1562,7 +1540,7 @@ def _build_link_feed(conn, limit: int):
 
 # ── API: Get duplicate profiles for a group (multiple bot profiles) ──
 @app.get("/api/groups/{gid}/duplicates")
-async def get_group_duplicates(gid: int):
+def get_group_duplicates(gid: int):
     """Return all duplicate group entries (multiple bot profiles in same group).
 
     Resolves the canonical group id one hop and lists canonical plus live
@@ -1615,7 +1593,7 @@ async def get_group_duplicates(gid: int):
 
 # ── API: version (hash signature) of a group's state — efficient live updates ──
 @app.get("/api/group/{gid}/v")
-async def get_group_version(gid: int):
+def get_group_version(gid: int):
     """Lightweight state signature for the Group Info live-update panel.
 
     Hashes cluster rows (status/membership/profile/role/link status), message
@@ -1684,7 +1662,7 @@ async def get_group_version(gid: int):
 
 # ── API: Reset client-side unread notification state ──
 @app.post("/api/notifications/reset")
-async def reset_notifications():
+def reset_notifications():
     """Return current max message id for every group and contact.
     The client uses this to seed last_seen_msg_id_* in localStorage,
     effectively marking everything as read."""
@@ -1707,7 +1685,7 @@ async def reset_notifications():
 
 
 @app.get("/api/captcha/pending")
-async def list_pending_captcha():
+def list_pending_captcha():
     """List groups with pending captchas, including image paths."""
     with _db() as conn:
         rows = conn.execute("""
@@ -1722,7 +1700,7 @@ async def list_pending_captcha():
 
 
 @app.get("/api/groups/{gid}/captcha")
-async def get_group_captcha(gid: int):
+def get_group_captcha(gid: int):
     """Get latest pending captcha for a group, with image data URL (inline base64).
     Returns: {captcha_id, group_id, image_data_url, created_at} or {pending: false}."""
     with _db() as conn:
@@ -1760,7 +1738,7 @@ async def get_group_captcha(gid: int):
 
 
 @app.get("/api/captcha/{captcha_id}/image")
-async def get_captcha_image(captcha_id: int):
+def get_captcha_image(captcha_id: int):
     """Serve the captcha image."""
     with _db() as conn:
         row = conn.execute(
@@ -1830,7 +1808,7 @@ async def solve_captcha(captcha_id: int, req: Request):
 
 
 @app.post("/api/captcha/{captcha_id}/skip")
-async def skip_captcha(captcha_id: int):
+def skip_captcha(captcha_id: int):
     """Mark captcha as skipped (user can't solve it)."""
     with _db() as conn:
         conn.execute(
@@ -1841,7 +1819,7 @@ async def skip_captcha(captcha_id: int):
 
 
 @app.get("/api/contacts")
-async def get_contacts(
+def get_contacts(
     last_seen: str | None = None,
     limit: int = Query(default=500, ge=1, le=2000),
 ):
@@ -2029,7 +2007,7 @@ def _hash_avatar_file(image_file: str) -> str:
 
 
 @app.api_route("/api/avatar/contact/{contact_id}", methods=["GET", "HEAD"])
-async def get_contact_avatar(contact_id: int, request: Request):
+def get_contact_avatar(contact_id: int, request: Request):
     """Serve a contact's profile picture with ETag/HEAD support.
 
     Returns 204 when missing, 304 on matching If-None-Match, and refuses
@@ -2072,7 +2050,7 @@ async def get_contact_avatar(contact_id: int, request: Request):
 
 
 @app.api_route("/api/avatar/group/{group_id}", methods=["GET", "HEAD"])
-async def get_group_avatar(group_id: int, request: Request):
+def get_group_avatar(group_id: int, request: Request):
     """Serve a group's profile picture with ETag/HEAD support; 204 if absent."""
     with _db() as conn:
         row = conn.execute(
@@ -2111,7 +2089,7 @@ async def get_group_avatar(group_id: int, request: Request):
 
 
 @app.get("/api/avatar/member-file/{filename}")
-async def get_member_avatar_by_file(filename: str):
+def get_member_avatar_by_file(filename: str):
     """Serve a member avatar directly by filename (e.g. member_abc123.jpg).
 
     Gated by ``_osint_enabled()`` (404 when disabled); only basenames starting
@@ -2140,7 +2118,7 @@ async def get_member_avatar_by_file(filename: str):
 
 
 @app.get("/api/avatar/member/{member_id:path}")
-async def get_member_avatar(member_id: str):
+def get_member_avatar(member_id: str):
     """Serve the cached member profile picture (if any).
 
     ``member_id`` is the raw SimpleX member identifier (base64, may end in
@@ -2183,7 +2161,7 @@ async def get_member_avatar(member_id: str):
 
 
 @app.delete("/api/contact/{contact_id}")
-async def hide_contact(contact_id: int):
+def hide_contact(contact_id: int):
     """Soft-hide a contact (``hidden=1``); messages and contact row are retained."""
     with _db() as conn:
         conn.execute(
@@ -2262,7 +2240,7 @@ def _read_dm_maintenance_message() -> str:
 
 
 @app.get("/api/dm-maintenance")
-async def get_dm_maintenance_mode():
+def get_dm_maintenance_mode():
     """Return whether DM maintenance mode is active, and the current message."""
     return {
         "enabled": _dm_maintenance_mode_on(),
@@ -2405,7 +2383,7 @@ def _prepend_outbox_items(results: list, ref_prefix: str, ref_id: int, conn) -> 
 
 
 @app.get("/api/contact/{contact_id}/messages")
-async def get_contact_messages(
+def get_contact_messages(
     contact_id: int, limit: int = Query(default=1000, ge=1, le=5000)
 ):
     """Return a DM history newest-first with ``file_url`` and pending outbox rows."""
@@ -2430,7 +2408,7 @@ async def get_contact_messages(
 
 
 @app.delete("/api/contact/{contact_id}/messages")
-async def delete_contact_messages(contact_id: int):
+def delete_contact_messages(contact_id: int):
     """Delete stored message history for one contact (not the contact or outbox)."""
     conn = _connect()
     try:
@@ -2442,7 +2420,7 @@ async def delete_contact_messages(contact_id: int):
 
 
 @app.get("/api/group/{group_id}/messages")
-async def get_group_messages(
+def get_group_messages(
     group_id: int,
     limit: int = Query(default=1000, ge=1, le=5000),
     profile_id: int = Query(default=0),
@@ -2501,7 +2479,7 @@ async def get_group_messages(
 
 
 @app.get("/api/group/{group_id}/review-events")
-async def get_group_review_events(group_id: int):
+def get_group_review_events(group_id: int):
     """Return the 50 newest review/knocking events for a group."""
     with _db() as conn:
         rows = conn.execute(
@@ -2515,14 +2493,8 @@ async def get_group_review_events(group_id: int):
     return [dict(r) for r in rows]
 
 
-def _is_channel_link(lnk: str) -> bool:
-    """Return True for a /c# channel link (channels are supported communities)."""
-    low = (lnk or "").lower()
-    return "/c#" in low
-
-
 @app.post("/api/rejoin-left")
-async def rejoin_left_groups(limit: int = Query(default=2000, ge=1, le=5000)):
+def rejoin_left_groups(limit: int = Query(default=2000, ge=1, le=5000)):
     """Force-rejoin every 'left' group (i.e. kicked or left earlier), trying
     the primary link first and every known backup (alias links + previously
     submitted links) newest-first. The link_worker of the bot processes them
@@ -2536,102 +2508,104 @@ async def rejoin_left_groups(limit: int = Query(default=2000, ge=1, le=5000)):
     """
     conn = _connect()
     try:
-        groups = conn.execute(
-            """
-            SELECT group_id, link, group_link_id
-            FROM groups
-            WHERE status='left' AND duplicate_of_group_id IS NULL
-            ORDER BY last_updated ASC
-            LIMIT ?
-        """,
-            (limit,),
-        ).fetchall()
-        total_groups = 0
-        total_links_queued = 0
-        for g in groups:
-            gid = g["group_id"]
-            primary_link = g["link"] or ""
-            primary_glid = g["group_link_id"] or ""
-            seen: set[str] = set()
-            candidates: list[tuple[str, str]] = []
-
-            def _push(lnk: str, glid: str, _seen=seen, _candidates=candidates) -> None:
-                if not lnk:
-                    return
-                key = (lnk or "").strip()
-                if not key or key in _seen:
-                    return
-                # Validate stored legacy links before queueing an official CLI
-                # /connect command; invalid stored values are skipped.
-                validated = _validate_group_link(key)
-                if not validated:
-                    return
-                key = canonicalize_link_for_storage(validated)
-                if not key or key in _seen:
-                    return
-                _seen.add(key)
-                _candidates.append((key, glid or ""))
-
-            _push(primary_link, primary_glid)
-            for ar in conn.execute(
+        with db_layer.transaction(conn):
+            groups = conn.execute(
                 """
-                SELECT link, COALESCE(group_link_id,'') AS group_link_id
-                FROM group_alias_links
-                WHERE (canonical_group_id=? OR group_id=?) AND COALESCE(link,'') != ''
-                ORDER BY COALESCE(discovered_at, datetime('now')) DESC, id DESC
+                SELECT group_id, link, group_link_id
+                FROM groups
+                WHERE status='left' AND duplicate_of_group_id IS NULL
+                ORDER BY last_updated ASC
+                LIMIT ?
             """,
-                (gid, gid),
-            ).fetchall():
-                _push(ar["link"], ar["group_link_id"])
-            for sr in conn.execute(
-                """
-                SELECT link, COALESCE(group_link_id,'') AS group_link_id
-                FROM submitted_links
-                WHERE group_id=? AND COALESCE(link,'') != ''
-                ORDER BY id DESC
-            """,
-                (gid,),
-            ).fetchall():
-                _push(sr["link"], sr["group_link_id"])
-            if not candidates:
-                continue
-            queued_here = 0
-            for lnk, glid in candidates:
-                cur = conn.execute(
+                (limit,),
+            ).fetchall()
+            total_groups = 0
+            total_links_queued = 0
+            for g in groups:
+                gid = g["group_id"]
+                primary_link = g["link"] or ""
+                primary_glid = g["group_link_id"] or ""
+                seen: set[str] = set()
+                candidates: list[tuple[str, str]] = []
+
+                def _push(
+                    lnk: str, glid: str, _seen=seen, _candidates=candidates
+                ) -> None:
+                    if not lnk:
+                        return
+                    key = (lnk or "").strip()
+                    if not key or key in _seen:
+                        return
+                    # Validate stored legacy links before queueing an official CLI
+                    # /connect command; invalid stored values are skipped.
+                    validated = _validate_group_link(key)
+                    if not validated:
+                        return
+                    key = canonicalize_link_for_storage(validated)
+                    if not key or key in _seen:
+                        return
+                    _seen.add(key)
+                    _candidates.append((key, glid or ""))
+
+                _push(primary_link, primary_glid)
+                for ar in conn.execute(
                     """
-                    INSERT INTO submitted_links (link, submitted_by, status, group_id, group_link_id)
-                    VALUES (?, 'auto_rejoin_left', 'pending', ?, ?)
-                    ON CONFLICT(link) DO UPDATE SET
-                        status='pending',
-                        submitted_by='auto_rejoin_left',
-                        group_id=excluded.group_id,
-                        group_link_id=COALESCE(NULLIF(excluded.group_link_id,''), submitted_links.group_link_id),
-                        processing_started_at=NULL,
-                        attempts=0,
-                        last_error=''
-                    WHERE submitted_links.status IN
-                        ('pending','processing','requested','failed','error',
-                         'paused_unique_rejoin_after_cleanup','paused_during_leave_cleanup',
-                         'connected')
+                    SELECT link, COALESCE(group_link_id,'') AS group_link_id
+                    FROM group_alias_links
+                    WHERE (canonical_group_id=? OR group_id=?) AND COALESCE(link,'') != ''
+                    ORDER BY COALESCE(discovered_at, datetime('now')) DESC, id DESC
                 """,
-                    (lnk, gid, glid),
-                )
-                queued_here += cur.rowcount or 0
-            if queued_here:
-                total_groups += 1
-                total_links_queued += queued_here
-        conn.commit()
-        return {
-            "status": "queued",
-            "groups_touched": total_groups,
-            "links_queued": total_links_queued,
-        }
+                    (gid, gid),
+                ).fetchall():
+                    _push(ar["link"], ar["group_link_id"])
+                for sr in conn.execute(
+                    """
+                    SELECT link, COALESCE(group_link_id,'') AS group_link_id
+                    FROM submitted_links
+                    WHERE group_id=? AND COALESCE(link,'') != ''
+                    ORDER BY id DESC
+                """,
+                    (gid,),
+                ).fetchall():
+                    _push(sr["link"], sr["group_link_id"])
+                if not candidates:
+                    continue
+                queued_here = 0
+                for lnk, glid in candidates:
+                    cur = conn.execute(
+                        """
+                        INSERT INTO submitted_links (link, submitted_by, status, group_id, group_link_id)
+                        VALUES (?, 'auto_rejoin_left', 'pending', ?, ?)
+                        ON CONFLICT(link) DO UPDATE SET
+                            status='pending',
+                            submitted_by='auto_rejoin_left',
+                            group_id=excluded.group_id,
+                            group_link_id=COALESCE(NULLIF(excluded.group_link_id,''), submitted_links.group_link_id),
+                            processing_started_at=NULL,
+                            attempts=0,
+                            last_error=''
+                        WHERE submitted_links.status IN
+                            ('pending','processing','requested','failed','error',
+                             'paused_unique_rejoin_after_cleanup','paused_during_leave_cleanup',
+                             'connected')
+                    """,
+                        (lnk, gid, glid),
+                    )
+                    queued_here += cur.rowcount or 0
+                if queued_here:
+                    total_groups += 1
+                    total_links_queued += queued_here
+            return {
+                "status": "queued",
+                "groups_touched": total_groups,
+                "links_queued": total_links_queued,
+            }
     finally:
         conn.close()
 
 
 @app.post("/api/resend-knock-intro-all")
-async def resend_knock_intro_all():
+def resend_knock_intro_all():
     """Re-trigger the polite bot intro for every group still in
     pending_review / pending_approval whose intro was never sent (or whose
     intro queue command was lost). Useful as a catch-up right after
@@ -2658,7 +2632,7 @@ async def resend_knock_intro_all():
 
 
 @app.delete("/api/group/{group_id}/messages")
-async def delete_group_messages(group_id: int):
+def delete_group_messages(group_id: int):
     """Delete stored message history for one group (not the group row)."""
     conn = _connect()
     try:
@@ -2671,7 +2645,7 @@ async def delete_group_messages(group_id: int):
 
 # ── API: Captchas ─────────────────────────────────────────────────
 @app.get("/api/captchas")
-async def get_captchas():
+def get_captchas():
     # Fetch messages that are captchas or from chats that recently had a captcha
     # We'll just fetch the most recent messages from any contact/group that has sent a captcha in the last 24h
     with _db() as conn:
@@ -2735,7 +2709,7 @@ def _group_target_ref(conn, group_id: int) -> str:
 
 
 @app.post("/api/reply")
-async def reply_message(req: ReplyMsg):
+def reply_message(req: ReplyMsg):
     """Queue a text reply in the outbox for the bot's outbox worker to send.
 
     ``contact_id`` takes precedence over ``group_id``. Group targets in
@@ -2783,7 +2757,7 @@ class SubmitLink(BaseModel):
 
 
 @app.post("/api/submit")
-async def submit_link(req: SubmitLink):
+def submit_link(req: SubmitLink):
     """Queue a validated SimpleX group link for the bot's link worker.
 
     Deduplicates exact links and matching /g# tokens; re-queues archived,
@@ -2794,97 +2768,126 @@ async def submit_link(req: SubmitLink):
     """
     conn = _connect()
     try:
-        link = canonicalize_link_for_storage(req.link)
-        row = conn.execute(
-            "SELECT id, status, group_id, group_link_id, COALESCE(last_error,'') AS last_error FROM submitted_links WHERE link = ?",
-            (link,),
-        ).fetchone()
-        # Same short /g# or /c# token with different ?h=/?c= is the same invite.
-        _short_tok = None
-        _short_prefix = ""
-        for _prefix in ("/g#", "/c#"):
-            if _prefix in link:
-                _short_prefix = _prefix
-                _short_tok = (
-                    link.split(_prefix, 1)[1]
-                    .split("?", 1)[0]
-                    .split("&", 1)[0]
-                    .strip()
-                )
-                break
-        if not row and _short_tok and len(_short_tok) >= 20:
-            s_tok = escape_sql_like(_short_tok)
+        with db_layer.transaction(conn):
+            link = canonicalize_link_for_storage(req.link)
             row = conn.execute(
-                "SELECT id, status, group_id, group_link_id, COALESCE(last_error,'') AS last_error "
-                "FROM submitted_links WHERE link LIKE ? ESCAPE '\\' OR link LIKE ? ESCAPE '\\' "
-                "ORDER BY id DESC LIMIT 1",
-                (
-                    f"%{_short_prefix}{s_tok}",
-                    f"%{_short_prefix}{s_tok}?%",
-                ),
+                "SELECT id, status, group_id, group_link_id, COALESCE(last_error,'') AS last_error FROM submitted_links WHERE link = ?",
+                (link,),
             ).fetchone()
-        if row:
-            existing_status = row["status"]
-            if (existing_status or "").startswith("archived") or (
-                existing_status or ""
-            ).startswith("paused"):
-                conn.execute(
-                    "UPDATE submitted_links SET status='pending', processing_started_at=NULL, last_error='redeploy', attempts=0, group_id=NULL WHERE id=?",
-                    (row["id"],),
-                )
-                conn.commit()
-                return {
-                    "status": "ok",
-                    "new": False,
-                    "reset": True,
-                    "previous_status": existing_status,
-                    "message": "Link re-queued for join.",
-                }
-            group_info = None
-            g_status = None
-            if row["group_id"]:
-                g = conn.execute(
-                    "SELECT group_id, name, status, member_count FROM groups WHERE group_id=?",
-                    (row["group_id"],),
+            # Same short /g# or /c# token with different ?h=/?c= is the same invite.
+            _short_tok = None
+            _short_prefix = ""
+            for _prefix in ("/g#", "/c#"):
+                if _prefix in link:
+                    _short_prefix = _prefix
+                    _short_tok = (
+                        link.split(_prefix, 1)[1]
+                        .split("?", 1)[0]
+                        .split("&", 1)[0]
+                        .strip()
+                    )
+                    break
+            if not row and _short_tok and len(_short_tok) >= 20:
+                s_tok = escape_sql_like(_short_tok)
+                row = conn.execute(
+                    "SELECT id, status, group_id, group_link_id, COALESCE(last_error,'') AS last_error "
+                    "FROM submitted_links WHERE link LIKE ? ESCAPE '\\' OR link LIKE ? ESCAPE '\\' "
+                    "ORDER BY id DESC LIMIT 1",
+                    (
+                        f"%{_short_prefix}{s_tok}",
+                        f"%{_short_prefix}{s_tok}?%",
+                    ),
                 ).fetchone()
-                if g:
-                    g_status = g["status"]
-                    group_info = {
-                        "group_id": g["group_id"],
-                        "name": g["name"],
-                        "status": g["status"],
-                        "member_count": g["member_count"],
+            if row:
+                existing_status = row["status"]
+                if (existing_status or "").startswith("archived") or (
+                    existing_status or ""
+                ).startswith("paused"):
+                    conn.execute(
+                        "UPDATE submitted_links SET status='pending', processing_started_at=NULL, last_error='redeploy', attempts=0, group_id=NULL WHERE id=?",
+                        (row["id"],),
+                    )
+                    return {
+                        "status": "ok",
+                        "new": False,
+                        "reset": True,
+                        "previous_status": existing_status,
+                        "message": "Link re-queued for join.",
                     }
-            _group_dead = (g_status or "").lower() in (
-                "left",
-                "removed",
-                "deleted",
-                "deleted_by_creator",
-                "unknown",
-                "rejected",
-            )
-            # Re-queue when group left/removed OR link failed: allow force rejoin from Deploy
-            # Deploy requeue only failed/error. Known connected/left → already indexed (use Force rejoin).
-            _requeue_statuses = ("failed", "error")
-            if existing_status in _requeue_statuses:
-                conn.execute(
-                    """UPDATE submitted_links SET status='pending', processing_started_at=NULL,
-                       last_error='web_ui_resubmit_requeue', attempts=0 WHERE id=?""",
-                    (row["id"],),
+                group_info = None
+                g_status = None
+                if row["group_id"]:
+                    g = conn.execute(
+                        "SELECT group_id, name, status, member_count FROM groups WHERE group_id=?",
+                        (row["group_id"],),
+                    ).fetchone()
+                    if g:
+                        g_status = g["status"]
+                        group_info = {
+                            "group_id": g["group_id"],
+                            "name": g["name"],
+                            "status": g["status"],
+                            "member_count": g["member_count"],
+                        }
+                _group_dead = (g_status or "").lower() in (
+                    "left",
+                    "removed",
+                    "deleted",
+                    "deleted_by_creator",
+                    "unknown",
+                    "rejected",
                 )
-                conn.commit()
-                return {
-                    "status": "ok",
-                    "new": False,
-                    "reset": True,
-                    "previous_status": existing_status,
-                    "group": group_info,
-                    "message": f"Link re-queued (was {existing_status}"
-                    + (f", group was {g_status}" if g_status else "")
-                    + ").",
-                }
-            if existing_status in ("pending", "processing"):
-                conn.commit()
+                # Re-queue when group left/removed OR link failed: allow force rejoin from Deploy
+                # Deploy requeue only failed/error. Known connected/left → already indexed (use Force rejoin).
+                _requeue_statuses = ("failed", "error")
+                if existing_status in _requeue_statuses:
+                    conn.execute(
+                        """UPDATE submitted_links SET status='pending', processing_started_at=NULL,
+                           last_error='web_ui_resubmit_requeue', attempts=0 WHERE id=?""",
+                        (row["id"],),
+                    )
+                    return {
+                        "status": "ok",
+                        "new": False,
+                        "reset": True,
+                        "previous_status": existing_status,
+                        "group": group_info,
+                        "message": f"Link re-queued (was {existing_status}"
+                        + (f", group was {g_status}" if g_status else "")
+                        + ").",
+                    }
+                if existing_status in ("pending", "processing"):
+                    return {
+                        "status": "ok",
+                        "new": False,
+                        "reset": False,
+                        "previous_status": existing_status,
+                        "group": group_info,
+                        "last_error": row["last_error"],
+                        "message": "Link is already queued and waiting to be processed."
+                        if existing_status == "pending"
+                        else "Link is currently being processed.",
+                    }
+                if existing_status in ("requested", "connecting") and not _group_dead:
+                    return {
+                        "status": "ok",
+                        "new": False,
+                        "reset": False,
+                        "previous_status": existing_status,
+                        "group": group_info,
+                        "last_error": row["last_error"],
+                        "message": "Join already in progress; waiting for SimpleX/group confirmation.",
+                    }
+                if existing_status == "connected" and not _group_dead:
+                    return {
+                        "status": "ok",
+                        "new": False,
+                        "reset": False,
+                        "previous_status": existing_status,
+                        "group": group_info,
+                        "last_error": row["last_error"],
+                        "message": f"Link already associated with: {group_info['name'] if group_info else 'group'} (#{row['group_id']}).",
+                    }
                 return {
                     "status": "ok",
                     "new": False,
@@ -2892,87 +2895,52 @@ async def submit_link(req: SubmitLink):
                     "previous_status": existing_status,
                     "group": group_info,
                     "last_error": row["last_error"],
-                    "message": "Link is already queued and waiting to be processed."
-                    if existing_status == "pending"
-                    else "Link is currently being processed.",
+                    "message": f"Link already known with status: {existing_status}.",
                 }
-            if existing_status in ("requested", "connecting") and not _group_dead:
-                conn.commit()
-                return {
-                    "status": "ok",
-                    "new": False,
-                    "reset": False,
-                    "previous_status": existing_status,
-                    "group": group_info,
-                    "last_error": row["last_error"],
-                    "message": "Join already in progress; waiting for SimpleX/group confirmation.",
-                }
-            if existing_status == "connected" and not _group_dead:
-                conn.commit()
-                return {
-                    "status": "ok",
-                    "new": False,
-                    "reset": False,
-                    "previous_status": existing_status,
-                    "group": group_info,
-                    "last_error": row["last_error"],
-                    "message": f"Link already associated with: {group_info['name'] if group_info else 'group'} (#{row['group_id']}).",
-                }
-            conn.commit()
+            active = conn.execute(
+                "SELECT COUNT(*) FROM submitted_links WHERE status IN ('pending','processing','requested','connecting')"
+            ).fetchone()[0]
+            if active >= MAX_PENDING_LINKS:
+                raise HTTPException(
+                    status_code=429, detail="Join queue is full; try again later."
+                )
+            glid = ""
+            try:
+                decoded = urllib.parse.unquote(link)
+                m = re.search(
+                    r'groupLinkId["\']?\s*[:=]\s*["\']?([A-Za-z0-9_\-+=/]+)',
+                    decoded,
+                    re.IGNORECASE,
+                )
+                if m:
+                    glid = m.group(1)
+            except Exception:
+                pass
+            try:
+                managed_links.record_discovered_link(
+                    conn, link, source="web_ui", evidence="submitted_link"
+                )
+            except Exception as exc:
+                log.debug("record_discovered_link skipped: %s", type(exc).__name__)
+            cur = conn.execute(
+                "INSERT INTO submitted_links (link, submitted_by, status, group_link_id) VALUES (?, ?, 'pending', ?)",
+                (link, "web_ui", glid or None),
+            )
+            if cur.rowcount > 0:
+                conn.execute(
+                    "UPDATE stats SET total_submitted = total_submitted + 1 WHERE id = 1"
+                )
             return {
                 "status": "ok",
-                "new": False,
-                "reset": False,
-                "previous_status": existing_status,
-                "group": group_info,
-                "last_error": row["last_error"],
-                "message": f"Link already known with status: {existing_status}.",
+                "new": True,
+                "message": "New link queued for processing.",
             }
-        active = conn.execute(
-            "SELECT COUNT(*) FROM submitted_links WHERE status IN ('pending','processing','requested','connecting')"
-        ).fetchone()[0]
-        if active >= MAX_PENDING_LINKS:
-            raise HTTPException(
-                status_code=429, detail="Join queue is full; try again later."
-            )
-        glid = ""
-        try:
-            decoded = urllib.parse.unquote(link)
-            m = re.search(
-                r'groupLinkId["\']?\s*[:=]\s*["\']?([A-Za-z0-9_\-+=/]+)',
-                decoded,
-                re.IGNORECASE,
-            )
-            if m:
-                glid = m.group(1)
-        except Exception:
-            pass
-        try:
-            managed_links.record_discovered_link(
-                conn, link, source="web_ui", evidence="submitted_link"
-            )
-        except Exception as exc:
-            log.debug("record_discovered_link skipped: %s", type(exc).__name__)
-        cur = conn.execute(
-            "INSERT INTO submitted_links (link, submitted_by, status, group_link_id) VALUES (?, ?, 'pending', ?)",
-            (link, "web_ui", glid or None),
-        )
-        if cur.rowcount > 0:
-            conn.execute(
-                "UPDATE stats SET total_submitted = total_submitted + 1 WHERE id = 1"
-            )
-        conn.commit()
-        return {
-            "status": "ok",
-            "new": True,
-            "message": "New link queued for processing.",
-        }
     finally:
         conn.close()
 
 
 @app.post("/api/chat/send")
-async def send_chat_message(req: dict):
+def send_chat_message(req: dict):
     """Queue a generic chat message after manual validation of a restricted target ref.
 
     Accepts ``target`` of the form ``@<id>`` or ``#<id>`` (optionally
@@ -3021,7 +2989,7 @@ async def send_chat_message(req: dict):
 
 
 @app.post("/api/group/{gid}/leave")
-async def leave_group(gid: int):
+def leave_group(gid: int):
     """NOTE: NEVER an optimistic 'left'. The row goes to 'leaving'
     and stays there until the CLIENT actually confirms the exit (reconcile from
     chat_chat.db in bot.py, rule already documented in queue_leave_duplicates).
@@ -3044,7 +3012,7 @@ async def leave_group(gid: int):
 
 
 @app.delete("/api/group/{gid}")
-async def delete_group(gid: int):
+def delete_group(gid: int):
     """DELETE = BAN. The group is left, marked banned=1, and will not be
     rejoined or listed in the active groups view. It stays in the DB so the
     bot can recognize it (by link/group_link_id) and skip it. Use the
@@ -3082,7 +3050,7 @@ async def delete_group(gid: int):
 
 
 @app.post("/api/group/{gid}/unban")
-async def unban_group(gid: int):
+def unban_group(gid: int):
     """Lift the ban on a group. Status returns to 'left' so the bot can
     try to rejoin using known links (manual rejoin still required)."""
     conn = _connect()
@@ -3098,7 +3066,7 @@ async def unban_group(gid: int):
 
 
 @app.post("/api/group/{gid}/hide")
-async def hide_group(gid: int):
+def hide_group(gid: int):
     """Hide a group from the active list. Stays joined but is filtered out."""
     conn = _connect()
     try:
@@ -3114,7 +3082,7 @@ async def hide_group(gid: int):
 
 
 @app.post("/api/group/{gid}/unhide")
-async def unhide_group(gid: int):
+def unhide_group(gid: int):
     """Clear the hidden flag so the group appears in the active list again."""
     conn = _connect()
     try:
@@ -3129,7 +3097,7 @@ async def unhide_group(gid: int):
 
 
 @app.post("/api/group/{gid}/rejoin")
-async def rejoin_group(gid: int):
+def rejoin_group(gid: int):
     """Force rejoin: queue the primary link AND every known backup, newest first.
 
     The link_worker will process them serially. If the primary link is dead
@@ -3147,16 +3115,6 @@ async def rejoin_group(gid: int):
             return JSONResponse(status_code=404, content={"detail": "Group not found"})
         primary_link = row["link"]
         primary_glid = row["group_link_id"]
-
-        # If group is currently in 'left' or 'deleted_by_creator', flip back to
-        # 'left' so the bot will accept re-joining (avoids 'duplicate_of_group_id'
-        # blocking the reconnect). For pending_admin_review / connecting we leave
-        # the group alone — they may already be resolving on the SimpleX side.
-        if (row["status"] or "") in ("left", "deleted_by_creator", "deleted"):
-            conn.execute(
-                "UPDATE groups SET status='left', duplicate_of_group_id=NULL, membership_status=NULL WHERE group_id=?",
-                (gid,),
-            )
 
         # Collect candidate links: primary first, then every alias link
         # newest first, then every previously submitted link newest first.
@@ -3210,27 +3168,33 @@ async def rejoin_group(gid: int):
                 content={"detail": "Group has no known links to rejoin"},
             )
 
-        # Queue every candidate as pending. The link_worker will try them
-        # serially in the order they were inserted (newest first).
-        queued = 0
-        for lnk, glid in candidates:
-            cur = conn.execute(
-                """
-                INSERT INTO submitted_links (link, submitted_by, status, group_id, group_link_id)
-                VALUES (?, 'manual_rejoin', 'pending', ?, ?)
-                ON CONFLICT(link) DO UPDATE SET
-                    status='pending',
-                    submitted_by='manual_rejoin',
-                    group_id=excluded.group_id,
-                    group_link_id=COALESCE(NULLIF(excluded.group_link_id,''), submitted_links.group_link_id),
-                    processing_started_at=NULL,
-                    attempts=0,
-                    last_error=''
-            """,
-                (lnk, gid, glid),
-            )
-            queued += 1 if cur.rowcount else 0
-        conn.commit()
+        with db_layer.transaction(conn):
+            # Only mutate status after we know there is at least one valid link.
+            if (row["status"] or "") in ("left", "deleted_by_creator", "deleted"):
+                conn.execute(
+                    "UPDATE groups SET status='left', duplicate_of_group_id=NULL, membership_status=NULL WHERE group_id=?",
+                    (gid,),
+                )
+            # Queue every candidate as pending. The link_worker will try them
+            # serially in the order they were inserted (newest first).
+            queued = 0
+            for lnk, glid in candidates:
+                cur = conn.execute(
+                    """
+                    INSERT INTO submitted_links (link, submitted_by, status, group_id, group_link_id)
+                    VALUES (?, 'manual_rejoin', 'pending', ?, ?)
+                    ON CONFLICT(link) DO UPDATE SET
+                        status='pending',
+                        submitted_by='manual_rejoin',
+                        group_id=excluded.group_id,
+                        group_link_id=COALESCE(NULLIF(excluded.group_link_id,''), submitted_links.group_link_id),
+                        processing_started_at=NULL,
+                        attempts=0,
+                        last_error=''
+                """,
+                    (lnk, gid, glid),
+                )
+                queued += 1 if cur.rowcount else 0
         return {
             "status": "ok",
             "queued": queued,
@@ -3243,7 +3207,7 @@ async def rejoin_group(gid: int):
 
 
 @app.get("/api/group/{gid}")
-async def get_group_detail(gid: int):
+def get_group_detail(gid: int):
     """Return one group row for the info panel, including virtual connecting/error rows.
 
     Negative ids map to synthetic rows derived from ``submitted_links``; real
@@ -3356,9 +3320,9 @@ async def get_group_detail(gid: int):
             d["bot_effective_role"] in community_model.ADMIN_ROLES
             and d.get("status") == "joined"
         )
-        _detail_mc_known = bool(d.get("member_count_known")) or int(
-            d.get("member_count") or 0
-        ) > 0
+        _detail_mc_known = (
+            bool(d.get("member_count_known")) or int(d.get("member_count") or 0) > 0
+        )
         if _detail_ctype == community_model.COMMUNITY_CHANNEL and not _detail_mc_known:
             d["member_count_display"] = "N/A"
         d["member_count_label"] = (
@@ -3374,7 +3338,7 @@ async def get_group_detail(gid: int):
 
 # ── API: Group Alias Links ────────────────────────────────────────
 @app.get("/api/group/{gid}/links")
-async def get_group_links(gid: int):
+def get_group_links(gid: int):
     """Return all known links for a group, newest first, de-duplicated by normalized URI.
 
     MULTI-PROFILE NOTE: if ``gid`` is a duplicate (duplicate_of_group_id IS NOT
@@ -3582,12 +3546,8 @@ async def get_group_links(gid: int):
     # with public_visible=false so operators can review and explicitly publish.
     for m in managed_meta:
         m_ctype = community_model.normalize_community_type(m.get("community_type"))
-        m_role = community_model.normalize_join_role(
-            m.get("join_role"), m_ctype
-        )
-        if m_role == community_model.JOIN_ROLE_UNKNOWN and m.get(
-            "accept_member_role"
-        ):
+        m_role = community_model.normalize_join_role(m.get("join_role"), m_ctype)
+        if m_role == community_model.JOIN_ROLE_UNKNOWN and m.get("accept_member_role"):
             m_role = community_model.join_role_from_cli_role(
                 m_ctype, m.get("accept_member_role")
             )
@@ -3602,11 +3562,7 @@ async def get_group_links(gid: int):
                 contributor_publication_authorized=bool(
                     m.get("contributor_publication_authorized")
                 ),
-                verified=m_verification
-                not in (
-                    community_model.VERIFICATION_REVOKED,
-                    community_model.VERIFICATION_ABSENT,
-                ),
+                verified=m_verification == community_model.VERIFICATION_VERIFIED,
             )
         )
         meta = {
@@ -3660,9 +3616,7 @@ async def get_group_links(gid: int):
     # preserving the best status/error info discovered across all links.
     # BUT: links /g# with DIFFERENT group_link_id are DIFFERENT links (aliases)
     # and must ALL be shown. Only collapse links with the SAME group_link_id.
-    short = [
-        x for x in result if _is_short_community_link(x.get("link", ""))
-    ]
+    short = [x for x in result if _is_short_community_link(x.get("link", ""))]
     if short:
         # Group short links by group_link_id. Each group_link_id = one real link.
         # Within each group_link_id, pick the best (https short preferred).
@@ -3724,7 +3678,7 @@ async def get_group_links(gid: int):
 
 
 @app.get("/api/group/{gid}/members")
-async def get_group_members(gid: int, limit: int = Query(default=300, ge=1, le=1000)):
+def get_group_members(gid: int, limit: int = Query(default=300, ge=1, le=1000)):
     """List members observed in this group, with PFP info for the info panel.
 
     Requires opt-in OSINT member indexing; returns 403 when disabled. Members
@@ -3778,7 +3732,7 @@ async def get_group_members(gid: int, limit: int = Query(default=300, ge=1, le=1
 
 # ── Public sanitized groups-only export ───────────────────────────
 @app.get("/api/exportdatabase")
-async def export_database():
+def export_database():
     """Privacy-minimal, versioned public groups export.
 
     Explicit allowlist: community type, group/channel name/full_name/bio/
@@ -3863,7 +3817,7 @@ async def export_database():
 
 # ── API: OSINT/member search ─────────────────────────────────────
 @app.get("/api/recent_commands")
-async def recent_commands(limit: int = Query(default=100, ge=1, le=500)):
+def recent_commands(limit: int = Query(default=100, ge=1, le=500)):
     """Recent /osint and /exportdatabase commands issued by users via DM.
 
     For /osint commands we also try to parse the bot's immediate reply to
@@ -3928,7 +3882,7 @@ async def recent_commands(limit: int = Query(default=100, ge=1, le=500)):
 
 
 @app.get("/api/member_history/{member_id:path}")
-async def member_history(member_id: str, limit: int = Query(default=50, ge=1, le=200)):
+def member_history(member_id: str, limit: int = Query(default=50, ge=1, le=200)):
     """Return name/bio change history for a member_id (OSINT feature, opt-in).
 
     Returns 403 unless the shared security config enables member indexing and
@@ -3967,7 +3921,7 @@ async def member_history(member_id: str, limit: int = Query(default=50, ge=1, le
 
 
 @app.get("/api/members")
-async def search_members(
+def search_members(
     q: str = Query(default="", min_length=1),
     limit: int = Query(default=200, ge=1, le=500),
 ):
@@ -4237,19 +4191,19 @@ async def search_members(
 
 
 @app.get("/api/osint")
-async def search_members_alias(
+def search_members_alias(
     q: str = Query(default="", min_length=1),
     limit: int = Query(default=200, ge=1, le=500),
 ):
     """Legacy ``/api/osint`` alias for the ``/api/members`` OSINT search."""
-    return await search_members(q=q, limit=limit)
+    return search_members(q=q, limit=limit)
 
 
 # ── Dynamic media route with fallback ─────────────────────────────
 
 
 @app.get("/media/{filename}")
-async def get_media_file(filename: str):
+def get_media_file(filename: str):
     """Serve chat/captcha images from fixed data roots with traversal guards.
 
     Only basename image extensions in the allowlist are served; candidate paths
@@ -4304,7 +4258,7 @@ async def get_media_file(filename: str):
 
 # ── API: Graph — SMP server distribution ─────────────────────────
 @app.get("/api/graph/data")
-async def graph_data():
+def graph_data():
     """Return verified groups grouped/deduplicated by SMP server host for the graph page.
 
     Counts named, non-deleted groups with a group_link_id (one entry per
@@ -4463,7 +4417,7 @@ async def graph_data():
 
 
 @app.get("/graph", response_class=HTMLResponse)
-async def get_graph():
+def get_graph():
     """Serve the self-hosted graph page or a minimal fallback message."""
     import pathlib
 
@@ -4475,28 +4429,29 @@ async def get_graph():
 
 
 @app.post("/api/contact/{contact_id}/ignore")
-async def toggle_contact_ignore(contact_id: int):
-    """Toggle a contact's ignored flag; returns an error object if not found."""
+def toggle_contact_ignore(contact_id: int):
+    """Toggle a contact's ignored flag; returns 404 if not found."""
     conn = _connect()
-    row = conn.execute(
-        "SELECT ignored FROM contacts WHERE contact_id = ?", (contact_id,)
-    ).fetchone()
-    if not row:
+    try:
+        row = conn.execute(
+            "SELECT ignored FROM contacts WHERE contact_id = ?", (contact_id,)
+        ).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="contact not found")
+        new_ignored = 0 if row["ignored"] == 1 else 1
+        with db_layer.transaction(conn):
+            conn.execute(
+                "UPDATE contacts SET ignored = ? WHERE contact_id = ?",
+                (new_ignored, contact_id),
+            )
+        return {"status": "ok", "ignored": new_ignored}
+    finally:
         conn.close()
-        return {"error": "contact not found"}
-    new_ignored = 0 if row["ignored"] == 1 else 1
-    conn.execute(
-        "UPDATE contacts SET ignored = ? WHERE contact_id = ?",
-        (new_ignored, contact_id),
-    )
-    conn.commit()
-    conn.close()
-    return {"status": "ok", "ignored": new_ignored}
 
 
 # ── API: Rate limit exempt (unlock per-user) ─────────────────────
 @app.post("/api/contact/{contact_id}/rate-limit-exempt")
-async def toggle_rate_limit_exempt(contact_id: int):
+def toggle_rate_limit_exempt(contact_id: int):
     """Toggle rate limit exemption for a contact (admin action via WebUI).
 
     Best-effort adds the ``rate_limit_exempt`` column for legacy databases
@@ -4504,24 +4459,17 @@ async def toggle_rate_limit_exempt(contact_id: int):
     """
     conn = _connect()
     try:
-        # Ensure column exists
-        try:
-            conn.execute(
-                "ALTER TABLE contacts ADD COLUMN rate_limit_exempt INTEGER DEFAULT 0"
-            )
-        except Exception:
-            pass
         row = conn.execute(
             "SELECT rate_limit_exempt FROM contacts WHERE contact_id = ?", (contact_id,)
         ).fetchone()
         if not row:
-            return {"error": "contact not found"}
+            raise HTTPException(status_code=404, detail="contact not found")
         new_val = 0 if (row["rate_limit_exempt"] or 0) == 1 else 1
-        conn.execute(
-            "UPDATE contacts SET rate_limit_exempt = ? WHERE contact_id = ?",
-            (new_val, contact_id),
-        )
-        conn.commit()
+        with db_layer.transaction(conn):
+            conn.execute(
+                "UPDATE contacts SET rate_limit_exempt = ? WHERE contact_id = ?",
+                (new_val, contact_id),
+            )
         return {"status": "ok", "rate_limit_exempt": new_val}
     finally:
         conn.close()
@@ -4530,12 +4478,17 @@ async def toggle_rate_limit_exempt(contact_id: int):
 # ── API: Broadcast DM to all contacts ────────────────────────────
 
 
-def _init_broadcast_tables(conn):
-    """Create/migrate broadcast tracking tables and ``outbox.broadcast_id`` (idempotent).
+_BROADCAST_SCHEMA_READY = False
 
-    Runs on broadcast requests and progress polls; schema upgrades for legacy
-    tables are attempted via best-effort ALTER statements.
+
+def _init_broadcast_tables(conn):
+    """Create/migrate broadcast tracking tables and ``outbox.broadcast_id`` once.
+
+    Previously ran DDL on every broadcast request and progress poll (every 2s).
     """
+    global _BROADCAST_SCHEMA_READY
+    if _BROADCAST_SCHEMA_READY:
+        return
     conn.executescript("""
         CREATE TABLE IF NOT EXISTS broadcasts (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -4572,6 +4525,7 @@ def _init_broadcast_tables(conn):
         conn.execute("ALTER TABLE outbox ADD COLUMN broadcast_id INTEGER DEFAULT NULL")
     except Exception:
         pass  # already exists
+    _BROADCAST_SCHEMA_READY = True
 
 
 @app.post("/api/broadcast_dm")
@@ -4665,7 +4619,7 @@ async def broadcast_dm(request: Request):
 
 
 @app.get("/api/broadcast_dm/progress")
-async def broadcast_dm_progress():
+def broadcast_dm_progress():
     """Return current broadcast progress (percent, sent, total, queued).
 
     Sent/failed counts are derived from the outbox rows for the running
@@ -4738,7 +4692,7 @@ class ReadStateUpdate(BaseModel):
 
 
 @app.post("/api/read_state/{chat_type}/{chat_id}")
-async def set_read_state(chat_type: str, chat_id: int, body: ReadStateUpdate):
+def set_read_state(chat_type: str, chat_id: int, body: ReadStateUpdate):
     """Save last-read message id for a chat (contact or group) across browsers.
 
     Upsert is monotonic: an update only applies when the incoming id is
@@ -4766,7 +4720,7 @@ async def set_read_state(chat_type: str, chat_id: int, body: ReadStateUpdate):
 
 
 @app.get("/api/read_state")
-async def get_read_state():
+def get_read_state():
     """Return all saved read states so frontend can sync on load."""
     conn = _connect()
     try:
@@ -4786,7 +4740,7 @@ async def get_read_state():
 
 # ── API: Mark all DMs as read ────────────────────────────────────
 @app.post("/api/mark_all_read")
-async def mark_all_read():
+def mark_all_read():
     """Mark all DMs as read: write monotonic read_state rows and return the max-id map for localStorage."""
     conn = _connect()
     try:
@@ -4797,29 +4751,29 @@ async def mark_all_read():
             GROUP BY contact_id
         """).fetchall()
         last_seen = {}
-        for r in rows:
-            cid = int(r["contact_id"])
-            lid = int(r["last_id"] or 0)
-            last_seen[str(cid)] = lid
-            if lid > 0:
-                conn.execute(
-                    """INSERT INTO read_state(chat_type, chat_id, last_seen_msg_id, updated_at)
-                       VALUES ('contact', ?, ?, datetime('now'))
-                       ON CONFLICT(chat_type, chat_id) DO UPDATE SET
-                         last_seen_msg_id = CASE
-                           WHEN excluded.last_seen_msg_id > read_state.last_seen_msg_id
-                           THEN excluded.last_seen_msg_id ELSE read_state.last_seen_msg_id END,
-                         updated_at = datetime('now')""",
-                    (cid, lid),
-                )
-        conn.commit()
+        with db_layer.transaction(conn):
+            for r in rows:
+                cid = int(r["contact_id"])
+                lid = int(r["last_id"] or 0)
+                last_seen[str(cid)] = lid
+                if lid > 0:
+                    conn.execute(
+                        """INSERT INTO read_state(chat_type, chat_id, last_seen_msg_id, updated_at)
+                           VALUES ('contact', ?, ?, datetime('now'))
+                           ON CONFLICT(chat_type, chat_id) DO UPDATE SET
+                             last_seen_msg_id = CASE
+                               WHEN excluded.last_seen_msg_id > read_state.last_seen_msg_id
+                               THEN excluded.last_seen_msg_id ELSE read_state.last_seen_msg_id END,
+                             updated_at = datetime('now')""",
+                        (cid, lid),
+                    )
         return {"ok": True, "last_seen": last_seen}
     finally:
         conn.close()
 
 
 @app.get("/api/queue/links")
-async def queue_links(
+def queue_links(
     status: str | None = None,
     limit: int = 100,
     offset: int = 0,
@@ -4895,7 +4849,7 @@ async def queue_links(
 
 
 @app.post("/api/transient-reset")
-async def transient_reset_api():
+def transient_reset_api():
     """Re-queue processing/error links whose last error looks transient.
 
     Matches timeout/network/socket/locked/transaction error text and resets to
@@ -4918,7 +4872,7 @@ async def transient_reset_api():
 
 
 @app.get("/api/queue")
-async def get_queue_stats():
+def get_queue_stats():
     """Return link queue status counts and error breakdown for the /queue page.
 
     Read-only aggregate over ``submitted_links`` (no writes). Error categories
@@ -4960,7 +4914,7 @@ async def get_queue_stats():
 
 
 @app.post("/api/retry-server-errors")
-async def retry_server_errors():
+def retry_server_errors():
     """Reset all failed_server links to pending (1 attempt each).
     Only resets failed_server, NOT failed_quota or failed_channel."""
     conn = _connect()
@@ -4975,7 +4929,7 @@ async def retry_server_errors():
 
 
 @app.get("/queue", response_class=HTMLResponse)
-async def get_queue_page():
+def get_queue_page():
     """Serve the self-hosted link queue map page or a 404 fallback."""
     import pathlib
 
@@ -5010,7 +4964,7 @@ class ManagedPublicationRequest(BaseModel):
 
 
 @app.get("/api/managed-links")
-async def api_managed_links(
+def api_managed_links(
     component: str | None = None,
     group_id: int | None = Query(default=None, ge=1),
     include_revoked: bool = False,
@@ -5027,12 +4981,8 @@ async def api_managed_links(
             include_revoked=include_revoked,
         )
         for row in rows:
-            ctype = community_model.normalize_community_type(
-                row.get("community_type")
-            )
-            role = community_model.normalize_join_role(
-                row.get("join_role"), ctype
-            )
+            ctype = community_model.normalize_community_type(row.get("community_type"))
+            role = community_model.normalize_join_role(row.get("join_role"), ctype)
             if role == community_model.JOIN_ROLE_UNKNOWN and row.get(
                 "accept_member_role"
             ):
@@ -5054,11 +5004,7 @@ async def api_managed_links(
                     contributor_publication_authorized=bool(
                         row.get("contributor_publication_authorized")
                     ),
-                    verified=verification
-                    not in (
-                        community_model.VERIFICATION_REVOKED,
-                        community_model.VERIFICATION_ABSENT,
-                    ),
+                    verified=verification == community_model.VERIFICATION_VERIFIED,
                 )
             )
         actions = conn.execute(
@@ -5081,7 +5027,7 @@ async def api_managed_links(
 
 
 @app.post("/api/managed-links/actions")
-async def api_managed_link_action(req: ManagedLinkActionRequest):
+def api_managed_link_action(req: ManagedLinkActionRequest):
     """Queue a managed address/group-link action; returns its action id.
 
     Permission and validation errors from ``managed_links.enqueue_action`` map
@@ -5109,7 +5055,7 @@ async def api_managed_link_action(req: ManagedLinkActionRequest):
 
 
 @app.post("/api/managed-links/{link_id}/publication")
-async def api_managed_link_publication(link_id: int, req: ManagedPublicationRequest):
+def api_managed_link_publication(link_id: int, req: ManagedPublicationRequest):
     """Set per-link publication flags for a managed group/channel link.
 
     Channel contributor links require an explicit second
@@ -5136,12 +5082,8 @@ async def api_managed_link_publication(link_id: int, req: ManagedPublicationRequ
         conn.commit()
         if not updated:
             raise HTTPException(status_code=404, detail="group link not found")
-        ctype = community_model.normalize_community_type(
-            updated.get("community_type")
-        )
-        role = community_model.normalize_join_role(
-            updated.get("join_role"), ctype
-        )
+        ctype = community_model.normalize_community_type(updated.get("community_type"))
+        role = community_model.normalize_join_role(updated.get("join_role"), ctype)
         return {
             "ok": True,
             "component": row["component"],
@@ -5165,7 +5107,7 @@ class ManagedGroupPublicationRequest(BaseModel):
 
 
 @app.post("/api/managed-groups/{component}/{group_id}/publication")
-async def api_managed_group_publication(
+def api_managed_group_publication(
     component: str, group_id: int, req: ManagedGroupPublicationRequest
 ):
     """Set publication authorization for a component/group pair (explicit operator action)."""
@@ -5188,7 +5130,7 @@ async def api_managed_group_publication(
 
 
 @app.get("/api/address")
-async def api_permanent_address(component: str = "frontend"):
+def api_permanent_address(component: str = "frontend"):
     """Return the active managed permanent address for a component.
 
     Falls back to the legacy ``stats.bot_address*`` columns when no managed
@@ -5227,7 +5169,7 @@ async def api_permanent_address(component: str = "frontend"):
 
 
 @app.get("/api/address/qr.svg")
-async def api_permanent_address_qr(short: bool = False):
+def api_permanent_address_qr(short: bool = False):
     """Render the frontend permanent address as an SVG QR code.
 
     With ``short=true`` prefers ``short_link`` and falls back to ``full_link``.

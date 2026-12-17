@@ -47,8 +47,11 @@ Admin actions: `POST /api/managed-links/actions` with `component='frontend'`,
   channel `member` can post, so crawlerbot maps `contributor` ↔ CLI `member`
   and `observer` ↔ CLI `observer`; mappings are validated on returned CLI
   responses (`GroupLinkRoleMismatchError` on mismatch).
-- Publication requires an active, verified link whose type/role are compatible
-  and whose operator `publication_authorized` flag is set. **Channel
+- Publication requires an active link with `verification_state='verified'`
+  (unknown/link_format/revoked states are not public) whose type/role are
+  compatible and whose operator `publication_authorized` flag is set. Role or
+  type changes clear publication/contributor consent so it must be explicitly
+  re-authorized for the new role/link. **Channel
   contributor** links additionally require the separate per-link
   `contributor_publication_authorized` consent; without both flags they are
   excluded from search results, notifications, rankings, public exports and

@@ -10,7 +10,11 @@ placeholder interpolation.
 
 ## Procedure
 1. Add the English key to `locales/en-US.json`; add matching keys and exact
-   placeholder multiplicities to all other catalogs (CI validates format strings).
+   placeholder multiplicities to all other catalogs (CI validates format strings,
+   and bot/web startup call `i18n.validate_or_raise()` to fail fast). Use
+   `i18n.resolve_locale()` for user locale inputs including underscore aliases;
+   transient non-default catalog read errors fall back to en-US without caching
+   that fallback permanently.
 2. Use `i18n.t(locale, key, **params)` in bot code; persist per-user locale in
    `contacts.language` via `/language`.
 3. For web use `/api/i18n/<locale>` and `i18n.js`/`data-i18n` attributes; keep

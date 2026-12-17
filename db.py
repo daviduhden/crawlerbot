@@ -79,7 +79,7 @@ def _read_password() -> str | None:
         return None
     try:
         return Path(PASSWORD_FILE).read_text(encoding="utf-8", errors="strict").strip()
-    except OSError as exc:
+    except (OSError, UnicodeError) as exc:
         raise sqlite3.OperationalError(
             f"cannot read database password file: {exc}"
         ) from exc

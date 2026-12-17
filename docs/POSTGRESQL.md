@@ -57,7 +57,9 @@ provenance/verification/availability/contributor consent to `managed_links`,
 role/consent columns to `managed_link_actions`, and replaces the single-active-
 link unique index with non-unique query indexes (the one-active-managed-link
 rule is enforced in application logic, allowing multiple discovered links).
-SQLite `init_db()` applies equivalent non-destructive columns/index changes.
+`006` adds catalog composite indexes; `schema_contract.py` defines the shared
+required-column contract validated after migrations and at SQLite init.
+SQLite applies equivalent non-destructive columns/index changes.
 
 ## Search and multilingual text
 

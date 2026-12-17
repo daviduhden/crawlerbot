@@ -2,7 +2,7 @@
 # Python runtime dependencies and application files; no SimpleX CLI binaries,
 # credentials or databases are baked in. Compose mounts secrets and state
 # read-only/read-write as needed and runs with a read-only root filesystem.
-FROM python:3.12-slim
+FROM python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
 
 # Disable bytecode writes (read-only rootfs friendly) and force unbuffered logs.
 ENV PYTHONDONTWRITEBYTECODE=1 \
@@ -24,7 +24,7 @@ RUN groupadd -g 1000 crawlerbot \
 # Application code, migrations, localization catalogs and the default profile
 # image are owned by UID 1000 for non-root reads; compose bind-mounts code
 # read-only at runtime and keeps bot-data overridable on the host.
-COPY --chown=1000:1000 bot.py simplex_link_parser.py security_utils.py net_utils.py config.py db.py i18n.py managed_links.py ./
+COPY --chown=1000:1000 bot.py community_search.py simplex_link_parser.py link_utils.py security_utils.py net_utils.py config.py db.py i18n.py community_model.py managed_links.py schema_contract.py ./
 COPY --chown=1000:1000 migrations ./migrations
 COPY --chown=1000:1000 locales ./locales
 COPY --chown=1000:1000 bot-data/bot_small.jpg ./bot_small.jpg

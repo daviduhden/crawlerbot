@@ -95,12 +95,21 @@ esac
 # Fail closed if the runtime DB selection does not match the store compiled
 # into the image (the build backend marker is baked into the runtime image).
 BUILD_BACKEND_FILE="${SIMPLEX_CLIENT_BACKEND_FILE:-/usr/local/share/simplex-chat.backend}"
-if [ -r "$BUILD_BACKEND_FILE" ]; then
-	BUILD_BACKEND=$(tr -d '[:space:]' <"$BUILD_BACKEND_FILE" 2>/dev/null || true)
-	if [ -n "$BUILD_BACKEND" ] && [ "$BUILD_BACKEND" != "$SIMPLEX_DB_BACKEND" ]; then
-		log "ERROR: SIMPLEX_DB_BACKEND=${SIMPLEX_DB_BACKEND} does not match built SimpleX client backend ${BUILD_BACKEND}"
-		exit 1
-	fi
+if [ ! -r "$BUILD_BACKEND_FILE" ]; then
+	log "ERROR: missing built SimpleX client backend marker: $BUILD_BACKEND_FILE"
+	exit 1
+fi
+BUILD_BACKEND=$(tr -d '[:space:]' <"$BUILD_BACKEND_FILE" 2>/dev/null || true)
+case "$BUILD_BACKEND" in
+sqlite | postgres) ;;
+*)
+	log "ERROR: invalid built SimpleX client backend marker: ${BUILD_BACKEND:-<empty>}"
+	exit 1
+	;;
+esac
+if [ "$BUILD_BACKEND" != "$SIMPLEX_DB_BACKEND" ]; then
+	log "ERROR: SIMPLEX_DB_BACKEND=${SIMPLEX_DB_BACKEND} does not match built SimpleX client backend ${BUILD_BACKEND}"
+	exit 1
 fi
 
 log "SimpleX CLI entrypoint starting (database dir: $DB_DIR, ws port: $SIMPLEX_PORT_INNER)"
@@ -119,10 +128,17 @@ if [ "$SIMPLEX_DB_BACKEND" = "postgres" ]; then
 	fi
 	# Never put a password in process arguments: the DSN is passed to the CLI
 	# via argv, so require SIMPLEX_DB_PASSWORD_FILE for the secret instead.
-	if printf '%s' "$SIMPLEX_DATABASE_URL" | grep -Eiq '^[a-z][a-z0-9+.-]*://[^/@]*:[^@/]*@|(^|[?&])password='; then
+	if printf '%s' "$SIMPLEX_DATABASE_URL" | grep -Eiq '^[a-z][a-z0-9+.-]*://[^/@]*:[^@/]*@|(^|[[:space:];&?])password[[:space:]]*='; then
 		log "ERROR: SIMPLEX_DATABASE_URL must not embed a password; use SIMPLEX_DB_PASSWORD_FILE"
 		exit 1
 	fi
+	case "$SIMPLEX_DATABASE_URL" in
+	postgresql://* | postgres://*) ;;
+	*)
+		log "ERROR: SIMPLEX_DATABASE_URL must be a postgresql:// URI (no key-value DSN)"
+		exit 1
+		;;
+	esac
 	if [ -n "${SIMPLEX_DB_PASSWORD_FILE:-}" ]; then
 		if [ ! -r "$SIMPLEX_DB_PASSWORD_FILE" ]; then
 			log "ERROR: cannot read SIMPLEX_DB_PASSWORD_FILE"

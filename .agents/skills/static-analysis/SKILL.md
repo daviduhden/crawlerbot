@@ -12,8 +12,11 @@ preparing validation for reviewers.
 1. Inspect repository state and existing local changes first; do not overwrite
    unrelated work.
 2. Run `validate-shell .` and `validate-python .` (or Ruff/ShellCheck
-   equivalents), `python -m py_compile`, YAML parsing, `i18n.validate_catalogs()`
-   and `scripts/ci/check-compose.py`.
+   equivalents including `ruff format --check`), `python -m py_compile`, YAML
+   parsing, `i18n.validate_catalogs()`, `scripts/ci/check-compose.py` and
+   `scripts/ci/verify-sources.py` where lock manifests apply. Do not execute
+   test suites locally; static tools must not write runtime artifacts into
+   tracked paths.
 3. Review WARNING/ERROR output; fix root causes; do not add blanket ignores
    without documenting why.
 4. For upstream checks use `mktemp -d`; never compile locally unless authorized,

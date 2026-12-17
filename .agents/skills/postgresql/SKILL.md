@@ -23,8 +23,12 @@ connection/secret/role configuration.
    verification/availability/contributor columns to `managed_links`, action
    `join_role`/contributor consent, replaces the single-active-link unique
    index with non-unique query indexes (singleton enforced in application
-   logic) and extends the action check constraint; mirror any new SQLite
-   startup `ALTER TABLE` statements in a new versioned migration.
+   logic) and extends the action check constraint; `006` adds catalog
+   composite indexes. Shared SQLite compatibility statements and required
+   columns live in `schema_contract.py` and are validated at bot init and in PG
+   integration tests; mirror any new SQLite startup `ALTER TABLE` statements in
+   a new versioned migration. Critical multi-statement bot/web writes use
+   `db_layer.transaction(conn)`.
 3. Keep queries parameterized and bounded; avoid ORM additions, unbounded
    result sets, `SELECT *` in new APIs and long transactions.
 4. Use separate databases/roles for crawlerbot, simplex_scraper and

@@ -19,6 +19,9 @@ class I18nTests(unittest.TestCase):
     def test_fallback_and_interpolation(self):
         """Locale fallback, plural selection and safe interpolation behave safely."""
         self.assertEqual(i18n.normalize_locale("unknown"), "en-US")
+        self.assertEqual(i18n.resolve_locale("es_ES"), "es-ES")
+        self.assertEqual(i18n.resolve_locale("zh_CN"), "zh-Hans")
+        self.assertIsNone(i18n.resolve_locale("unknown"))
         self.assertEqual(
             i18n.t("es-ES", "bot.language_set", locale="es-ES"),
             "✅ Idioma cambiado a es-ES.",

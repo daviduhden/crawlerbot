@@ -2,7 +2,7 @@
 # and database-backed views; no SimpleX credentials, CLI binaries or CLI
 # databases are present in the image. Runs as non-root UID/GID 1000 with a
 # read-only root filesystem (writes are limited to mounted data and /tmp).
-FROM python:3.12-slim
+FROM python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
 
 # Disable bytecode writes (read-only rootfs friendly) and force unbuffered logs.
 ENV PYTHONDONTWRITEBYTECODE=1 \
@@ -23,7 +23,7 @@ RUN groupadd -g 1000 webui \
 
 # Copy static dashboard assets, Python modules, migrations and catalogs owned
 # by the runtime user so no writable code directory is needed.
-COPY --chown=1000:1000 web_ui.py security_utils.py config.py db.py i18n.py managed_links.py index.html queue.html graph.html shared_styles.css chart-lite.js i18n.js ./
+COPY --chown=1000:1000 web_ui.py simplex_link_parser.py link_utils.py security_utils.py config.py db.py i18n.py community_model.py managed_links.py schema_contract.py index.html queue.html graph.html shared_styles.css chart-lite.js i18n.js ./
 COPY --chown=1000:1000 migrations ./migrations
 COPY --chown=1000:1000 locales ./locales
 

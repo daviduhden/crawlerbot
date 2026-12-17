@@ -28,19 +28,14 @@ class LocalizationError(ValueError):
     pass
 
 
-def normalize_locale(locale: str | None) -> str:
-    """Map a user-supplied locale tag to a supported catalog name.
-
-    Matching is case-insensitive and accepts underscores as separators, plus
-    common language-only aliases. Unknown or empty values fall back to en-US.
-    """
+def resolve_locale(locale: str | None) -> str | None:
+    """Return the matching supported locale, or None when unknown/empty."""
     if not locale:
-        return DEFAULT_LOCALE
+        return None
     raw = str(locale).strip().replace("_", "-")
     for supported in SUPPORTED_LOCALES:
         if raw.lower() == supported.lower():
             return supported
-    # Accept common language-only codes.
     mapping = {
         "en": "en-US",
         "es": "es-ES",
@@ -49,15 +44,25 @@ def normalize_locale(locale: str | None) -> str:
         "zh-cn": "zh-Hans",
         "zh-hans": "zh-Hans",
     }
-    return mapping.get(raw.lower(), DEFAULT_LOCALE)
+    return mapping.get(raw.lower())
+
+
+def normalize_locale(locale: str | None) -> str:
+    """Map a user-supplied locale tag to a supported catalog name.
+
+    Matching is case-insensitive and accepts underscores as separators, plus
+    common language-only aliases. Unknown or empty values fall back to en-US.
+    """
+    return resolve_locale(locale) or DEFAULT_LOCALE
 
 
 def _load(locale: str) -> dict[str, str]:
     """Load and cache a locale catalog.
 
     Any load/parse/object error for a non-default locale falls back to the
-    en-US catalog and caches that fallback under the requested locale. Failure
-    to load the default catalog raises LocalizationError.
+    en-US catalog without caching that fallback, so a transient mount/read
+    failure can recover on the next call. Failure to load the default catalog
+    raises LocalizationError.
     """
     if locale in _CACHE:
         return _CACHE[locale]
@@ -69,9 +74,8 @@ def _load(locale: str) -> dict[str, str]:
         catalog = {str(k): str(v) for k, v in data.items()}
     except (OSError, ValueError) as exc:
         if locale != DEFAULT_LOCALE:
-            catalog = _load(DEFAULT_LOCALE)
-        else:
-            raise LocalizationError(f"cannot load default locale: {exc}") from exc
+            return _load(DEFAULT_LOCALE)
+        raise LocalizationError(f"cannot load default locale: {exc}") from exc
     _CACHE[locale] = catalog
     return catalog
 
@@ -131,6 +135,13 @@ def validate_catalogs() -> list[str]:
                     )
                     break
     return errors
+
+
+def validate_or_raise() -> None:
+    """Fail startup when locale catalogs are structurally invalid."""
+    errors = validate_catalogs()
+    if errors:
+        raise LocalizationError("; ".join(errors[:5]))
 
 
 def available_locales() -> tuple[str, ...]:

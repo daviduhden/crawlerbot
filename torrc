@@ -1,11 +1,13 @@
 # crawlerbot Tor client configuration (no exit relay, no control port).
-# Listen on all container interfaces so peers can reach Tor over its attached
-# networks. Compose attaches this container only to the internal
-# simplex_scraper/simplex_frontend networks and egress (only tor is on egress),
-# and never publishes these ports to the host. The CLI containers point their
-# DNS at this container's internal address so lookups use DNSPort via Tor.
-SocksPort 0.0.0.0:9050
-DNSPort 0.0.0.0:53
+# Listen only on loopback (container healthcheck) and the two static internal
+# addresses used by the scraper/frontend networks. Do not bind the egress
+# interface: other egress peers must never obtain an open SOCKS/DNS proxy.
+SocksPort 127.0.0.1:9050
+SocksPort 10.89.10.2:9050
+SocksPort 10.89.20.2:9050
+DNSPort 127.0.0.1:53
+DNSPort 10.89.10.2:53
+DNSPort 10.89.20.2:53
 # Persistent Tor state/cache on the named tor-data volume; AvoidDiskWrites
 # reduces state writes while compose keeps the root filesystem read-only.
 DataDirectory /var/lib/tor

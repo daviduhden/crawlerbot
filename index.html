@@ -780,10 +780,10 @@ window.toggleHeaderStats = toggleHeaderStats;
         <div class="card" style="padding: 2rem;">
           <p style="margin-bottom: 1rem; color: var(--text-muted); font-size: 0.9rem;">Submit a SimpleX group link to deploy the bot.</p>
           <div class="input-row">
-            <input type="text" id="linkInput" placeholder="https://simplex.chat/contact#/?v=2-7&smp=...">
+            <input type="text" id="linkInput" aria-label="SimpleX group or channel link" placeholder="https://simplex.chat/contact#/?v=2-7&smp=...">
             <button class="btn" onclick="submitLink()">Deploy Link</button>
           </div>
-          <div id="submitMsg" style="margin-top: 1rem; font-size: 0.85rem; display: none; padding: 1rem; border-radius: 8px; border: 1px solid var(--border); line-height: 1.5;"></div>
+          <div id="submitMsg" role="status" aria-live="polite" style="margin-top: 1rem; font-size: 0.85rem; display: none; padding: 1rem; border-radius: 8px; border: 1px solid var(--border); line-height: 1.5;"></div>
         </div>
       </div>
 
@@ -792,7 +792,7 @@ window.toggleHeaderStats = toggleHeaderStats;
           <h2>📊 Analytics & Insights</h2>
           <div style="display:flex; gap:0.5rem; align-items:center;">
             <label for="timeRange" style="font-size:0.85rem; color:var(--text-muted);">Range:</label>
-            <select id="timeRange" onchange="loadAnalytics()" style="background:var(--surface2); border:1px solid var(--border); color:#fff; padding:0.25rem 0.5rem; border-radius:6px; font-size:0.85rem; cursor:pointer; outline:none; flex:none;">
+            <select id="timeRange" aria-label="Analytics time range" onchange="loadAnalytics()" style="background:var(--surface2); border:1px solid var(--border); color:#fff; padding:0.25rem 0.5rem; border-radius:6px; font-size:0.85rem; cursor:pointer; outline:none; flex:none;">
               <option value="7">Last 7 Days</option>
               <option value="14">Last 14 Days</option>
               <option value="30" selected>Last 30 Days</option>
@@ -873,12 +873,12 @@ window.toggleHeaderStats = toggleHeaderStats;
         <div class="card" style="display:flex; flex-direction:column; gap:0.75rem;">
           <p style="font-size:0.82rem; color:var(--text-muted);" data-i18n="web.managed_links_help">Reusable community links are created only through official SimpleX operations after explicit publication authorization, verified type/role and joined admin/owner permission. Channel Contributor publishing additionally requires explicit contributor consent.</p>
           <div class="input-row">
-            <input type="number" id="managedGroupId" min="1" placeholder="Community ID">
-            <select id="managedComponent" style="background:var(--surface2);border:1px solid var(--border);color:#fff;padding:0.5rem;border-radius:8px;">
+            <input type="number" id="managedGroupId" min="1" aria-label="Community ID" placeholder="Community ID">
+            <select id="managedComponent" aria-label="Managed link component" style="background:var(--surface2);border:1px solid var(--border);color:#fff;padding:0.5rem;border-radius:8px;">
               <option value="scraper">scraper</option>
               <option value="frontend">frontend</option>
             </select>
-            <select id="managedJoinRole" style="background:var(--surface2);border:1px solid var(--border);color:#fff;padding:0.5rem;border-radius:8px;" aria-label="Join role">
+            <select id="managedJoinRole" aria-label="Join role" style="background:var(--surface2);border:1px solid var(--border);color:#fff;padding:0.5rem;border-radius:8px;" aria-label="Join role">
               <option value="" data-i18n="web.link_role_default">Default role</option>
               <option value="member" data-i18n="web.role_member">Member</option>
               <option value="observer" data-i18n="web.role_observer">Observer</option>
@@ -898,7 +898,7 @@ window.toggleHeaderStats = toggleHeaderStats;
           </div>
           <div style="display:flex; gap:0.5rem; align-items:center;">
             <button class="btn secondary" onclick="loadManagedLinks()">Refresh managed links</button>
-            <span id="managedMsg" style="font-size:0.78rem; color:var(--text-muted);"></span>
+            <span id="managedMsg" role="status" aria-live="polite" style="font-size:0.78rem; color:var(--text-muted);"></span>
           </div>
           <div id="managedLinksList" style="font-size:0.78rem; color:var(--text-muted);">Loading...</div>
         </div>
@@ -913,13 +913,13 @@ window.toggleHeaderStats = toggleHeaderStats;
         <div style="padding: 0.75rem 1rem; border-bottom: 1px solid var(--border); font-weight: 600; font-size: 0.9rem; background: var(--surface2);"><span data-i18n="web.communities">Communities</span></div>
         <div style="padding: 0.5rem 1rem; display: flex; flex-direction: column; gap: 0.5rem; border-bottom: 1px solid var(--border);">
           <input type="text" id="groupSearchInput" placeholder="🔍 Search communities..." aria-label="Search communities" style="width: 100%; padding: 0.5rem 0.75rem; background: var(--surface); border: 1px solid var(--border); border-radius: 8px; color: var(--text);" oninput="debouncedLoadGroups()">
-          <select id="groupSortSelect" onchange="loadGroups()" style="width: 100%; background:var(--surface2); border:1px solid var(--border); color:#fff; padding:0.5rem 0.75rem; border-radius:8px; font-size:0.85rem; cursor:pointer; outline:none; flex: none;">
+          <select id="groupSortSelect" aria-label="Community sort order" onchange="loadGroups()" style="width: 100%; background:var(--surface2); border:1px solid var(--border); color:#fff; padding:0.5rem 0.75rem; border-radius:8px; font-size:0.85rem; cursor:pointer; outline:none; flex: none;">
             <option value="recent">📅 Most Recent</option>
             <option value="popular">🔥 Most Popular (42h)</option>
             <option value="members">👥 Most Members</option>
             <option value="name">🔤 Name A-Z</option>
           </select>
-          <select id="groupFilterSelect" onchange="loadGroups()" style="width: 100%; background:var(--surface2); border:1px solid var(--border); color:#fff; padding:0.5rem 0.75rem; border-radius:8px; font-size:0.85rem; cursor:pointer; outline:none; flex: none;">
+          <select id="groupFilterSelect" aria-label="Community status filter" onchange="loadGroups()" style="width: 100%; background:var(--surface2); border:1px solid var(--border); color:#fff; padding:0.5rem 0.75rem; border-radius:8px; font-size:0.85rem; cursor:pointer; outline:none; flex: none;">
             <option value="active">✅ Active groups</option>
             <option value="all" selected>📦 All</option>
             <option value="banned">🚫 Dont Join</option>
@@ -1506,7 +1506,7 @@ async function loadGroups() {
       }
 
       return `
-      <div class="contact-item ${isActive ? 'active' : ''}" onclick="openGroupChat(${Number(g.group_id)}, ${jsStr(g.name || '')})"
+      <div class="contact-item ${isActive ? 'active' : ''}" role="button" tabindex="0" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();this.click();}" onclick="openGroupChat(${Number(g.group_id)}, ${jsStr(g.name || '')})"
            style="${(isLeft || g.status === 'duplicate') ? 'opacity:0.5;' : ''}${(g.multi_profile_count || 0) > 1 ? 'border-left:3px solid #a855f7; background:rgba(168,85,247,0.08);' : ''}">
         <div class="contact-avatar" style="${g.image_file ? `background-image:url('/api/avatar/group/${g.group_id}'); background-size:cover; background-position:center; cursor:pointer; color:transparent;` : `background: linear-gradient(135deg, hsl(${(g.group_id*47)%360},70%,45%), hsl(${(g.group_id*83+120)%360},70%,35%));`}" ${g.image_file ? `onclick="event.stopPropagation(); openAvatarModal('/api/avatar/group/${g.group_id}')"` : ''}>
           ${g.image_file ? '' : `<span style="font-size:1.1rem; font-weight:700; opacity:0.85; text-shadow:0 1px 3px rgba(0,0,0,0.4);">${esc((g.name||'?')[0].toUpperCase())}</span>`}

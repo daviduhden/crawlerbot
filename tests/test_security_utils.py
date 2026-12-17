@@ -31,12 +31,6 @@ class SecurityUtilsTests(unittest.TestCase):
         self.assertTrue(su.safe_compare("secret", "secret"))
         self.assertFalse(su.safe_compare("secret", "secreu"))
 
-    def test_split_boolean_terms(self):
-        """Boolean separator splitting yields each search term."""
-        self.assertEqual(
-            su.split_boolean_terms("a AND b OR c NOT d"), ["a", "b", "c", "d"]
-        )
-
     def test_clamp(self):
         """Values clamp to upper bound; invalid conversions use default."""
         self.assertEqual(su.clamp("9999", 1, 500, 100), 500)

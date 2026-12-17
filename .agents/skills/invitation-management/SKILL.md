@@ -25,15 +25,19 @@ publication authorization.
    Channel contributor publication requires BOTH publication_authorized and
    `contributor_publication_authorized`; otherwise exclude it from search,
    notifications, rankings, exports, APIs and QR.
-5. Discovered links are stored `provenance='discovered'`,
+5. Only links with `verification_state='verified'` may be publicly visible;
+   unknown/link_format/revoked/absent states stay private. Role or community-type
+   changes clear publication/contributor consent and require explicit
+   re-authorization for the new role/link.
+6. Discovered links are stored `provenance='discovered'`,
    `publication_authorized=0`, `join_role='unknown'`; never auto-publish them.
    Never replace/revoke silently: raise `GroupLinkConflictError` on a different
    active managed link and offer explicit `set_group_link_role` or destructive
    `rotate_group_link` (verify delete before create, revoke old row for audit).
    Never transfer consent across links or community type changes; reconciliation
    clears consent.
-6. Detect absent/revoked links and mark state revoked; never auto-regenerate.
-7. On startup recover existing address; create only on explicit no-address
+7. Detect absent/revoked links and mark state revoked; never auto-regenerate.
+8. On startup recover existing address; create only on explicit no-address
    response. Never create identity/address on timeout/database outage.
 
 ## Relevant files

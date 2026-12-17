@@ -21,6 +21,17 @@ class BotLogicTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         bot.init_db()
+        import schema_contract
+
+        conn = bot._connect()
+        try:
+            schema_contract.validate_required_schema(conn, "sqlite")
+            cls.schema_missing = schema_contract.missing_required_columns(
+                conn, "sqlite"
+            )
+        finally:
+            conn.close()
+        assert cls.schema_missing == {}
 
     def test_source_archive_download_and_cache(self):
         """Source ZIP download is validated, bounded and cached before send."""

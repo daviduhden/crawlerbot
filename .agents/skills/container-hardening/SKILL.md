@@ -19,7 +19,12 @@ healthchecks or resource limits.
 4. Keep PostgreSQL/CLI ports internal; web binds 127.0.0.1; healthchecks cover
    real dependencies (Tor/Postgres/WS).
 5. Pin base/dependency versions where verifiable; verify downloaded binaries
-   or build from pinned commits.
+   or build from pinned commits. Every local Python module imported by runtime
+   code must be copied in Dockerfiles and bind-mounted in Compose; keep
+   `tests/test_packaging.py` and the CI image import smoke step passing.
+   PostgreSQL init secrets must be read from secret files/environment and never
+   passed in `psql` argv. Tor must not bind `0.0.0.0` on egress; listen only on
+   loopback plus static internal addresses.
 
 ## Relevant files
 `Dockerfile*`, `podman-compose.yml`, `postgres/init/01-databases.sh`, `setup.sh`,

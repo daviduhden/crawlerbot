@@ -27,11 +27,15 @@ Guarantees by construction/static review:
   dependencies (tls 2.6, crypton/x509 2.3/1.11, TLS 1.3 group selection and
   TCP_NODELAY behavior); it does not add a clearnet route, and crawlerbot keeps
   every SimpleX connection behind Tor.
-- Web dashboard binds host loopback only, denies non-loopback without password
-  (fail-closed), uses constant-time comparison, CSRF header/origin checks, CSP
-  and security headers, request/query/body limits (including chunked request
-  body counting), bounded rate-limit buckets, no-store API responses, safe
-  avatar/captcha path resolution and no external assets.
+- Web dashboard binds host loopback only, validates the `Host` header against
+  explicit allowed hostnames (`WEBUI_ALLOWED_HOSTS`, default loopback) to block
+  DNS rebinding, denies non-loopback without password (fail-closed), and
+  enforces a configured password for loopback/proxied clients too (with an
+  explicit development-only opt-out). It uses constant-time comparison, CSRF
+  header/origin checks, CSP and security headers, request/query/body limits
+  (including chunked request body counting), bounded rate-limit buckets,
+  no-store API responses, safe avatar/captcha path resolution and no external
+  assets.
 - Containers use non-root UID/keep-id, `cap_drop: ALL`, no-new-privileges,
   read-only rootfs, tmpfs, resource limits, no host network/socket or
   unminimized mount; optional PostgreSQL has no published port and separate roles.
@@ -62,6 +66,10 @@ configuration. Logs redact messages/private links/DSN/passwords.
 
 ## Invitation permissions
 
+Tor listens on loopback and the two static internal addresses only (no
+`0.0.0.0` bind on egress). `entrypoint-cli.sh` fails closed if the compiled
+backend marker is missing/empty or mismatched. PostgreSQL init secrets are
+passed via environment variables read with `psql \getenv`, not argv.
 Address/community link operations require explicit admin actions; link
 creation requires publication authorization, verified community type/role and
 joined admin/owner role plus CLI permission enforcement. Channel contributor

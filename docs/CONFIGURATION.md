@@ -43,6 +43,7 @@ and starting; the default stack does not require PostgreSQL.
 | `SIMPLEX_DB_POOL_SIZE` | `2` | Upstream CLI PostgreSQL pool size (optional PostgreSQL mode) |
 | `SIMPLEX_PORT` | `5225`/`5226` | Local WebSocket port |
 | `TOR_HOST` / `TOR_PORT` | compose Tor IP / `9050` | Tor SOCKS5 endpoint |
+| `SIMPLEX_CHAT_DB_PATH` / `SIMPLEX_CLI_DB` | `/app/simplex-data/chat_chat.db` | Optional CLI SQLite DB path for reconciliation/catchup in SQLite mode (both names accepted) |
 
 SimpleX Chat is compiled from pinned sources with its default SQLite/SQLCipher
 store; building with `SIMPLEX_CLIENT_BACKEND=postgres` selects upstream
@@ -81,12 +82,31 @@ SMP/XFTP servers.
 | `EXPORT_RATE_LIMIT_DAYS` / `EXPORT_MAX_GROUPS` | `7` / `5000` | Export limits |
 | `MAX_INCOMING_FILE_BYTES` | `10485760` | Reject larger incoming files |
 | `BOT_LOG_LEVEL` / `BOT_LOG_MAX_BYTES` / `BOT_LOG_BACKUP_COUNT` | `INFO` / 25 MiB / 2 | Bounded rotating logs |
+| `BOT_LOG_DIR` / `BOT_LOG_TO_FILE` | `/app/logs` / `1` | Log destination directory and file logging toggle |
+| `AVATAR_DIR` / `EXPORT_DIR` | `/app/data/avatars` / `/app/shared-exports` | Avatar/media and export file directories |
+| `MAX_GROUP_SCAN_ROWS` / `SEARCH_RESULTS_MAX` / `DM_PAGE_SIZE` | `20000` / `10` / `50` | Search/browse scan and pagination bounds |
+| `JOIN_BACKOFF_BASE_SECONDS` / `JOIN_BACKOFF_MAX_SECONDS` | `30` / `3600` | Join retry backoff bounds |
+| `NOTIFY_MAX_SUBSCRIPTIONS` / `NOTIFY_MAX_PER_CONTACT_PER_HOUR` | `20` / `10` | `/notify` bounds |
+| `HEAVY_DM_COMMANDS_ENABLED` / `REVIEW_INTRO_AUTO` | `1` / `0` | Heavy DM command toggle and review intro opt-in |
+| `MAINTENANCE_MODE_FILE` / `MAINTENANCE_NOTICE_TEXT` | unset | Bot maintenance banner configuration |
+| `DM_MAINTENANCE_MODE_FILE` / `DM_MAINTENANCE_MESSAGE_FILE` | unset | DM maintenance mode/message files |
+| `CAPTCHA_ANSWER_FLAG_DIR` | `/app/data/captcha_answers` | Captcha answer flag directory |
+| `CRAWLER_DB_POOL_TIMEOUT_SECONDS` | `5` | Pool acquisition timeout |
+| `RECONNECT_DELAY` / `REQUESTED_STALE_MINUTES` | `5.0` / `30` | Reconnect delay and stale-request threshold |
 
 ## Web dashboard security and i18n
 
-- No default password. Loopback is allowed; non-loopback is denied unless
-  `WEBUI_PASSWORD_FILE` (preferred Podman secret) or `WEBUI_PASSWORD` is set.
-  Unreadable/empty password file denies remote access.
+- No default password. Loopback is allowed only when no password is configured;
+  non-loopback is denied without a password. When `WEBUI_PASSWORD_FILE`
+  (preferred Podman secret) or `WEBUI_PASSWORD` is set, Basic auth is required
+  for all clients including loopback/proxy connections. Unreadable/empty
+  password configuration fails closed.
+- `WEBUI_ALLOWED_HOSTS`: comma-separated hostnames accepted in the `Host`
+  header (default `127.0.0.1,localhost,::1`); unknown Host headers are rejected
+  to prevent DNS rebinding. Set the public hostname explicitly when using a
+  reverse proxy.
+- `WEBUI_ALLOW_LOOPBACK_NO_AUTH=1`: explicit development-only opt-out that
+  allows passwordless loopback even when a password is configured.
 - `WEBUI_HOST`/`WEBUI_PORT`: in-container listen address (compose `0.0.0.0:8000`,
   host publish only `127.0.0.1:8000`).
 - `WEBUI_MAX_BODY_BYTES` (2 MiB), `WEBUI_RATE_LIMIT_PER_MINUTE` (600),

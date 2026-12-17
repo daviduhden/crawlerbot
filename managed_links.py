@@ -279,7 +279,11 @@ def record_discovered_link(
             if group_id and not d.get("group_id"):
                 sets.append("group_id=?")
                 vals.append(int(group_id))
-            if ctype != cm.COMMUNITY_UNKNOWN and cm.normalize_community_type(d.get("community_type")) == cm.COMMUNITY_UNKNOWN:
+            if (
+                ctype != cm.COMMUNITY_UNKNOWN
+                and cm.normalize_community_type(d.get("community_type"))
+                == cm.COMMUNITY_UNKNOWN
+            ):
                 sets.append("community_type=?")
                 vals.append(ctype)
             if evidence_clean and not d.get("public_evidence"):
@@ -287,7 +291,7 @@ def record_discovered_link(
                 vals.append(evidence_clean)
             if source_clean:
                 sets.append("metadata=?")
-                vals.append(json.dumps({"source": source_clean})[:500])
+                vals.append(json.dumps({"source": source_clean}))
             if sets:
                 vals.append(d["id"])
                 conn.execute(
@@ -314,7 +318,7 @@ def record_discovered_link(
                 short_link,
                 ctype,
                 evidence_clean,
-                json.dumps({"source": source_clean})[:500],
+                json.dumps({"source": source_clean}),
             ),
         )
         row = conn.execute(
@@ -390,9 +394,7 @@ def set_link_publication_authorization(
             return None
         row_d = _as_dict(row) or {}
         row_ctype = cm.normalize_community_type(row_d.get("community_type"))
-        row_role = cm.normalize_join_role(
-            row_d.get("join_role"), row_ctype
-        )
+        row_role = cm.normalize_join_role(row_d.get("join_role"), row_ctype)
         updates = ["publication_authorized=?", "last_checked_at=datetime('now')"]
         vals: list[Any] = [1 if authorized else 0]
         if contributor_publication_authorized is not None:
@@ -464,18 +466,32 @@ def record_group_link(
         existing = get_active_group_link(conn, component, group_id)
         if existing:
             if existing.get("link_id") == link_id:
-                keep_contributor = 1 if (
-                    join_role == cm.JOIN_ROLE_CONTRIBUTOR
-                    and (
-                        contributor_publication_authorized
-                        or int(
-                            existing.get("contributor_publication_authorized") or 0
+                old_ctype = cm.normalize_community_type(existing.get("community_type"))
+                old_role = cm.normalize_join_role(existing.get("join_role"), old_ctype)
+                role_changed = (old_ctype != ctype) or (old_role != join_role)
+                publication_flag = (
+                    0
+                    if role_changed
+                    else int(existing.get("publication_authorized") or 0)
+                )
+                keep_contributor = (
+                    1
+                    if (
+                        join_role == cm.JOIN_ROLE_CONTRIBUTOR
+                        and (
+                            contributor_publication_authorized
+                            or int(
+                                existing.get("contributor_publication_authorized") or 0
+                            )
                         )
+                        and not role_changed
                     )
-                ) else 0
+                    else 0
+                )
                 conn.execute(
                     "UPDATE managed_links SET full_link=?, short_link=?, "
                     "accept_member_role=?, community_type=?, join_role=?, "
+                    "publication_authorized=?, "
                     "provenance='managed', is_managed=1, verification_state='verified', "
                     "availability_state='available', contributor_publication_authorized=?, "
                     "last_checked_at=datetime('now') "
@@ -486,6 +502,7 @@ def record_group_link(
                         raw_role,
                         ctype,
                         join_role,
+                        publication_flag,
                         keep_contributor,
                         existing["id"],
                     ),
@@ -497,9 +514,7 @@ def record_group_link(
             if not allow_replace:
                 raise GroupLinkConflictError(existing, join_role)
         if authorized is None:
-            authorized = get_group_publication_authorization(
-                conn, component, group_id
-            )
+            authorized = get_group_publication_authorization(conn, component, group_id)
         if allow_replace and existing:
             conn.execute(
                 "UPDATE managed_links SET state='revoked', revoked_at=datetime('now'), "
@@ -516,11 +531,7 @@ def record_group_link(
             "AND component=? AND owner_id=? AND link_id=?",
             (component, str(int(group_id)), link_id),
         ).fetchone()
-        if (
-            same_id
-            and str(same_id["state"] or "") != "active"
-            and not allow_replace
-        ):
+        if same_id and str(same_id["state"] or "") != "active" and not allow_replace:
             revoked_row = conn.execute(
                 "SELECT * FROM managed_links WHERE id=?", (same_id["id"],)
             ).fetchone()
@@ -592,7 +603,11 @@ def set_group_link_role(
     existing = get_active_group_link(conn, component, group_id)
     if not existing:
         raise ValueError("community has no active managed link")
-    ctype = cm.normalize_community_type(community_type) if community_type else _group_community_type(conn, group_id)
+    ctype = (
+        cm.normalize_community_type(community_type)
+        if community_type
+        else _group_community_type(conn, group_id)
+    )
     if ctype == cm.COMMUNITY_UNKNOWN:
         ctype = cm.normalize_community_type(existing.get("community_type"))
     raw_role = str(parsed.get("accept_member_role") or "").strip().lower()
@@ -609,13 +624,26 @@ def set_group_link_role(
         and contributor_publication_authorized
         else 0
     )
+    old_ctype = cm.normalize_community_type(existing.get("community_type"))
+    old_role = cm.normalize_join_role(existing.get("join_role"), old_ctype)
+    role_changed = (old_ctype != ctype) or (old_role != join_role)
+    publication_flag = (
+        0 if role_changed else int(existing.get("publication_authorized") or 0)
+    )
     with db_layer.transaction(conn):
         conn.execute(
             "UPDATE managed_links SET accept_member_role=?, community_type=?, "
-            "join_role=?, verification_state='verified', availability_state='available', "
-            "contributor_publication_authorized=?, last_checked_at=datetime('now') "
-            "WHERE id=?",
-            (raw_role, ctype, join_role, contrib_flag, existing["id"]),
+            "join_role=?, publication_authorized=?, verification_state='verified', "
+            "availability_state='available', contributor_publication_authorized=?, "
+            "last_checked_at=datetime('now') WHERE id=?",
+            (
+                raw_role,
+                ctype,
+                join_role,
+                publication_flag,
+                contrib_flag,
+                existing["id"],
+            ),
         )
         row = conn.execute(
             "SELECT * FROM managed_links WHERE id=?", (existing["id"],)
@@ -649,7 +677,7 @@ def reconcile_group_community_type(
     """
     old = cm.normalize_community_type(old_type)
     new = cm.normalize_community_type(new_type)
-    if old == new or new == cm.COMMUNITY_UNKNOWN:
+    if old == new:
         return 0
     rows = conn.execute(
         "SELECT id, accept_member_role, community_type FROM managed_links "
@@ -824,10 +852,7 @@ def list_managed_links(
             contributor_publication_authorized=bool(
                 d.get("contributor_publication_authorized")
             ),
-            verified=str(d.get("verification_state") or "") not in (
-                cm.VERIFICATION_REVOKED,
-                cm.VERIFICATION_ABSENT,
-            ),
+            verified=str(d.get("verification_state") or "") == cm.VERIFICATION_VERIFIED,
         ):
             continue
         out.append(d)
@@ -890,8 +915,7 @@ def search_authorized_group_links(
             contributor_publication_authorized=bool(
                 d.get("contributor_publication_authorized")
             ),
-            verified=str(d.get("verification_state") or "")
-            not in (cm.VERIFICATION_REVOKED, cm.VERIFICATION_ABSENT),
+            verified=str(d.get("verification_state") or "") == cm.VERIFICATION_VERIFIED,
         ):
             continue
         out.append(d)
@@ -915,7 +939,9 @@ def public_links_for_group(
         if community_type
         else _group_community_type(conn, group_id)
     )
-    rows = search_authorized_group_links(conn, group_id=int(group_id), community_type=ctype)
+    rows = search_authorized_group_links(
+        conn, group_id=int(group_id), community_type=ctype
+    )
     pref = cm.PREFERRED_JOIN_ROLE.get(ctype, cm.JOIN_ROLE_UNKNOWN)
 
     def score(r: dict[str, Any]) -> tuple[int, int]:

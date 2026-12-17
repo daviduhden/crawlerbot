@@ -174,24 +174,6 @@ def safe_regex_search(pattern: str, text: str, flags: int = re.IGNORECASE) -> bo
     return rx.search(text) is not None
 
 
-def split_boolean_terms(query: str) -> list[str]:
-    """Split a boolean search query into terms the same way the bot does.
-
-    Used to validate regex terms before saving a /notify subscription. Only
-    the exact uppercase separators `` OR ``, `` AND `` and `` NOT `` are
-    recognized; surrounding whitespace and double quotes are stripped from each
-    non-empty resulting term.
-    """
-    terms: list[str] = []
-    for or_part in (query or "").split(" OR "):
-        for and_part in or_part.split(" AND "):
-            for not_part in and_part.split(" NOT "):
-                t = not_part.strip().strip('"').strip()
-                if t:
-                    terms.append(t)
-    return terms
-
-
 def safe_compare(provided: str, expected: str) -> bool:
     """Constant-time string comparison (for passwords/tokens).
 
