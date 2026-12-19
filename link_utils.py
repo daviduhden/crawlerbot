@@ -68,10 +68,13 @@ def trim_short_group_link_tail(link: str) -> str:
     _mtail = re.search(r"(/(?:g|c)#[A-Za-z0-9_-]{43})(.*)$", link, flags=re.IGNORECASE)
     if _mtail:
         tail = _mtail.group(2)
-        tail = re.sub(
-            r"[+&](?:https?://\S*|simplex:/?\S*|https?)$", "", tail, flags=re.IGNORECASE
-        )
-        tail = re.sub(r"(?:https?://\S*|simplex:/?\S*)$", "", tail, flags=re.IGNORECASE)
+        if tail.startswith(("+", "&")):
+            tail = tail[1:]
+        tail_low = tail.lower()
+        if tail_low.startswith(
+            ("http://", "https://", "simplex:/", "simplex/", "https")
+        ):
+            tail = ""
         link = link[: _mtail.start(2)] + tail
     return link
 
@@ -80,15 +83,31 @@ def clean_link(raw: str) -> str:
     """Remove whitespace/trailing garbage and normalize the protocol of a link."""
     link = re.sub(r"\s+", "", raw or "").strip()
     # Strip glued parenthesized suffixes like (Found, (Added, (Discovered.
-    link = re.sub(r"\([^)]*$", "", link)
-    link = re.sub(r"(?:Added|added)+$", "", link)
+    open_paren = link.rfind("(")
+    if open_paren >= 0 and ")" not in link[open_paren:]:
+        link = link[:open_paren]
+    while link.lower().endswith("added"):
+        link = link[:-5].rstrip()
     # If a JSON-encoded groupLinkId is present, keep through its terminator.
     m_end = re.search(
         r"(%7D|})(?=[^/?#&=]*$|[A-Z][A-Za-z0-9_.-]*$)", link, flags=re.IGNORECASE
     )
     if m_end and "grouplinkid" in urllib.parse.unquote(link).lower():
         link = link[: m_end.end()]
-    link = re.sub(r"(?<=[}\]=0-9A-Za-z])(\d+\.[A-Za-z][A-Za-z0-9_.-]*)$", "", link)
+    dot = link.rfind(".")
+    if dot >= 0:
+        digits_start = dot
+        while digits_start > 0 and link[digits_start - 1].isdigit():
+            digits_start -= 1
+        if (
+            digits_start < dot
+            and dot + 1 < len(link)
+            and link[dot + 1].isalpha()
+            and digits_start > 0
+            and link[digits_start - 1] in "}]=0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+            and all(ch in "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_.-" for ch in link[dot + 1:])
+        ):
+            link = link[:digits_start]
     link = trim_short_group_link_tail(link)
     if "grouplinkid" in urllib.parse.unquote(link).lower():
         link = re.sub(r"(?<=[}\]=0-9A-Za-z])([A-Z][A-Za-z0-9_.-]{3,})$", "", link)
@@ -131,9 +150,11 @@ def canonicalize_link_for_storage(raw: str) -> str:
     changed = True
     while changed:
         old = link
-        link = re.sub(
-            r"(?:Added|Crawlersimplex)+$", "", link, flags=re.IGNORECASE
-        ).strip()
+        low = link.lower()
+        if low.endswith("crawlersimplex"):
+            link = link[: -len("Crawlersimplex")].rstrip()
+        while link.lower().endswith("added"):
+            link = link[:-5].rstrip()
         changed = old != link
     try:
         u = urllib.parse.urlsplit(link)
