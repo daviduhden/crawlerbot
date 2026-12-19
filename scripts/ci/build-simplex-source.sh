@@ -51,11 +51,21 @@ ensure_toolchain() {
 			ghcup_bin="$(command -v ghcup)"
 		else
 			command -v curl >/dev/null 2>&1 ||
-				{ echo "ERROR: curl is required to provision GHCup" >&2; return 1; }
+				{
+					echo "ERROR: curl is required to provision GHCup" >&2; return 1
+				}
 			case "$(uname -m)" in
-			x86_64) arch="x86_64"; digest="$GHCUP_SHA256_AMD64" ;;
-			aarch64) arch="aarch64"; digest="$GHCUP_SHA256_ARM64" ;;
-			*) echo "ERROR: unsupported architecture for GHCup: $(uname -m)" >&2; return 1 ;;
+			x86_64)
+				arch="x86_64"
+				digest="$GHCUP_SHA256_AMD64"
+				;;
+			aarch64)
+				arch="aarch64"
+				digest="$GHCUP_SHA256_ARM64"
+				;;
+			*)
+				echo "ERROR: unsupported architecture for GHCup: $(uname -m)" >&2; return 1
+				;;
 			esac
 			mkdir -p "$bin_dir"
 			temp_dir="$(mktemp -d "${TMPDIR:-/tmp}/ghcup-toolchain.XXXXXX")"

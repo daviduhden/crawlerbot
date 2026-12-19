@@ -104,8 +104,13 @@ def clean_link(raw: str) -> str:
             and dot + 1 < len(link)
             and link[dot + 1].isalpha()
             and digits_start > 0
-            and link[digits_start - 1] in "}]=0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
-            and all(ch in "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_.-" for ch in link[dot + 1:])
+            and link[digits_start - 1]
+            in "}]=0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+            and all(
+                ch
+                in "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_.-"
+                for ch in link[dot + 1 :]
+            )
         ):
             link = link[:digits_start]
     link = trim_short_group_link_tail(link)
