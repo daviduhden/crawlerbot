@@ -38,7 +38,8 @@ reviewing GitHub-native security features.
    `workflow_dispatch` with explicit `base-ref`/`head-ref` inputs and no
    automatic PR/schedule triggers, no license policy, and least privilege.
    GitHub Actions workflows must keep `workflow_dispatch` as the sole trigger,
-   pin external actions to full commit SHAs with version comments, avoid
+   pin external actions to full commit SHAs with version comments (use the
+   peeled commit object for annotated tags, not the tag object SHA), avoid
    `pull_request_target`/`workflow_run`, disable checkout credential persistence,
    and use top-level `permissions: contents: read`; grant
    `security-events: write` only on manual SARIF upload jobs.

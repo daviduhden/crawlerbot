@@ -16,8 +16,10 @@ failures.
 2. Keep every workflow manual-only: the only allowed trigger is
    `workflow_dispatch`. Never add `push`, `pull_request`, `schedule` or other
    automatic triggers. Pin every external action to a full commit SHA with a
-   version comment; prefer Node 24-compatible pinned releases (for example
-   checkout v7, setup-python v7, cache v6, upload-artifact v7,
+   version comment; verify annotated tags are pinned to the peeled commit
+   object (`refs/tags/<tag>^{}`), not the tag object SHA; prefer Node
+   24-compatible pinned releases (for example checkout v7, setup-python v7,
+   cache v6, upload-artifact v7,
    download-artifact v8) to avoid runner deprecation warnings; set top-level
    `permissions: contents: read` (grant `security-events: write` only on manual
    SARIF-upload jobs), `persist-credentials: false` on checkouts, concurrency

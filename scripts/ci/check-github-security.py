@@ -21,6 +21,8 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW_DIR = ROOT / ".github" / "workflows"
+# Format check only: for annotated action tags, verify the pin is the peeled
+# commit object SHA (refs/tags/<tag>^{}), not the annotated tag object SHA.
 ACTION_REF_RE = re.compile(r"^[^@\s]+@([0-9a-f]{40})$")
 USES_LINE_RE = re.compile(r"^\s*(?:-\s*)?uses:\s*(\S+)(.*)$")
 VERSION_COMMENT_RE = re.compile(r"#\s*v?\d")
