@@ -264,6 +264,8 @@ chat.setdefault("dependencies", {}).setdefault("simplexmq", {})["commit"] = mq_c
 mq.update({"commit": mq_commit, "version": version(mq_cabal), "snapshot_date": now})
 if mq_branch_arg:
     mq["branch"] = mq_branch_arg
+if old_mq_commit and isinstance(mq.get("notes"), str):
+    mq["notes"] = mq["notes"].replace(old_mq_commit, mq_commit)
 atomic_write("sources/simplex-chat.lock", json.dumps(chat, indent=2) + "\n")
 atomic_write("sources/simplexmq.lock", json.dumps(mq, indent=2) + "\n")
 print(f"Updated manifests: simplex-chat {chat_commit} ({chat['version']}), simplexmq {mq_commit} ({mq['version']})")
