@@ -27,7 +27,13 @@ reviewing GitHub-native security features.
    updates, dependency graph/SBOM, secret scanning, push protection and private
    vulnerability reporting are repository settings; verify them read-only with
    `gh api` when authorized to inspect, but never change remote settings
-   without explicit owner authorization.
+   without explicit owner authorization. Current verified hardening includes
+   required SHA pinning for action references, the active `protect-main` ruleset
+   blocking default-branch deletion/force pushes, and secret scanning/push
+   protection/private reporting/Dependabot alerts and security updates. Secret
+   scanning non-provider patterns and validity checks remain disabled on the
+   current personal public repository; re-check plan availability before
+   claiming they are enabled.
 4. Use GitHub CodeQL default setup already configured remotely for Python,
    JavaScript/TypeScript and GitHub Actions. Do not add `.github/workflows/codeql.yml`
    or an advanced CodeQL config while default setup is active. Supplemental

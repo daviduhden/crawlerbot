@@ -191,9 +191,13 @@ telemetry, centralized mandatory services, ads or monetization.
 - Dependabot version updates cover pip, github-actions and docker in
   `.github/dependabot.yml`; Dependabot alerts/security updates, dependency
   graph/SBOM, secret scanning/push protection and private vulnerability reporting
-  are repository features. Do not add automatic or scheduled workflows to
-  replace them or introduce publishing/attestation machinery without a real
-  release artifact requirement and explicit authorization.
+  are repository features. GitHub Actions requires full-length SHA pins
+  (`sha_pinning_required: true`) and the active `protect-main` ruleset blocks
+  default-branch deletion and force pushes; do not weaken or remove these
+  protections without explicit owner authorization. Do not add automatic or
+  scheduled workflows to replace native features or introduce
+  publishing/attestation machinery without a real release artifact requirement
+  and explicit authorization.
 - Do not run destructive migrations or container tests against operator data.
 - Do not make commits, pushes, releases or publications unless explicitly
   authorized by the repository owner. If authorized, use the owner's configured

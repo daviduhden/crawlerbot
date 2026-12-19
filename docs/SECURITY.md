@@ -100,6 +100,10 @@ Repository security features verified through the GitHub API:
 - Dependabot alerts, Dependabot security updates, dependency graph/SBOM,
   secret scanning, push protection, and private vulnerability reporting are
   enabled.
+- GitHub Actions requires full-length commit SHA action pins
+  (`sha_pinning_required: true`), and the active `protect-main` ruleset blocks
+  default-branch deletion and non-fast-forward (force) pushes while allowing
+  normal owner fast-forward pushes.
 - GitHub CodeQL default setup is configured for GitHub Actions,
   JavaScript/TypeScript, and Python (weekly schedule plus repository events);
   do not add an advanced CodeQL workflow alongside active default setup.
@@ -128,35 +132,18 @@ Repository security features verified through the GitHub API:
   checkout credential persistence, Dependabot coverage, security policy/issue
   template links, and secret ignore patterns.
 
-Administrator-only settings that remain pending and must not be changed
-without explicit owner authorization:
+Secret scanning non-provider patterns and validity checks remain disabled:
+the repository update API left them disabled for this personal public
+repository, and validity checks require an organization-owned repository with
+GitHub Secret Protection. Re-check these settings under repository Settings >
+Advanced Security and enable them only if the repository's plan supports them.
+
+Read-only verification commands for the remote security settings:
 
 ```sh
-# Enable non-provider secret patterns and validity checks.
-gh api --method PATCH repos/daviduhden/crawlerbot --input - <<'JSON'
-{
-  "security_and_analysis": {
-    "secret_scanning_non_provider_patterns": {"status": "enabled"},
-    "secret_scanning_validity_checks": {"status": "enabled"}
-  }
-}
-JSON
-
-# Require full-length SHA pins for GitHub Actions.
-gh api --method PUT repos/daviduhden/crawlerbot/actions/permissions --input - <<'JSON'
-{"enabled": true, "allowed_actions": "all", "sha_pinning_required": true}
-JSON
-
-# Minimal ruleset blocking deletion and force pushes on the default branch.
-gh api --method POST repos/daviduhden/crawlerbot/rulesets --input - <<'JSON'
-{
-  "name": "protect-main",
-  "target": "branch",
-  "enforcement": "active",
-  "conditions": {"ref_name": {"include": ["~DEFAULT_BRANCH"], "exclude": []}},
-  "rules": [{"type": "deletion"}, {"type": "non_fast_forward"}]
-}
-JSON
+gh api repos/daviduhden/crawlerbot --jq '.security_and_analysis'
+gh api repos/daviduhden/crawlerbot/actions/permissions
+gh api repos/daviduhden/crawlerbot/rulesets
 ```
 
 Build provenance/artifact attestations and SBOM attestations are not configured
