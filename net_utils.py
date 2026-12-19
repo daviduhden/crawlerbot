@@ -180,6 +180,7 @@ def http_get_via_socks(
     raw = socks5_connect(proxy_host, int(proxy_port), host, port, timeout=timeout)
     try:
         ctx = ssl.create_default_context()
+        ctx.minimum_version = ssl.TLSVersion.TLSv1_2
         sock = ctx.wrap_socket(raw, server_hostname=host)
         try:
             host_header = host if port == 443 else f"{host}:{port}"

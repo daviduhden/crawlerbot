@@ -503,7 +503,7 @@ def extract_simplex_links(text):
         no_spaces = text.replace(" ", "")
         if len(no_spaces) <= MAX_INPUT_LEN:
             for m in re.finditer(
-                r"(?:simplex:/|https?://[a-zA-Z0-9.-]+/)(?:[gGcC])#[A-Za-z0-9_-]+(?:\?[a-zA-Z0-9%._~+-=&]+)?",
+                r"(?:simplex:/|https?://[a-zA-Z0-9.-]+/)(?:[gGcC])#[A-Za-z0-9_-]+(?:\?[A-Za-z0-9%._~+\-=&#]+)?",
                 no_spaces,
             ):
                 if len(links) >= MAX_LINKS_PER_MESSAGE:

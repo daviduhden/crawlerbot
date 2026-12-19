@@ -38,6 +38,17 @@ class LinkUtilsTests(unittest.TestCase):
         self.assertEqual(lu.extract_group_link_id(raw), "gid123")
         self.assertEqual(lu.extract_group_link_id("https://smp.example/g#abc"), "")
 
+    def test_clean_link_repeated_glue_suffixes(self):
+        """Repeated Added/Crawlersimplex glue and protocol suffixes are trimmed."""
+        link = "https://smp.example/g#abcAddedadded"
+        self.assertEqual(lu.clean_link(link), "https://smp.example/g#abc")
+        self.assertEqual(
+            lu.canonicalize_link_for_storage(
+                "https://smp.example/g#abcCrawlersimplexAdded"
+            ),
+            "https://smp.example/g#abc",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

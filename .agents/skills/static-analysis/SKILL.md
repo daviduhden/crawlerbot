@@ -24,6 +24,13 @@ preparing validation for reviewers.
 5. Report only verified static results; explicitly list runtime validations
    left to CI.
 
+Security-sensitive parsing changes must preserve conservative bounds and avoid
+injectable or ambiguous regular expressions. Link cleanup should use bounded
+manual suffix handling or narrowly constrained regexes, user regexes must remain
+behind `_analyze_regex`/`compile_safe_regex`, filesystem paths must stay inside
+resolved allowlisted roots, and outbound HTTPS contexts must require TLS 1.2 or
+higher.
+
 ## Relevant files
 `ruff.toml`, `.hadolint.yaml`, `scripts/ci/`, `.github/workflows/ci.yml`,
 `tests/`, `docs/DEVELOPMENT.md`.
