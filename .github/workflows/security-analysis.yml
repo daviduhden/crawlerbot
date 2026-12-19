@@ -1,0 +1,101 @@
+# Manual-only supplemental SARIF analysis for languages not covered by the
+# repository's GitHub CodeQL default setup. CodeQL default setup already scans
+# Python, JavaScript/TypeScript and GitHub Actions; do not add an advanced
+# CodeQL workflow alongside it. Results are uploaded with distinct categories
+# so linter findings remain distinct from CodeQL alerts.
+name: security-analysis
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: security-analysis-${{ github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  shellcheck-sarif:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install ShellCheck
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends shellcheck
+      - name: Download pinned shellcheck-sarif
+        run: |
+          converter="$RUNNER_TEMP/shellcheck-sarif"
+          curl --proto '=https' --tlsv1.2 -fsSL \
+            "https://github.com/psastras/sarif-rs/releases/download/shellcheck-sarif-v0.8.0/shellcheck-sarif-x86_64-unknown-linux-gnu" \
+            -o "$converter"
+          echo "da936c09925112ba0b96550acfeb8bc439c8780babca87e5ab6091cef3c539b5  $converter" | sha256sum -c -
+          chmod +x "$converter"
+      - name: Generate ShellCheck SARIF
+        run: |
+          shopt -s nullglob
+          files=( *.sh postgres/init/*.sh scripts/ci/*.sh )
+          status=0
+          shellcheck -x -f json "${files[@]}" > "$RUNNER_TEMP/shellcheck.json" || status=$?
+          "$RUNNER_TEMP/shellcheck-sarif" < "$RUNNER_TEMP/shellcheck.json" > "$RUNNER_TEMP/shellcheck.sarif"
+          test -s "$RUNNER_TEMP/shellcheck.sarif"
+          # Exit code 1 from ShellCheck means findings were found and will be
+          # uploaded; higher statuses are tool errors and must fail the job.
+          if [ "$status" -gt 1 ]; then
+            exit "$status"
+          fi
+      - name: Upload ShellCheck SARIF
+        uses: github/codeql-action/upload-sarif@faf3e3d1797bc5b1e86869552ce4a683cbc8d678 # v4.39.7
+        with:
+          sarif_file: ${{ runner.temp }}/shellcheck.sarif
+          category: shellcheck
+
+  hadolint-sarif:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      security-events: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - dockerfile: Dockerfile
+            slug: dockerfile
+            ignore: ""
+          - dockerfile: Dockerfile.web
+            slug: dockerfile-web
+            ignore: ""
+          - dockerfile: Dockerfile.tor
+            slug: dockerfile-tor
+            ignore: ""
+          - dockerfile: Dockerfile.simplex-cli
+            slug: dockerfile-simplex-cli
+            ignore: "DL3008,DL3015,DL4006,SC2086,SC2046,DL3003"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Run Hadolint (SARIF)
+        uses: hadolint/hadolint-action@54c9adbab1582c2ef04b2016b760714a4bfde3cf # v3.1.0
+        with:
+          dockerfile: ${{ matrix.dockerfile }}
+          config: .hadolint.yaml
+          format: sarif
+          output-file: hadolint.sarif
+          no-fail: true
+          ignore: ${{ matrix.ignore }}
+      - name: Upload Hadolint SARIF
+        uses: github/codeql-action/upload-sarif@faf3e3d1797bc5b1e86869552ce4a683cbc8d678 # v4.39.7
+        with:
+          sarif_file: hadolint.sarif
+          category: hadolint-${{ matrix.slug }}
