@@ -22,8 +22,9 @@ When updating `sources/simplex-chat.lock` / `sources/simplexmq.lock`, changing
    then pass the pinned simplexmq SHA via `--mq-commit` together with the
    latest simplex-chat SHA; never advance simplexmq independently. Keep
    GHC/Cabal aligned with the pinned simplexmq requirements (current pinned
-   commit ab2e289 requires GHC 9.14.2 and Cabal 3.16.1.0, including the pinned
-   GHCUP metadata commit in `Dockerfile.simplex-cli` and CI). Prefer an active
+   commit 2e8255ea requires GHC 9.14.2 and Cabal 3.16.1.0, including the pinned
+   GHCUP metadata commit in `Dockerfile.simplex-cli` and CI, and uses the
+   `cbits/libntruprime` submodule fetched by recursive submodule init). Prefer an active
    exact version; if missing, use the GHCup-managed exact versions via
    `scripts/ci/build-simplex-source.sh` rather than system/Homebrew versions.
    When an upstream staging branch merges into `master` (such as the

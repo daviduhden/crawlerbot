@@ -74,14 +74,14 @@ semantics and remain bounded/parameterized.
 ## Upstream SimpleX support
 
 At pinned snapshots (GHC 9.14.2 / Cabal 3.16.1.0 line):
-- SimpleX Chat commit `0777fb0d08f1d1f941e0627ecf264905dea097fa` (v7.2.0.0,
+- SimpleX Chat commit `34fd54c19deff8318c51cdfa7123566499aec89c` (v7.2.0.0,
   branch `master`) has compile-time flag `client_postgres`. Default builds
   select SQLite/SQLCipher (no flag); optional PostgreSQL builds use
   `SIMPLEX_CLIENT_BACKEND=postgres` with
   `--constraint 'simplexmq +client_postgres' --constraint 'simplex-chat +client_postgres'`,
   CLI `-d postgresql://...`, `--schema-prefix`, `--pool-size`,
   `--create-schema`.
-- SimpleXMQ commit `ab2e289de9d02ca229c26c05df2660c3075819e6` (v7.2.0.0,
+- SimpleXMQ commit `2e8255ea5c73d23e59393596f352080a0804cb82` (v7.2.0.0,
   GHC 9.14.2-only build) has `client_postgres` (used by Chat) and
   `server_postgres` (smp-server/xftp). Its `cabal.project` pins
   simplex-chat/postgresql-simple `b82b7742b052d6a8588e03552f35e6d32a6e6d5d`

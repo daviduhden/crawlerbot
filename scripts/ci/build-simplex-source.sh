@@ -11,7 +11,7 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "$0")/../.." && pwd)"
 cd "$ROOT_DIR"
 
-# Pinned SimpleXMQ 7.2 (ab2e289) is GHC 9.14.2-only and requires Cabal
+# Pinned SimpleXMQ 7.2 (2e8255ea) is GHC 9.14.2-only and requires Cabal
 # 3.16.1.0 so the solver uses GHC 9.14 boot packages without rebuilding them.
 REQUIRED_GHC_VERSION="9.14.2"
 REQUIRED_CABAL_VERSION="3.16.1.0"

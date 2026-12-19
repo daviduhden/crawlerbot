@@ -13,7 +13,7 @@ FROM ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5
 
 # Toolchain versions, GHCUP download checksums per architecture, and the
 # immutable GHCUP metadata commit are pinned to keep builds reproducible.
-# Upstream SimpleXMQ 7.2 (commit ab2e289) builds only with GHC 9.14.2 and
+# Upstream SimpleXMQ 7.2 (commit 2e8255ea) builds only with GHC 9.14.2 and
 # canonical Cabal 3.16.1.0; the metadata snapshot includes both downloads.
 ARG DEBIAN_FRONTEND=noninteractive
 ARG GHC_VERSION=9.14.2

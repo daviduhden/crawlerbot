@@ -23,13 +23,14 @@ Guarantees by construction/static review:
   `SIMPLEX_DB_PASSWORD_FILE`). The scraper CLI mounts only `bot-data/exports`
   for handoff/zombie flags, not full bot-data.
 - CLI command syntax matches the pinned SimpleX 7.2 snapshots (`simplex-chat`
-  `0777fb0` / `simplexmq` `ab2e289`, structured `/_delete item`, `/_join
+  `34fd54c` / `simplexmq` `2e8255e`, structured `/_delete item`, `/_join
   #<gid>`, `/_create user` NewUser JSON, `/_send ... json`). Unknown
   events/malformed payloads are ignored defensively; role changes only apply
   when the event member matches the bot's stored member id. The pinned
   upstream line builds with GHC 9.14.2/Cabal 3.16.1.0 and updates TLS/crypto
-  dependencies (tls 2.6, crypton/x509 2.3/1.11, TLS 1.3 group selection and
-  TCP_NODELAY behavior); it does not add a clearnet route, and crawlerbot keeps
+  dependencies (tls 2.6, crypton/x509 2.3/1.11, TLS 1.3 group selection,
+  TCP_NODELAY behavior and libntruprime sntrup761 post-quantum cryptography); it
+  does not add a clearnet route, and crawlerbot keeps
   every SimpleX connection behind Tor.
 - Web dashboard binds host loopback only, validates the `Host` header against
   explicit allowed hostnames (`WEBUI_ALLOWED_HOSTS`, default loopback) to block

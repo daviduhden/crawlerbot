@@ -5,27 +5,27 @@
 `sources/simplex-chat.lock` and `sources/simplexmq.lock` record official URL,
 branch, full 40-hex commit, version, snapshot date and dependency pin. Current
 pinned snapshots:
-- simplex-chat `0777fb0d08f1d1f941e0627ecf264905dea097fa` (v7.2.0.0,
-  branch `master`, 2026-12-16) — current upstream master head (docs: user
-  guide describes the database backup `#8591`, after the UI read-more change
-  and the GHC 9.14.2 core merge `676efa9`); its `cabal.project` continues to
-  pin simplexmq commit
-  `ab2e289de9d02ca229c26c05df2660c3075819e6`. The GHC 9.14.2 line also fixes
-  cancelled XFTP file-receipt event handling (`processAgentMsgRcvFile` ignores
-  a missing cancelled file) without changing crawlerbot's CLI command syntax.
-- simplexmq `ab2e289de9d02ca229c26c05df2660c3075819e6` (v7.2.0.0, master,
-  2026-12-15) — compatible pin required by simplex-chat's `cabal.project`,
-  commit "core: build with GHC 9.14.2 only (#2116)". Upstream simplexmq
-  `master` may be newer, but crawlerbot must not pair a different commit
+- simplex-chat `34fd54c19deff8318c51cdfa7123566499aec89c` (v7.2.0.0,
+  branch `master`, 2026-12-19) — current upstream master head (includes
+  libntruprime sntrup761 post-quantum cryptography and reduced agent/session
+  ID memory); its `cabal.project` pins simplexmq commit
+  `2e8255ea5c73d23e59393596f352080a0804cb82`. SimpleX CLI command syntax
+  remains compatible with the crawlerbot command builders.
+- simplexmq `2e8255ea5c73d23e59393596f352080a0804cb82` (v7.2.0.0, master,
+  2026-12-18) — compatible pin required by simplex-chat's `cabal.project`,
+  commit "crypto: use libntruprime sntrup761 code (#2130)" with reduced
+  long-lived ID/key memory. It adds the `cbits/libntruprime` submodule, which
+  the Dockerfile and CI source builds fetch recursively. Upstream simplexmq
+  `master` may move ahead, but crawlerbot must not pair a different commit
   unless simplex-chat pins it.
   It requires GHC 9.14.2 and Cabal 3.16.1.0 (base 4.22, bytestring 0.12,
   containers 0.8, filepath 1.5, template-haskell 2.24, text 2.1, time 1.15),
   uses `index-state: 2026-11-28`, and pins updated dependency forks in
   `cabal.project` (aeson `ffd6c0d8`, hs-socks `d57ec130`, wai `5642f69c`,
   cborg/serialise `60b6b2fe`, and postgresql-simple `b82b7742` with the base
-  4.22 bounds needed for GHC 9.14). The update brings upstream TLS 2.6,
-  crypton/x509 dependency updates and TCP_NODELAY changes; SimpleX CLI command
-  syntax remains compatible with the crawlerbot command builders.
+  4.22 bounds needed for GHC 9.14). This line also includes upstream TLS 2.6,
+  crypton/x509 dependency updates and TCP_NODELAY changes from the prior
+  pinned snapshot.
 
 `scripts/ci/verify-sources.py` verifies the `source-repository-package` tag
 matches the manifest before building; incompatible pairs are rejected.
