@@ -9,7 +9,7 @@
 # version/license metadata and the entrypoint, so compilers and build tools
 # never ship in the running CLI image.
 
-FROM ubuntu:24.04@sha256:b70dd3c4c01054b2d52f59986b17a9b070612a0a8eee1bc8a8dde885bd120e18 AS build
+FROM ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd AS build
 
 # Toolchain versions, GHCUP download checksums per architecture, and the
 # immutable GHCUP metadata commit are pinned to keep builds reproducible.
@@ -115,7 +115,7 @@ RUN cd /src/chat \
 # Runtime stage: minimal shared libraries for the Haskell binary only (no
 # GHC/Cabal/gcc/git/upstream source). HOME=/tmp keeps runtime writes off the
 # read-only root filesystem; the CLI only needs mounted data dirs and /tmp.
-FROM ubuntu:24.04@sha256:b70dd3c4c01054b2d52f59986b17a9b070612a0a8eee1bc8a8dde885bd120e18 AS runtime
+FROM ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd AS runtime
 
 ENV DEBIAN_FRONTEND=noninteractive \
     LANG=C.UTF-8 \

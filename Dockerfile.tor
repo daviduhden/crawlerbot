@@ -1,6 +1,6 @@
 # Minimal non-root Tor client image. The only service attached to the external
 # egress network; CLIs reach its SOCKS/DNS ports over internal networks.
-FROM alpine:3.20@sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc
+FROM alpine:3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
 
 # tor provides the proxy/DNS; netcat-openbsd supports the compose healthcheck.
 # UID/GID 1000 matches the rootless compose userns keep-id mapping. State lives
