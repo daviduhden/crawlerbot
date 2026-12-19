@@ -1,0 +1,10 @@
+# Direct security reports to GitHub Private Vulnerability Reporting/Advisories.
+# Keep blank issues enabled for ordinary bugs and feature requests.
+blank_issues_enabled: true
+contact_links:
+  - name: Report a security vulnerability
+    url: https://github.com/daviduhden/crawlerbot/security/advisories/new
+    about: Privately report a vulnerability through GitHub Security Advisories. Do not open public issues for security reports.
+  - name: Security threat model and hardening notes
+    url: https://github.com/daviduhden/crawlerbot/blob/main/docs/SECURITY.md
+    about: Review crawlerbot's threat model, guarantees, and limitations before reporting.
