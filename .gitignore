@@ -25,6 +25,13 @@ __pycache__/
 # Local PostgreSQL / dashboard secrets (file-based credentials, mode 0600).
 # Keep generated secrets out of Git; back them up separately as secrets.
 secrets/
+# Local environment files and private key material (never commit credentials/keys).
+.env
+.env.*
+*.pem
+*.key
+*.p12
+*.pfx
 
 # Upstream snapshot update backups (local only; never commit).
 sources/backups/

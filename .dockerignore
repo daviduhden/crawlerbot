@@ -6,6 +6,10 @@
 .gitignore
 .env
 .env.*
+*.pem
+*.key
+*.p12
+*.pfx
 # Runtime state, secrets, identity volumes and local outputs. The tracked
 # default bot profile image is explicitly included for the bot image build.
 secrets
