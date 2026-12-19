@@ -32,8 +32,8 @@ resolved allowlisted roots, and outbound HTTPS contexts must require TLS 1.2 or
 higher.
 
 ## Relevant files
-`ruff.toml`, `.hadolint.yaml`, `scripts/ci/`, `.github/workflows/ci.yml`,
-`tests/`, `docs/DEVELOPMENT.md`.
+`ruff.toml`, `.hadolint.yaml`, `scripts/ci/`, `.github/workflows/*.yml`,
+`.github/`, `tests/`, `docs/DEVELOPMENT.md`, `docs/SECURITY.md`.
 
 ## Mandatory requirements and common errors
 All test execution (unit, integration, regression, smoke and container tests)

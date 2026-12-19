@@ -19,8 +19,12 @@ under [docs/](docs/):
   [docs/CONFIGURATION.md](docs/CONFIGURATION.md), and
   [docs/OPERATIONS.md](docs/OPERATIONS.md): component boundaries, settings,
   and operator behavior.
+- [.github/SECURITY.md](.github/SECURITY.md): security policy, supported
+  versions, and private vulnerability reporting through GitHub Security
+  Advisories.
 - [docs/SECURITY.md](docs/SECURITY.md) and [docs/PRIVACY.md](docs/PRIVACY.md):
-  threat model, privacy defaults, and data-handling constraints.
+  threat model, GitHub security integration, privacy defaults, and
+  data-handling constraints.
 - [docs/POSTGRESQL.md](docs/POSTGRESQL.md),
   [docs/MIGRATION.md](docs/MIGRATION.md),
   [docs/INVITATIONS.md](docs/INVITATIONS.md), and
@@ -49,12 +53,15 @@ credentials, SimpleX groups or servers, or private keys.
 
 Run the relevant static checks from [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md),
 including Ruff, Python bytecode compilation, catalog validation, Compose
-topology checks, ShellCheck, Hadolint, and YAML parsing. Do not run unit,
-integration, regression, smoke, or container tests locally; prepare the
-coverage and report which manually dispatched `ci` job must validate the
+topology checks, ShellCheck, Hadolint, YAML parsing,
+`scripts/ci/check-github-security.py`, and `actionlint` when available. Do not
+run unit, integration, regression, smoke, or container tests locally; prepare
+the coverage and report which manually dispatched `ci` job must validate the
 change (`quality`, `unit-tests`, `postgres-integration`, `build-simplex`,
 `simplex-integration`, `simplex-integration-postgres`, or `containers`).
-Never trigger a workflow from an automated static review.
+Never trigger a workflow from an automated static review. The manual-only
+`dependency-review` and `security-analysis` workflows are supplemental GitHub
+security checks and must not gain automatic triggers.
 
 When behavior, procedures, paths, or validation rules change, update the
 applicable `AGENTS.md` or `.agents/skills/*/SKILL.md` knowledge and run:
@@ -69,10 +76,15 @@ claim a check or workflow passed unless it was actually run.
 ## Git, secrets, and artifacts
 
 Keep secrets in the gitignored `secrets/` directory with mode 0600 and never
-commit credentials, databases, logs, runtime state, caches, or other
-generated artifacts. Do not modify the configured Git identity or add agent
-author/co-author attribution. Make commits, pushes, releases, and
-publications only when the repository owner explicitly authorizes them.
+commit credentials, environment files, private keys, databases, logs, runtime
+state, caches, or other generated artifacts. Report suspected vulnerabilities
+privately via GitHub Private Vulnerability Reporting as described in
+[.github/SECURITY.md](.github/SECURITY.md); do not open public issues, comments,
+or pull requests with vulnerability details, and do not publish advisories or
+request CVEs without explicit owner authorization. Do not modify the configured
+Git identity or add agent author/co-author attribution. Make commits, pushes,
+releases, and publications only when the repository owner explicitly
+authorizes them.
 
 Documentation, comments, and user-facing output use US English. Keep the
 [Code of Conduct](CODE_OF_CONDUCT.md) expectations consistent with this

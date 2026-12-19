@@ -18,16 +18,21 @@ or final diff review.
 4. Keep dependencies pinned/justified; update manifests explicitly, never claim
    a version is latest without checking.
 5. Review the complete diff (use whitespace-ignoring diff to separate formatting
-   from behavior), run static validators, ensure no secrets/debug placeholders/
-   telemetry/TODO stubs remain. Keep `sources/backups/` ignored and never
-   commit generated runtime/secret files. New Python modules must be added to
-   Dockerfiles, Compose bind mounts, non-runtime `requirements-dev.txt` where
-   applicable, and covered by `tests/test_packaging.py`/schema contract tests;
-   keep backup/privacy docs aligned with OSINT roster/secrets files.
+   from behavior), run static validators (including
+   `scripts/ci/check-github-security.py` for GitHub configuration changes),
+   ensure no secrets/debug placeholders/telemetry/TODO stubs remain. Keep
+   `sources/backups/` ignored and never commit generated runtime/secret files.
+   New Python modules must be added to Dockerfiles, Compose bind mounts,
+   non-runtime `requirements-dev.txt` where applicable, and covered by
+   `tests/test_packaging.py`/schema contract tests; keep backup/privacy docs
+   aligned with OSINT roster/secrets files. Keep `.github/SECURITY.md`,
+   `dependabot.yml`, issue templates and manual-only workflows aligned with
+   repository reporting/dependency procedures.
 
 ## Relevant files
-All repository files; especially `docs/`, `README.md`, `AGENTS.md`,
-`.agents/skills/`, scripts, `tests/`, `requirements*.txt`.
+All repository files; especially `docs/`, `README.md`, `CONTRIBUTING.md`,
+`AGENTS.md`, `.agents/skills/`, `.github/`, scripts, `tests/`,
+`requirements*.txt`.
 
 ## Mandatory requirements and common errors
 No commits/pushes/publications without authorization; no authorship claims;
@@ -38,6 +43,7 @@ report which jobs must validate the change.
 
 ## Checks and acceptance
 `validate-shell`, `validate-python`, `py_compile`, YAML/catalog checks,
+`python3 scripts/ci/check-github-security.py`, `actionlint` when available,
 `perl scripts/validate-agent-knowledge.pl --scope worktree` with
 `docs/agent-knowledge-validation.md`, documentation consistency with
 implementation, clean diff review.

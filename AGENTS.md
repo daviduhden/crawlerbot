@@ -46,6 +46,11 @@ telemetry, centralized mandatory services, ads or monetization.
 - `sources/simplex-chat.lock`, `sources/simplexmq.lock`: immutable source pins.
 - `scripts/`, `entrypoint-cli.sh`, `update-simplex.sh`, `setup.sh`:
   administration and recovery. `tests/`, `.github/workflows/ci.yml`: validation.
+- `.github/SECURITY.md`, `.github/ISSUE_TEMPLATE/config.yml`,
+  `.github/dependabot.yml`, `.github/workflows/dependency-review.yml`,
+  `.github/workflows/security-analysis.yml`, `scripts/ci/check-github-security.py`:
+  GitHub security policy/private reporting, dependency updates, manual-only
+  dependency review, supplemental SARIF analysis and static configuration checks.
 
 ## Coding conventions
 
@@ -102,6 +107,14 @@ telemetry, centralized mandatory services, ads or monetization.
   tracking/correlation of people without consent. A profile hash is not
   anonymity.
 - No telemetry, no external trackers/CDNs, no secrets in images/logs/args.
+- Never disclose unfixed vulnerabilities in public issues, discussions, pull
+  requests, comments, CI logs, commits, or documentation. Route reports through
+  GitHub Private Vulnerability Reporting/Security Advisories
+  (`.github/SECURITY.md`). Do not publish security advisories or request CVE
+  identifiers without explicit repository-owner authorization.
+- Keep secret scanning/push protection compatible: never commit real
+  credentials or key material (including `.env*`, `*.pem`, `*.key`); keep
+  gitignored `secrets/` (0600) and ephemeral synthetic CI credentials only.
 
 ## Invitations and i18n
 
@@ -162,7 +175,25 @@ telemetry, centralized mandatory services, ads or monetization.
   Actions runs; prepare tests and report the CI jobs that must validate them.
 - GitHub Actions workflows are manual-only: `workflow_dispatch` must be the
   sole trigger. Never add `push`, `pull_request`, `schedule` or automatic
-  workflow triggers.
+  workflow triggers. This applies to `ci.yml`,
+  `agent-knowledge-validation.yml`, `dependency-review.yml` and
+  `security-analysis.yml`. Pin external actions to full commit SHAs with
+  version comments, keep top-level permissions read-only (`contents: read`),
+  disable checkout credential persistence, and grant `security-events: write`
+  only on manual SARIF-upload jobs. Run `scripts/ci/check-github-security.py`
+  when editing GitHub configuration.
+- GitHub Code Scanning default setup is configured remotely for Python,
+  JavaScript/TypeScript and GitHub Actions. Do not add an advanced CodeQL
+  workflow while default setup is active; changing/removing default setup or
+  any other remote repository security setting (rulesets, branch protection,
+  secret scanning options, Actions permissions) requires explicit owner
+  authorization and verified admin instructions.
+- Dependabot version updates cover pip, github-actions and docker in
+  `.github/dependabot.yml`; Dependabot alerts/security updates, dependency
+  graph/SBOM, secret scanning/push protection and private vulnerability reporting
+  are repository features. Do not add automatic or scheduled workflows to
+  replace them or introduce publishing/attestation machinery without a real
+  release artifact requirement and explicit authorization.
 - Do not run destructive migrations or container tests against operator data.
 - Do not make commits, pushes, releases or publications unless explicitly
   authorized by the repository owner. If authorized, use the owner's configured
@@ -201,6 +232,13 @@ Before finishing a task:
    [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md), and the manually dispatched CI
    workflow; verify that contribution links and validation commands remain
    current when repository procedures change.
+7. Keep [.github/SECURITY.md](.github/SECURITY.md),
+   [docs/SECURITY.md](docs/SECURITY.md),
+   [.github/ISSUE_TEMPLATE/config.yml](.github/ISSUE_TEMPLATE/config.yml),
+   [.github/dependabot.yml](.github/dependabot.yml) and the GitHub security
+   workflows synchronized with repository reporting, dependency and validation
+   procedures; run `python3 scripts/ci/check-github-security.py` before
+   proposing changes.
 
 See the [Agent Knowledge Validation Contract](docs/agent-knowledge-validation.md)
 for rules, JSON output, configuration and extension details. Keep the

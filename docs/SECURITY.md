@@ -1,5 +1,9 @@
 # Security
 
+For vulnerability reporting, coordinated disclosure, supported versions, and
+GitHub Security Advisory procedures, see [.github/SECURITY.md](../.github/SECURITY.md).
+Do not include sensitive vulnerability details in public issues or logs.
+
 ## Threat model and guarantees
 
 Protected assets: SimpleX cryptographic identities/keys, contacts, group
@@ -79,6 +83,91 @@ public surfaces without it. Discovered links stay unpublished/unknown-role,
 link conflicts require explicit role-change/rotation actions, consent never
 transfers across links/community type changes, and revocation never
 auto-regenerates. Private invitations are never exported or logged.
+
+## GitHub security integration
+
+Private vulnerability reporting and GitHub Security Advisories are enabled for
+this public repository. Reports must use
+<https://github.com/daviduhden/crawlerbot/security/advisories/new>; issue
+templates link to that private form and never request public disclosure.
+Maintainers triage reports privately in a draft advisory, prepare and validate
+fixes before publication, publish advisories only with explicit owner
+authorization, and request a CVE through GitHub only when justified and
+authorized. See `.github/SECURITY.md` for the complete procedure.
+
+Repository security features verified through the GitHub API:
+
+- Dependabot alerts, Dependabot security updates, dependency graph/SBOM,
+  secret scanning, push protection, and private vulnerability reporting are
+  enabled.
+- GitHub CodeQL default setup is configured for GitHub Actions,
+  JavaScript/TypeScript, and Python (weekly schedule plus repository events);
+  do not add an advanced CodeQL workflow alongside active default setup.
+- Default `GITHUB_TOKEN` permissions are read-only, and workflow approvals for
+  pull request reviews are disabled.
+- Dependabot version updates live in `.github/dependabot.yml` for `pip`,
+  `github-actions`, and `docker`: minor/patch updates are grouped, major
+  updates stay separate, and no license policy is imposed. Python dependencies
+  are pinned directly without a lockfile, so the GitHub dependency graph/SBOM
+  covers direct Python pins and workflow actions while the manual CI
+  `pip-audit` step resolves and audits the Python tree including transitive
+  dependencies. SimpleX source commits are custom immutable pins managed by
+  `update-simplex.sh`; the PostgreSQL image digest in `podman-compose.yml` is
+  not matched by Dependabot's Docker Compose detector and is reviewed manually.
+- Manual-only security workflows: `.github/workflows/dependency-review.yml`
+  reviews dependency changes between supplied refs, and
+  `.github/workflows/security-analysis.yml` uploads ShellCheck and Hadolint
+  SARIF to code scanning with distinct categories (with `security-events:
+  write` granted only to those SARIF upload jobs). Neither workflow blocks
+  development or adds automatic triggers; dispatch them only with owner
+  authorization:
+  `gh workflow run dependency-review.yml --ref main -f base-ref=<ref> -f head-ref=<ref>`
+  and `gh workflow run security-analysis.yml --ref main`.
+- `scripts/ci/check-github-security.py` statically validates workflow triggers,
+  least-privilege permissions, SHA-pinned actions with version comments,
+  checkout credential persistence, Dependabot coverage, security policy/issue
+  template links, and secret ignore patterns.
+
+Administrator-only settings that remain pending and must not be changed
+without explicit owner authorization:
+
+```sh
+# Enable non-provider secret patterns and validity checks.
+gh api --method PATCH repos/daviduhden/crawlerbot --input - <<'JSON'
+{
+  "security_and_analysis": {
+    "secret_scanning_non_provider_patterns": {"status": "enabled"},
+    "secret_scanning_validity_checks": {"status": "enabled"}
+  }
+}
+JSON
+
+# Require full-length SHA pins for GitHub Actions.
+gh api --method PUT repos/daviduhden/crawlerbot/actions/permissions --input - <<'JSON'
+{"enabled": true, "allowed_actions": "all", "sha_pinning_required": true}
+JSON
+
+# Minimal ruleset blocking deletion and force pushes on the default branch.
+gh api --method POST repos/daviduhden/crawlerbot/rulesets --input - <<'JSON'
+{
+  "name": "protect-main",
+  "target": "branch",
+  "enforcement": "active",
+  "conditions": {"ref_name": {"include": ["~DEFAULT_BRANCH"], "exclude": []}},
+  "rules": [{"type": "deletion"}, {"type": "non_fast_forward"}]
+}
+JSON
+```
+
+Build provenance/artifact attestations and SBOM attestations are not configured
+because the workflows do not publish releases, packages, or container images;
+CI artifacts are short-lived internal handoffs. If publishing is added later,
+use `actions/attest` with scoped `id-token: write` and `attestations: write`
+plus an SBOM/checksum workflow, subject to owner authorization. OIDC cloud
+deployment is not used by this project. OpenSSF Scorecard is not added because
+its typical automatic triggers conflict with the repository's manual-only
+workflow policy and it would add an external service/workflow dependency; the
+purpose-built checks in `check-github-security.py` enforce the local policy.
 
 ## Observations and residual risks
 

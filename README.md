@@ -102,6 +102,7 @@ loopback hostnames).
 - [docs/INVITATIONS.md](docs/INVITATIONS.md)
 - [docs/LOCALIZATION.md](docs/LOCALIZATION.md)
 - [docs/BUILDING.md](docs/BUILDING.md)
+- [.github/SECURITY.md](.github/SECURITY.md) security policy and private vulnerability reporting
 - [docs/SECURITY.md](docs/SECURITY.md)
 - [docs/PRIVACY.md](docs/PRIVACY.md)
 - [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md)
