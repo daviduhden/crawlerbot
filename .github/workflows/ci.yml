@@ -41,11 +41,10 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           python -m pip install -r requirements.txt -r requirements-web.txt -r requirements-dev.txt
-          python -m pip install ruff==0.17.7 mypy==1.15.0 bandit==1.8.3 pyyaml==6.0.2
       # Compile all Python entry points/modules/tests before linting.
       - name: Python syntax
         run: |
-          python -m py_compile bot.py web_ui.py db.py i18n.py managed_links.py simplex_link_parser.py scrape_external_crawler.py security_utils.py net_utils.py config.py migrate_sqlite_to_pg.py scripts/ci/verify-sources.py tests/*.py
+          python -m py_compile bot.py web_ui.py db.py i18n.py managed_links.py simplex_link_parser.py scrape_external_crawler.py security_utils.py net_utils.py config.py migrate_sqlite_to_pg.py scripts/ci/verify-sources.py scripts/ci/check-github-security.py tests/*.py
       - name: Ruff lint
         run: ruff check --no-cache .
       - name: Ruff format check
@@ -60,7 +59,7 @@ jobs:
       - name: Security static analysis (new modules)
         run: bandit -q -ll -ii -r config.py security_utils.py net_utils.py i18n.py managed_links.py simplex_link_parser.py db.py community_model.py link_utils.py schema_contract.py
       - name: Dependency vulnerability audit
-        run: pip-audit -r requirements.txt -r requirements-web.txt
+        run: pip-audit -r requirements.txt -r requirements-web.txt -r requirements-dev.txt
       # Ensure all locale catalogs share keys/placeholders; no live SimpleX data.
       - name: Localization catalog validation
         run: |
@@ -76,12 +75,18 @@ jobs:
       - name: YAML configuration validation
         run: |
           python - <<'PY'
+          from pathlib import Path
           import yaml
-          for path in ("podman-compose.yml", ".github/workflows/ci.yml", ".hadolint.yaml"):
-              with open(path, encoding="utf-8") as fh:
+          paths = [Path("podman-compose.yml"), Path(".hadolint.yaml")]
+          paths += sorted(Path(".github").rglob("*.yml"))
+          paths += sorted(Path(".github").rglob("*.yaml"))
+          for path in paths:
+              with path.open(encoding="utf-8") as fh:
                   yaml.safe_load(fh)
           print("YAML configuration OK")
           PY
+      - name: GitHub security configuration validation
+        run: python scripts/ci/check-github-security.py
       - name: Compose topology static assertions
         run: python scripts/ci/check-compose.py podman-compose.yml
       # Lint all shell scripts; note the shellcheck directives in scripts are
@@ -90,7 +95,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y shellcheck
-          shellcheck -x *.sh postgres/init/*.sh scripts/ci/*.sh
+          shellcheck -x ./*.sh postgres/init/*.sh scripts/ci/*.sh
       # Lint each Dockerfile with the shared config; only the CLI build image
       # gets additional build-stage-specific rule ignores.
       - name: Hadolint
@@ -289,7 +294,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libpq5 libgmp10 zlib1g libssl3 libnuma1 libffi8 libsqlite3-0
-          python -m pip install websockets==17.4
+          python -m pip install -r requirements.txt
       - name: Run isolated SimpleX SQLite/SQLCipher smoke test
         env:
           SIMPLEX_BIN: ${{ runner.temp }}/simplex-out/simplex-chat
@@ -322,7 +327,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libpq5 libgmp10 zlib1g libssl3 libnuma1 libffi8 libsqlite3-0
-          python -m pip install websockets==17.4
+          python -m pip install -r requirements.txt
       - name: Start local PostgreSQL
         run: |
           sudo systemctl start postgresql.service
