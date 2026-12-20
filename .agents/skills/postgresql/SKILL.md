@@ -34,7 +34,9 @@ connection/secret/role configuration.
 4. Use separate databases/roles for crawlerbot, simplex_scraper and
    simplex_frontend; SCRAM-SHA-256 passwords from secret files; no public port.
 5. For SQLite migration use `migrate_sqlite_to_pg.py --dry-run` first; keep
-   source read-only and verify idempotent row counts.
+   source read-only and verify idempotent row counts. Reject empty table
+   plans before importing the target backend, including in verify-only mode.
+   Keep zero-row crawlerbot tables valid and cover both cases in MigrationPlanTests.
 
 ## Relevant files
 `db.py`, `migrations/postgres/*.sql`, `migrate_sqlite_to_pg.py`,

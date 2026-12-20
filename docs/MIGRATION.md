@@ -5,7 +5,10 @@
 SQLite/SQLCipher is the default; migration to PostgreSQL is optional.
 `migrate_sqlite_to_pg.py` migrates only crawlerbot's own SQLite database. It
 opens the source read-only (`mode=ro`), never deletes/overwrites it, and refuses
-paths under `simplex-data*`.
+paths under `simplex-data*`. Every mode requires at least one table listed
+in `MIGRATE_TABLES`, even if it has no rows. Otherwise the command exits
+with status 2 before contacting PostgreSQL and records `invalid_source`
+in the requested JSON report. Choose a report path separate from the source.
 
 Workflow:
 1. Stop writes (stop scraper/frontend/web) or use a consistent SQLite backup.

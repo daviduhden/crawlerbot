@@ -1,6 +1,8 @@
 """PostgreSQL integration tests using a disposable CI service (synthetic data)."""
 
+import contextlib
 import hashlib
+import io
 import json
 import os
 import sqlite3
@@ -9,11 +11,73 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
+
+import migrate_sqlite_to_pg as migration
 
 # Integration tests run only against a disposable PostgreSQL service supplied
 # by CI; they must never be pointed at operator data (they create and delete
 # synthetic rows, and the managed-links test clears frontend address rows).
 TEST_DSN = os.environ.get("TEST_DATABASE_URL", "")
+
+
+class MigrationPlanTests(unittest.TestCase):
+    def run_plan(self, source: Path, report: Path, *flags: str) -> int:
+        argv = [
+            "migrate_sqlite_to_pg.py",
+            "--sqlite",
+            str(source),
+            "--postgres",
+            "unused",
+            "--report",
+            str(report),
+            *flags,
+        ]
+        with (
+            patch.object(sys, "argv", argv),
+            patch.dict(sys.modules, {"psycopg": None, "db": None}),
+            patch.dict(os.environ),
+            contextlib.redirect_stderr(io.StringIO()),
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            return migration.main()
+
+    def test_empty_plan_rejected_before_target_import(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / "source.db"
+            report = Path(tmp) / "plan.json"
+            source.touch()
+            for unrelated in (False, True):
+                if unrelated:
+                    with contextlib.closing(sqlite3.connect(source)) as conn:
+                        conn.executescript(
+                            "CREATE TABLE unrelated (value TEXT);"
+                            "INSERT INTO unrelated VALUES ('private row');"
+                        )
+                before = source.read_bytes()
+                for flags in ((), ("--dry-run",), ("--verify-only",)):
+                    with self.subTest(unrelated=unrelated, flags=flags):
+                        report.unlink(missing_ok=True)
+                        self.assertEqual(self.run_plan(source, report, *flags), 2)
+                        text = report.read_text(encoding="utf-8")
+                        self.assertNotIn("private row", text)
+                        plan = json.loads(text)
+                        self.assertEqual(plan["status"], "invalid_source")
+                        self.assertEqual(plan["tables"], {})
+                        self.assertTrue(plan["errors"])
+                        self.assertEqual(source.read_bytes(), before)
+                self.assertEqual(self.run_plan(source, source), 2)
+                self.assertEqual(source.read_bytes(), before)
+
+    def test_supported_table_without_rows_is_valid(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / "source.db"
+            report = Path(tmp) / "plan.json"
+            with contextlib.closing(sqlite3.connect(source)) as conn:
+                conn.execute("CREATE TABLE groups (id INTEGER PRIMARY KEY)")
+            self.assertEqual(self.run_plan(source, report, "--dry-run"), 0)
+            plan = json.loads(report.read_text(encoding="utf-8"))
+            self.assertEqual(plan["tables"]["groups"]["source_rows"], 0)
 
 
 @unittest.skipUnless(
@@ -182,6 +246,7 @@ class PostgresIntegrationTests(unittest.TestCase):
             src.row_factory = sqlite3.Row
             src.executescript(
                 """
+                CREATE TABLE unrelated (id INTEGER);
                 CREATE TABLE groups (
                     id INTEGER PRIMARY KEY AUTOINCREMENT, group_id INTEGER UNIQUE,
                     name TEXT, full_name TEXT, description TEXT, short_descr TEXT,
@@ -237,6 +302,7 @@ class PostgresIntegrationTests(unittest.TestCase):
             self.assertEqual(r1.returncode, 0, r1.stderr)
             report = json.loads(report_path.read_text(encoding="utf-8"))
             self.assertEqual(report["status"], "dry_run_ok")
+            self.assertNotIn("unrelated", report["tables"])
             self.assertEqual(report["tables"]["groups"]["source_rows"], 1)
             self.assertEqual(
                 hashlib.sha256(sqlite_path.read_bytes()).hexdigest(), before

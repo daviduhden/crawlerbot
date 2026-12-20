@@ -172,12 +172,12 @@ def main() -> int:
     except ValueError as exc:
         print(f"ERROR: invalid SQLite source path: {exc}", file=sys.stderr)
         return 2
+    if args.report and Path(args.report).exists() and resolved.samefile(args.report):
+        print("ERROR: report would overwrite the SQLite source", file=sys.stderr)
+        return 2
     src = sqlite3.connect(f"{src_uri}?mode=ro", uri=True, timeout=10)
     src.row_factory = sqlite3.Row
     existing = sqlite_tables(src)
-    if not existing:
-        print("ERROR: SQLite source contains no tables", file=sys.stderr)
-        return 2
 
     report: dict[str, Any] = {
         "source": str(resolved),
@@ -199,6 +199,24 @@ def main() -> int:
             "columns_skipped": [],
             "status": "planned",
         }
+
+    # An empty plan would verify successfully without checking a single table.
+    # Reject it before configuring or importing the target backend in any mode.
+    if not report["tables"]:
+        src.close()
+        reason = (
+            "SQLite source contains no supported crawlerbot tables"
+            if existing
+            else "SQLite source contains no tables"
+        )
+        print(f"ERROR: {reason}", file=sys.stderr)
+        if args.report:
+            report["status"] = "invalid_source"
+            report["errors"].append(reason)
+            Path(args.report).write_text(
+                json.dumps(report, indent=2) + "\n", encoding="utf-8"
+            )
+        return 2
 
     if args.dry_run:
         report["status"] = "dry_run_ok"
