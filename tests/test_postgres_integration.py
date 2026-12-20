@@ -238,6 +238,69 @@ class PostgresIntegrationTests(unittest.TestCase):
         finally:
             conn.close()
 
+    def test_incompatible_table_blocks_all_copy_batches(self) -> None:
+        """Matching target counts cannot mask an incompatible later table."""
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / "source.db"
+            report = Path(tmp) / "report.json"
+            with contextlib.closing(sqlite3.connect(source)) as src:
+                src.executescript(
+                    """
+                    CREATE TABLE groups (group_id INTEGER, old_field TEXT);
+                    INSERT INTO groups VALUES (990003, 'ignored');
+                    CREATE TABLE contacts (old_field TEXT);
+                    INSERT INTO contacts VALUES ('not mapped');
+                    """
+                )
+            before = source.read_bytes()
+            command = [
+                sys.executable,
+                "migrate_sqlite_to_pg.py",
+                "--sqlite",
+                str(source),
+                "--postgres",
+                TEST_DSN,
+                "--report",
+                str(report),
+            ]
+            conn = db.connect()
+            try:
+                conn.execute("INSERT INTO groups (group_id) VALUES (990004)")
+                conn.execute("INSERT INTO contacts (contact_id) VALUES (990005)")
+                conn.commit()
+                root = Path(__file__).resolve().parent.parent
+                verify = subprocess.run(
+                    [*command, "--verify-only"],
+                    cwd=root,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertEqual(verify.returncode, 0, verify.stderr)
+                result = subprocess.run(
+                    command, cwd=root, capture_output=True, text=True, check=False
+                )
+                self.assertEqual(result.returncode, 1, result.stderr)
+                plan = json.loads(report.read_text(encoding="utf-8"))
+                self.assertEqual(json.loads(result.stdout), plan)
+                self.assertEqual(plan["status"], "incompatible_schema")
+                self.assertIn("contacts: no common columns", plan["errors"])
+                tables = plan["tables"]
+                self.assertEqual(tables["contacts"]["status"], "no_common_columns")
+                self.assertEqual(tables["groups"]["columns_skipped"], ["old_field"])
+                self.assertEqual(tables["groups"]["migrated_rows"], 0)
+                self.assertIsNone(
+                    conn.execute(
+                        "SELECT 1 FROM groups WHERE group_id=990003"
+                    ).fetchone()
+                )
+                self.assertEqual(source.read_bytes(), before)
+            finally:
+                conn.execute("DELETE FROM groups WHERE group_id IN (990003, 990004)")
+                conn.execute("DELETE FROM contacts WHERE contact_id=990005")
+                conn.commit()
+                conn.close()
+
     def test_sqlite_migration_dry_run_and_idempotent_copy(self):
         """Dry-run preserves source; repeated copies never duplicate target rows."""
         with tempfile.TemporaryDirectory() as tmp:

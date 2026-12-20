@@ -36,6 +36,8 @@ connection/secret/role configuration.
 5. For SQLite migration use `migrate_sqlite_to_pg.py --dry-run` first; keep
    source read-only and verify idempotent row counts. Reject empty table
    plans before importing the target backend, including in verify-only mode.
+   Check every table for shared column names before copying any rows.
+   Verify-only checks counts, so it cannot establish schema compatibility.
    Keep zero-row crawlerbot tables valid and cover both cases in MigrationPlanTests.
 
 ## Relevant files

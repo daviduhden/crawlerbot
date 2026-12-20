@@ -14,18 +14,20 @@ Workflow:
 1. Stop writes (stop scraper/frontend/web) or use a consistent SQLite backup.
 2. Test first:
    `./migrate_sqlite_to_pg.py --sqlite bot-data/crawler.db --postgres <DSN> --dry-run --report /tmp/migration-plan.json`
-   Inspect tables, row counts, skipped columns and warnings. Note that SQLite
+   Inspect the source tables, column names and row counts. The dry run does
+   not connect to PostgreSQL, so it cannot identify skipped columns. SQLite
    OSINT data may live in a sibling `osint_roster.db` when OSINT was enabled;
    back it up separately and verify whether it must be migrated explicitly.
-   The tool copies
-   columns common to source and target; run PostgreSQL migrations first so
-   newer community/link columns from `005_community_links_and_roles.sql` are
-   available and copied (older SQLite columns not present are simply skipped).
 3. Apply to an empty/new PostgreSQL crawlerbot database (migrations run under
    advisory lock; a session advisory lock serializes the whole copy across
    processes; rows inserted transactionally per batch with `ON CONFLICT DO
    NOTHING`; serial sequences advanced; target row counts verified). The
-   source is opened via a percent-encoded `mode=ro` URI; optional
+   copy command applies schema migrations before comparing column names.
+   If a planned table has no common columns, it exits with status 1 and
+   reports `incompatible_schema` and the affected tables before inserting
+   any source rows. Schema migrations may already have taken effect.
+   Partial matches remain valid. Review `columns_skipped` in the copy report.
+   The source is opened via a percent-encoded `mode=ro` URI; optional
    `CRAWLER_DB_PASSWORD_FILE` supplies the target password without putting it
    in argv.
 4. Repeat the same command safely for resumption/idempotence; `--verify-only`

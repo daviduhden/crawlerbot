@@ -141,7 +141,7 @@ def main() -> int:
     """Run migration/report and return process exit code (0/1/2).
 
     Exit 2 for invalid arguments/source (including refused SimpleX data paths),
-    1 when verification finds fewer target rows than source, 0 otherwise.
+    1 for incompatible schemas or insufficient target rows, 0 otherwise.
     Source is opened read-only; dry-run exits before importing the DB layer or
     connecting to PostgreSQL. Copy mode applies migrations, copies common
     columns in idempotent batches, advances serial sequences, then verifies
@@ -273,8 +273,10 @@ def main() -> int:
                 )
             pg.commit()
             migration_lock_held = True
-            for table in list(report["tables"].keys()):
-                info = report["tables"][table]
+            # Check every mapping before committing the first data batch.
+            # Pre-existing target rows could otherwise hide an omitted table.
+            mappings: dict[str, list[str]] = {}
+            for table, info in report["tables"].items():
                 with pg.cursor() as cur:
                     cur.execute(
                         "SELECT column_name FROM information_schema.columns "
@@ -282,15 +284,27 @@ def main() -> int:
                         (table,),
                     )
                     target_cols = {r["column_name"] for r in cur.fetchall()}
-                src_cols = [c["name"] for c in sqlite_columns(src, table)]
-                src_cols = [_safe_identifier(c) for c in src_cols]
+                src_cols = [_safe_identifier(c) for c in info["source_columns"]]
                 common = [c for c in src_cols if c in target_cols]
                 skipped = [c for c in src_cols if c not in target_cols]
                 info["columns_skipped"] = skipped
                 if not common:
-                    info["status"] = "skipped_no_common_columns"
-                    report["warnings"].append(f"{table}: no common columns")
-                    continue
+                    info["status"] = "no_common_columns"
+                    report["errors"].append(f"{table}: no common columns")
+                else:
+                    mappings[table] = common
+
+            if report["errors"]:
+                report["status"] = "incompatible_schema"
+                print(json.dumps(report, indent=2), flush=True)
+                if args.report:
+                    Path(args.report).write_text(
+                        json.dumps(report, indent=2) + "\n", encoding="utf-8"
+                    )
+                return 1
+
+            for table, common in mappings.items():
+                info = report["tables"][table]
                 quoted_cols = ", ".join(f'"{c}"' for c in common)
                 placeholders = ", ".join(["%s"] * len(common))
                 upsert = (
