@@ -3,7 +3,7 @@
 httpx2==2.18.1
 coverage==7.18.0
 pip-audit==2.10.1
-ruff==0.17.7
+ruff==0.17.8
 mypy==2.5.0
 bandit==1.9.4
 pyyaml==6.0.5

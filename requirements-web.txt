@@ -1,7 +1,7 @@
 # Pinned direct runtime dependencies. Review and update deliberately.
 # python-multipart is intentionally not installed: the dashboard has no
 # multipart/form upload endpoints and previously pinned an outdated version.
-fastapi==0.168.1
+fastapi==0.168.3
 uvicorn[standard]==0.58.0
 psycopg[binary]==3.3.10
 psycopg-pool==3.3.4
