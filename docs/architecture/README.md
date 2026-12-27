@@ -167,15 +167,15 @@ appearing in any public surface. See [search syntax](../reference/search.md) and
   managed links explicitly authorized for publication; channel contributor
   requires the additional contributor consent. Discovered, private and revoked
   links, aliases and internal IDs are excluded. See
-  [Managed invitations](../administration/invitations.md) for the full policy.
+  [Managed links and invitations](../administration/invitations.md) for the full policy.
 
 ## Localization and UI
 
 The bot uses `i18n.t(locale, key, ...)` with catalogs in `locales/`; per-user
-language persists in `contacts.language` via `/language`. The web UI serves
+language persists in `contacts.language` via `/language`. The web dashboard serves
 `/api/i18n/<locale>` catalogs and `i18n.js` provides a shared selector and
-contextual text/placeholder application. There is one HTML implementation per
-page, no CDN, external fonts or tracking, and local `chart-lite.js` for charts.
+contextual text/placeholder application. Each page has one HTML implementation;
+there is no CDN, external font or tracking, and charts use local `chart-lite.js`.
 See [Localization](../development/localization.md).
 
 ## Recovery

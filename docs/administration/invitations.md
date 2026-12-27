@@ -1,4 +1,4 @@
-# Managed permanent invitations
+# Managed links and invitations
 
 crawlerbot creates, retrieves, updates and revokes permanent addresses and
 reusable community links only through official SimpleX Chat CLI operations. It

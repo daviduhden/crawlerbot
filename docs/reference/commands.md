@@ -89,7 +89,7 @@ Returns the frontend bot's short permanent address if stored, otherwise the
 full address, otherwise "Bot address is not available yet." It is registered in
 the SimpleX bot command menu; `/help` does not list it in every catalog.
 
-### `/add [link]` and bare links
+### `/add <link>` and bare links
 
 - Commands are checked before bare-link extraction. With `/add`, links are
   extracted from the message and each valid unique group/channel link is
@@ -176,7 +176,7 @@ the SimpleX bot command menu; `/help` does not list it in every catalog.
 - Gated; when disabled sends a localized disabled message.
 - Returns up to `DM_PAGE_SIZE` (default 50) most recently discovered visible
   communities, sorted by first discovery (`MIN(id)` of the duplicate cluster).
-  It accepts optional `groups`/`channel(s)` type scope and `-filterresults`;
+  It accepts optional `groups`/`channels` type scope and `-filterresults`;
   any other argument (including sort flags) returns `new_no_filters` with a
   pointer to `/all`.
 - Excludes hidden/banned/deleted/dont_join/duplicate communities, applies the

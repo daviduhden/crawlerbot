@@ -19,7 +19,7 @@ documentation.
 SimpleX Chat's `cabal.project` pins the exact simplexmq commit, and crawlerbot
 never pairs a different simplexmq revision (including a newer `simplexmq`
 `master`) independently. The pinned line requires GHC 9.14.2 and Cabal
-3.16.1.0 from the pinned GHCUP metadata commit; upstream `cabal.project` pins
+3.16.1.0 from the pinned GHCup metadata commit; upstream `cabal.project` pins
 its GHC 9.14-compatible dependency forks and `index-state`.
 
 No SimpleX Chat or SimpleXMQ patches are currently required. `patches/` holds
@@ -51,18 +51,18 @@ Patch audit/regeneration procedure:
    new filename and SHA-256 digest, then verify by running the strict
    preparation script and full-integrity verification, for example:
 
-```bash
-bash scripts/ci/prepare-simplex-source.sh simplex-chat \
-  https://github.com/simplex-chat/simplex-chat.git <chat-commit> \
-  <temp-target> --patches patches/simplex-chat --metadata <temp-json>
+   ```bash
+   bash scripts/ci/prepare-simplex-source.sh simplex-chat \
+     https://github.com/simplex-chat/simplex-chat.git <chat-commit> \
+     <temp-target> --patches patches/simplex-chat --metadata <temp-json>
 
-python3 scripts/ci/verify-sources.py sources/simplex-chat.lock \
-  <fetched-cabal.project> <mq-commit> \
-  --mq-lock sources/simplexmq.lock \
-  --chat-cabal <fetched-simplex-chat.cabal> \
-  --mq-project <fetched-mq-cabal.project> \
-  --mq-cabal <fetched-simplexmq.cabal>
-```
+   python3 scripts/ci/verify-sources.py sources/simplex-chat.lock \
+     <fetched-cabal.project> <mq-commit> \
+     --mq-lock sources/simplexmq.lock \
+     --chat-cabal <fetched-simplex-chat.cabal> \
+     --mq-project <fetched-mq-cabal.project> \
+     --mq-cabal <fetched-simplexmq.cabal>
+   ```
 
 Complete the same checks for `simplexmq` when it has patches, and run the CI
 validation matrix before publishing lock updates. Pin-only `verify-sources.py`
@@ -109,9 +109,9 @@ SMP/XFTP servers.
 
 `Dockerfile.simplex-cli` is a multi-stage Ubuntu 26.04 build:
 
-1. Install pinned GHCUP 0.2.6.2 (SHA-256 verified; build-arg overrides of
+1. Install pinned GHCup 0.2.6.2 (SHA-256 verified; build-arg overrides of
    toolchain/checksum/metadata pins are rejected), GHC 9.14.2 and Cabal
-   3.16.1.0 from the pinned GHCUP metadata commit
+   3.16.1.0 from the pinned GHCup metadata commit
    `a87e777ade5764a1edffa5626b1a60b9ea63edef` (the metadata commit URL is
    pinned; its file is not separately checksum-verified).
 2. Copy lock manifests, `patches/` and the shared preparation/verification

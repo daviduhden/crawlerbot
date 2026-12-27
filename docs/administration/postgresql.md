@@ -1,9 +1,9 @@
-# PostgreSQL (optional backend)
+# Optional PostgreSQL
 
 ## Architecture
 
-SQLite is the default crawlerbot and SimpleX CLI store. PostgreSQL 17 is
-optional and remains supported for deployments that need it. Enable it only
+SQLite is the default store for crawlerbot and the SimpleX CLI profiles.
+PostgreSQL 17 is optional and remains supported for deployments that need it. Enable it only
 when your deployment requires it; see [installation](../../INSTALL.md) for
 the initial prerequisite steps and [configuration](../reference/configuration.md)
 for all backend variables.
@@ -24,7 +24,7 @@ least-privilege roles and databases:
 
 | Database | Role | Purpose |
 |---|---|---|
-| `crawlerbot` | `crawlerbot` | crawlerbot bot/web tables, managed links, optional OSINT tables |
+| `crawlerbot` | `crawlerbot` | crawlerbot bot and dashboard tables, managed links, optional OSINT tables |
 | `simplex_scraper` | `simplex_scraper` | SimpleX Chat scraper profile (`simplex_v1_chat_schema`, `simplex_v1_agent_schema` created by upstream CLI with `--create-schema`) |
 | `simplex_frontend` | `simplex_frontend` | SimpleX Chat frontend profile |
 
@@ -164,7 +164,7 @@ Inspect the current validated snapshots with `./update-simplex.sh --show` or
   with the GHC 9.14 base 4.22 bounds. crawlerbot does not deploy SMP/XFTP
   servers; the build matrix verifies upstream `+server_postgres` support.
 - Both projects require GHC 9.14.2 and Cabal 3.16.1.0 provisioned from the
-  pinned GHCUP metadata commit documented in
+  pinned GHCup metadata commit documented in
   [building SimpleX from pinned sources](../development/building-simplex.md).
   Do not substitute other GHC/Cabal versions.
 - Builds and integration tests cover both SQLite/SQLCipher and optional
@@ -191,7 +191,7 @@ Important limits:
   stores to PostgreSQL (upstream provides only pg2sqlite). Do not convert
   `simplex-data*/chat_chat.db` or `chat_agent.db` manually; keep identities on
   SQLite or create new PostgreSQL-backed profiles (new identities/addresses)
-  while retaining the old data as encrypted backups.
+  while retaining the old data as backups stored encrypted.
 - PostgreSQL does not provide SQLCipher-equivalent application-level
   encryption at rest by default. Protect data with host disk/volume
   encryption, encrypted backups and strict network/role isolation.

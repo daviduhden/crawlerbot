@@ -18,6 +18,11 @@ reliability, packaging synchronization or final diff review.
    `docs/reference/`, plus `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`,
    `.github/SECURITY.md` and `.github/` security files. Use US English, review
    stale claims/commands/links, and document limitations and validation needs.
+   Keep canonical policy/configuration steps in one owning page and link to it
+   rather than duplicating them; keep agent-only instructions out of human
+   docs; escape literal pipes in Markdown tables; standardize product naming
+   (crawlerbot, web dashboard, SQLite via Python `sqlite3` vs the SimpleX CLI's
+   SQLCipher-capable SQLite build, GHCup) and keep Markdown lists/fences valid.
 3. Keep scripts POSIX/ShellCheck clean, idempotent, quoted, temp-file safe,
    non-destructive to persistent identities and cron-friendly. Use
    `mktemp -d` for upstream checkouts and clean them up; never commit runtime

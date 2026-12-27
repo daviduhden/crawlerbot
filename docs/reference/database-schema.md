@@ -181,7 +181,7 @@ Exact column types/nullability/defaults are defined in
 - Compatibility time functions in migration `003` are only for the crawlerbot
   database; never install them into SimpleX Chat/SimpleXMQ databases.
 - Reference table definitions and indexes in `schema_contract.py` and
-  `migrations/postgres/` are kept aligned; the web UI never reads or mutates
+  `migrations/postgres/` are kept aligned; the web dashboard never reads or mutates
   SimpleX internal databases.
 
 ## Explicit SQLite-to-PostgreSQL migration tool

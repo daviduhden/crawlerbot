@@ -22,13 +22,15 @@ Every request passes through the security middleware:
   `WEBUI_RATE_LIMIT_PER_MINUTE` (default 600/minute) → `429`; failed Basic auth
   limit `WEBUI_AUTH_FAILURE_LIMIT` (default 20/minute) → `429`; buckets are not
   shared across multiple workers/processes.
-- **Authentication:** loopback (`127.0.0.1`, `::1`, `::1` after IPv4-mapped
-  normalization, `localhost`) is passwordless only when no password is
-  configured (or `WEBUI_ALLOW_LOOPBACK_NO_AUTH=1`). Non-loopback without a
-  configured password → `403`. If `WEBUI_PASSWORD_FILE` or `WEBUI_PASSWORD` is
-  configured, HTTP Basic auth is required for loopback too; password comes from
-  the file (unreadable file fails closed) or env fallback; username is ignored;
-  failure → `401` with `WWW-Authenticate: Basic realm="Restricted"`.
+- **Authentication:** loopback (`127.0.0.1`, `::1`, `localhost`, and
+  `::ffff:127.0.0.1` after IPv4-mapped normalization) is passwordless only when
+  no password is configured (or `WEBUI_ALLOW_LOOPBACK_NO_AUTH=1`). Non-loopback
+  without a configured password → `403`. If `WEBUI_PASSWORD_FILE` or
+  `WEBUI_PASSWORD` is configured, HTTP Basic auth is required for loopback too;
+  the password comes from the configured file (an unreadable or empty file
+  fails closed without falling back to `WEBUI_PASSWORD`) or, when no file is
+  configured, from the environment variable; username is ignored; failure →
+  `401` with `WWW-Authenticate: Basic realm="Restricted"`.
 - **CSRF/same-origin:** `POST`, `PUT`, `PATCH`, `DELETE` require
   `X-Requested-With: XMLHttpRequest`; if `Origin` is present it must parse as
   http/https, use an allowlisted host, and match the request `Host` hostname
@@ -92,7 +94,7 @@ Every request passes through the security middleware:
 | `GET /api/group/{gid}/members` | **OSINT-gated (403 when disabled).** Members observed in the canonical group from `member_presence`, `limit` 1–1,000 default 300, pictures first, returns profile/PFP fields. |
 | `GET /api/group/{group_id}/review-events` | Latest 50 `group_review_events` rows for the group. |
 | `GET /api/group/{group_id}/messages` | `limit` 1–5,000 default 1,000; `profile_id` selects a duplicate local profile's `group_id`; negative `group_id` returns a synthetic system status row. Adds `file_url` for media; prepends pending/failed outbox rows from last 24 hours as negative-id synthetic Bot rows. |
-| `DELETE /api/group/{group_id}/messages` | Deletes stored messages for the group (not the group row/outbox). |
+| `DELETE /api/group/{gid}/messages` | Deletes stored messages for the group (not the group row/outbox). |
 | `GET /api/messages` | `limit` 1–200 default 50, `before_id`, optional `group_id`/`contact_id`. With neither, returns the Live Feed: real incoming group messages only (`group_id IS NOT NULL`, sender not Bot/System/SafeIntent/SafeInternet, group not deleted), including duplicate profiles; ordered newest first. |
 | `GET /api/link_feed` | `limit` 1–200 default 50. Recent submitted links with derived origin and coarse outcome/status, newest row per URL. |
 
@@ -102,7 +104,7 @@ Every request passes through the security middleware:
 |---|---|
 | `POST /api/submit` | Body `{link}` (10–4,096 chars, NUL stripped); extracts first valid SimpleX group/channel link and canonicalizes it. Deduplicates exact and same short token; re-queues archived/paused (reset `group_id=NULL`) and failed/error links; reports already queued/processing/requested/connecting/connected without duplicating. Enforces active queue cap (`MAX_PENDING_LINKS=5000`) with `429`. New rows use submitter `web_ui` and increment `stats.total_submitted`; records discovered managed link. |
 | `GET /api/queue` | Read-only aggregate counts by `submitted_links.status` plus error category keyword counts (`auth`, `blocked`, `expired`, `timeout`, `transaction`, `network`; may overlap). |
-| `GET /api/queue/links` | Query `status`, `limit` clamped 1–500 default 100, `offset` clamped 0–10,000,000, `search` (escaped substring over link/error/submitter, truncated 200), `sort` allowlisted (`id`, `link`, `status`, `attempts`, `last_error`, `submitted_by`, `submitted_at`, `processing_started_at`), `dir=asc|desc`. Returns `{links, total}`; default order is queue-stage priority then newest id. |
+| `GET /api/queue/links` | Query `status`, `limit` clamped 1–500 default 100, `offset` clamped 0–10,000,000, `search` (escaped substring over link/error/submitter, truncated 200), `sort` allowlisted (`id`, `link`, `status`, `attempts`, `last_error`, `submitted_by`, `submitted_at`, `processing_started_at`), `dir` (`asc` or `desc`). Returns `{links, total}`; default order is queue-stage priority then newest id. |
 | `POST /api/transient-reset` | Re-queues `processing`/`error` rows whose `last_error` matches transient keywords (`timeout`, `network`, `socket`, `locked`, `transaction`) to `pending`, keeping attempts; returns `{reset}`. |
 | `POST /api/retry-server-errors` | Resets all `failed_server` rows to `pending` with attempts 0; returns `{ok, reset}`. |
 | `POST /api/group/{gid}/leave` | Queues `/_leave #<gid>` once if no pending/in-progress command exists and marks group `leaving` (never optimistic `left`); returns `{status:"leaving"}`. |
@@ -112,8 +114,6 @@ Every request passes through the security middleware:
 | `POST /api/group/{gid}/rejoin` | Queues primary link plus every validated alias/submitted backup newest-first as `manual_rejoin`; marks left/deleted rows `left`; returns queued/candidates or `400` when no known valid links, `404` if missing. |
 | `POST /api/rejoin-left?limit=2000` | `limit` 1–5,000. Queues primary + alias + submitted candidates for canonical `status='left'` groups (oldest updated first), resetting eligible link statuses to `pending` with `auto_rejoin_left`; returns `{groups_touched, links_queued}`. |
 | `POST /api/resend-knock-intro-all` | Clears `intro_sent_at` for `pending_review`/`pending_approval` groups whose intro is missing/errored; returns `{groups_reset}`. |
-| `DELETE /api/group/{gid}/messages` | Same as above for clearing group message history. |
-
 ## Contacts, avatars, replies and chat send
 
 | Method and path | Parameters / behavior |
@@ -125,7 +125,7 @@ Every request passes through the security middleware:
 | `POST /api/contact/{contact_id}/ignore` | Toggles `ignored` flag (returns `{status, ignored}` or 404). |
 | `POST /api/contact/{contact_id}/rate-limit-exempt` | Toggles `rate_limit_exempt` (best-effort legacy column add; returns `{status, rate_limit_exempt}` or 404). |
 | `GET/HEAD /api/avatar/contact/{contact_id}` | Serves contact avatar with ETag/`If-None-Match` (`304`), `204` when absent; supports HEAD. |
-| `GET/HEAD /api/avatar/group/{group_id}` | Serves group avatar with ETag/HEAD, `204` when absent. |
+| `GET/HEAD /api/avatar/group/{group_id}` | Serves group avatar with ETag/`If-None-Match` (`304`), `204` when absent; supports HEAD. |
 | `GET /api/avatar/member-file/{filename}` | **OSINT-gated (404 when disabled).** Serves `member_*` avatar basename inside avatar root; invalid/bad basename → `400`/`204`. |
 | `GET /api/avatar/member/{member_id:path}` | **OSINT-gated (404 when disabled).** Resolves latest `member_presence.image_file` for raw member ID (path may contain base64 `=`); `204` when absent, invalid → `400`, errors → `500`. |
 | `POST /api/reply` | Body `{contact_id?, group_id?, text}`: `text` 1–4,096 chars, NUL stripped, not whitespace-only; contact takes precedence over group; target ref built server-side (`@<id>`, `#<gid>`, or `#<gid>(_support)` for pending review/approval); inserts into `outbox`; returns queued or `400`. |
@@ -155,7 +155,7 @@ Every request passes through the security middleware:
 | Method and path | Parameters / behavior |
 |---|---|
 | `GET /api/managed-links` | Query `component` (`scraper`/`frontend`/none; invalid → 400), `group_id` (>=1), `include_revoked` (bool). Returns `links` (with normalized community type/role and computed `public_visible`), latest 50 `actions`, latest 200 `publications`. Read-only. |
-| `POST /api/managed-links/actions` | Body `{component: scraper|frontend, action: <=64 chars, group_id?, join_role?, contributor_publication_authorized?}`. Validated by `managed_links.enqueue_action` against allowlisted action names (`refresh_address`, `create_address`, `rotate_address`, `revoke_address`, `check_group_link`, `create_group_link`, `revoke_group_link`, `refresh_group_permissions`, `set_group_link_role`, `rotate_group_link`); enqueues asynchronous `managed_link_actions` row. `403` on permission errors, `400` on validation/conflict, returns `{ok, action_id, status:"queued"}`. |
+| `POST /api/managed-links/actions` | Body `{component, action, group_id?, join_role?, contributor_publication_authorized?}`; `component` is `scraper` or `frontend`, `action` is at most 64 characters. Validated by `managed_links.enqueue_action` against allowlisted action names (`refresh_address`, `create_address`, `rotate_address`, `revoke_address`, `check_group_link`, `create_group_link`, `revoke_group_link`, `refresh_group_permissions`, `set_group_link_role`, `rotate_group_link`); enqueues asynchronous `managed_link_actions` row. `403` on permission errors, `400` on validation/conflict, returns `{ok, action_id, status:"queued"}`. |
 | `POST /api/managed-links/{link_id}/publication` | Body `{authorized: bool, contributor_publication_authorized?: bool}`. Only for a managed group link; sets per-link publication flags; withdrawing publication clears contributor consent. Returns updated flags/type/role or `404`. |
 | `POST /api/managed-groups/{component}/{group_id}/publication` | Body `{authorized: bool}`; sets explicit component/group publication authorization in `managed_group_publications` (invalid component → `400`); returns `{ok, component, group_id, publication_authorized}`. Does not create/revoke links. |
 | `GET /api/address?component=frontend` | `component` `frontend`/`scraper` (else 400). Returns active managed permanent address for the component, or falls back to legacy `stats.bot_address*` for frontend; if none `{available:false, component}`; otherwise `{available:true, component, full_link, short_link, state, last_checked_at}`. Read-only; creation/rotation/revocation are queued actions. |

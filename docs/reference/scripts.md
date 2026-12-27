@@ -257,7 +257,7 @@ SIMPLEX_CLIENT_BACKEND=sqlite scripts/ci/build-simplex-source.sh [OUT_DIR]
 (default; SQLCipher/OpenSSL client store) or `postgres` (`+client_postgres`).
 Requires/ensures exact GHC `9.14.2` and Cabal `3.16.1.0` (using an already
 active matching toolchain, otherwise provisioning GHCup 0.2.6.2; a freshly
-downloaded GHCUP binary is checksum-verified while an existing matching
+downloaded GHCup binary is checksum-verified while an existing matching
 GHC/Cabal/GHCup binary is trusted by version/provenance). Prepares verified
 source trees via `prepare-simplex-source.sh`, builds `simplex-chat` from source
 (never prebuilt release binaries) and builds `smp-server` with

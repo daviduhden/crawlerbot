@@ -213,7 +213,7 @@ limitations.
 ## Source builds and updates
 
 SimpleX Chat and SimpleXMQ are built from pinned immutable commits with
-GHC 9.14.2 and Cabal 3.16.1.0 from the pinned GHCUP metadata snapshot.
+GHC 9.14.2 and Cabal 3.16.1.0 from the pinned GHCup metadata snapshot.
 `./update-simplex.sh` manages local snapshot updates and rebuilds; the
 `update-simplex.yml` workflow validates candidate pairs through the reusable
 CI matrix before publishing lock changes. No upstream patches are currently

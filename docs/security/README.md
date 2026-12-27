@@ -30,9 +30,6 @@ or backups.
   configured (`--socks-mode always`, `--smp-proxy-fallback no`).
   `--smp-proxy unprotected` is used intentionally with `--socks-mode always` so
   traffic still uses Tor SOCKS while disabling SMP proxy indirection. The
-  entrypoint also passes `--host-mode public`; verify against the pinned CLI
-  that this does not widen the local WebSocket listener beyond loopback, since
-  both CLIs and the web container share the internal `db` network. The
   entrypoint rejects a runtime database backend that differs from the compiled
   client-store marker and rejects passwords embedded in the DSN (use
   `SIMPLEX_DB_PASSWORD_FILE`). The scraper CLI mounts only `bot-data/exports`
@@ -99,6 +96,10 @@ or backups.
   listening-but-unbootstrapped Tor or unusable PostgreSQL can pass startup
   readiness, and Tor-loss detection requires consecutive checks (roughly
   20 seconds); container topology still prevents a direct clearnet route.
+- The effect of `--host-mode public` on the local SimpleX WebSocket listener
+  has not been verified against the pinned CLI; because both CLIs and the web
+  dashboard share the internal `db` network, runtime validation must confirm
+  the listener remains loopback-bound/isolated.
 - Dashboard limits are process-local and reset on restart; all clients behind a
   local reverse proxy may share one rate-limit key. CSP permits inline
   scripts/styles, and the Origin check does not compare scheme or normalize all
@@ -135,23 +136,12 @@ accordingly. See [Configuration](../reference/configuration.md) and
 
 ## Invitation permissions
 
-Tor listens on loopback and the two static internal addresses only (no
-`0.0.0.0` bind on egress). `entrypoint-cli.sh` fails closed if the compiled
-backend marker is missing/empty or mismatched. PostgreSQL init secrets are
-passed via environment variables read with `psql \getenv`, not argv.
-
-Address and community link operations require explicit admin actions; link
-creation requires publication authorization, verified community type/role, and
-a joined admin/owner role plus CLI permission enforcement. Channel contributor
-links (CLI role `member`) require explicit per-link contributor publication
-consent in addition to publication authorization and are excluded from all
-public surfaces without it. Discovered links stay unpublished/unknown-role, link
-conflicts require explicit role-change or rotation actions, role/type changes
-clear publication and contributor consent, and revocation never
-auto-regenerates. A non-contributor managed link recorded or rotated after
-group-level authorization can inherit the group publication flag, but
-contributor publication consent requires its own explicit flag and is not
-transferred silently. Private one-time invitations are never exported or
-logged. Group deletion or dead-link detection does not automatically revoke an
-active managed-link row; review publication authorization explicitly after
-such events. See [Managed invitations](../administration/invitations.md).
+Address and community link operations require explicit admin actions;
+publication requires verified type/role, a joined admin/owner role, operator
+authorization and, for channel contributor links, explicit per-link
+contributor consent. Discovered links stay unpublished, role/type changes clear
+consent, private invitations are never exported/logged, and revocation never
+auto-regenerates. Group deletion/dead-link events do not automatically revoke
+active managed-link rows. See
+[Managed links and invitations](../administration/invitations.md) for the full
+policy and operator workflow.

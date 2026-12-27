@@ -1,6 +1,6 @@
-# Migration to optional PostgreSQL
+# Migrating crawlerbot data to PostgreSQL
 
-## Crawlerbot data (SQLite to PostgreSQL)
+## crawlerbot data (SQLite to PostgreSQL)
 
 SQLite is the default backend; migration to PostgreSQL is optional.
 `migrate_sqlite_to_pg.py` migrates only crawlerbot's own SQLite database. It
@@ -106,7 +106,7 @@ the PostgreSQL driver or connecting to PostgreSQL, but it **still requires a
    identities). See [PostgreSQL](postgresql.md) and the
    [configuration reference](../reference/configuration.md).
 
-## SimpleX Chat / SimpleXMQ internal databases
+## SimpleX Chat/SimpleXMQ internal databases
 
 The pinned upstream snapshots provide `pg2sqlite.py` (PostgreSQL to SQLite)
 but no supported SQLite-to-PostgreSQL identity migration. Therefore
@@ -121,14 +121,15 @@ Options:
   supported way to preserve existing SimpleX identities without an upstream
   migration.
 - Create fresh optional PostgreSQL-backed SimpleX profiles (new identities and
-  addresses) while preserving the old data directories as encrypted backups.
-  Never delete the old data and never run both profiles with the same identity.
+  addresses) while preserving the old data directories as backups stored
+  encrypted. Never delete the old data and never run both profiles with the
+  same identity.
 
 ## Rollback and backups
 
 Back up optional PostgreSQL databases with `pg_dump -Fc`, plus `secrets/` and
-encrypted media; default crawlerbot SQLite and SimpleX CLI SQLite/SQLCipher-capable
-files need their own secret backups (see
+encrypted media; default crawlerbot SQLite files and SimpleX Chat
+SQLCipher-capable SQLite files need their own secret backups (see
 [operations](operations.md#backup-and-restore)).
 
 To roll back a crawlerbot SQLite-to-PostgreSQL migration, point back to the
@@ -138,6 +139,6 @@ SQLite file until the PostgreSQL deployment is validated.
 
 For SimpleX snapshot updates, restore old manifests from `sources/backups/`
 (or Git history) and rebuild/recreate the CLI containers while preserving
-SQLite/SQLCipher files or optional PostgreSQL data; never regenerate
+SQLCipher-capable SQLite stores or optional PostgreSQL data; never regenerate
 identities to roll back. See
 [building SimpleX from pinned sources](../development/building-simplex.md).

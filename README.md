@@ -46,10 +46,10 @@ container image; crawlerbot itself contains no Haskell code.
 | `web-ui` | FastAPI dashboard bound to host loopback (`127.0.0.1:8000`) |
 | `postgres` | Optional PostgreSQL 17 behind Compose profile `postgres`; no published port |
 
-crawlerbot's default database is plain Python `sqlite3` at
-`bot-data/crawler.db`; it does **not** apply application-level SQLCipher
-encryption, so protect that file through host or volume encryption. The
-upstream SimpleX CLI profiles use their SQLCipher-capable SQLite build by
+crawlerbot's default database is plain SQLite via Python's standard `sqlite3`
+module at `bot-data/crawler.db`; it does **not** apply application-level
+SQLCipher encryption, so protect that file through host or volume encryption.
+The upstream SimpleX CLI profiles use their SQLCipher-capable SQLite build by
 default (no passphrase is injected by the entrypoint; at-rest protection still
 depends on host/volume encryption). See
 [docs/architecture/README.md](docs/architecture/README.md) and

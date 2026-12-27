@@ -71,7 +71,8 @@ compatibility.
 
 - Some legacy, less-common bot responses may still be English; new strings must
   be added to all four catalogs, and remaining hard-coded messages should be
-  centralized over time.
+  centralized over time. Static UI labels use `locales/*.json`, and new
+  strings must be added to all four catalogs.
 - The maintenance mode notice prefix and SimpleX bot menu command labels
   registered via `/set bot commands` are currently English. Operator-supplied
   maintenance message files are displayed as configured and are not translated
@@ -79,5 +80,3 @@ compatibility.
 - Many diagnostic logs and dynamic JavaScript labels are hardcoded English;
   some web filters and managed-link controls use `web.*` keys through
   `window.crawlerbotT`, while other dynamic labels still need centralization.
-- Some legacy less-common bot responses may remain English; static UI labels
-  use `locales/*.json`, and new strings must be added to all four catalogs.

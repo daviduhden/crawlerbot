@@ -1,6 +1,7 @@
 # crawlerbot documentation
 
-This directory holds the human documentation for crawlerbot.
+This directory holds the documentation for bot users, operators and
+developers.
 
 ## Start here
 

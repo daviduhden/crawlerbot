@@ -91,15 +91,16 @@ store them encrypted and never commit or log them.
 
 Storage notes:
 
-- crawlerbot's default `bot-data/crawler.db` uses Python `sqlite3` in plain
-  SQLite format; it is **not** application-level SQLCipher-encrypted. Protect
-  it with host disk encryption and strict file permissions.
+- crawlerbot's default `bot-data/crawler.db` is plain SQLite via Python's
+  standard `sqlite3` module; it is **not** application-level SQLCipher-encrypted.
+  Protect it with host disk encryption and strict file permissions.
 - The SimpleX CLI profiles use the upstream SQLCipher-capable SQLite build by
   default; their database files under `simplex-data/` and
   `simplex-data-frontend/` are still secrets and must be backed up and
   protected.
-- Optional PostgreSQL is not SQLCipher-encrypted at rest by default. Use host
-  or volume encryption, encrypted backups and strict network/role isolation.
+- Optional PostgreSQL has no application-level encryption at rest by default.
+  Use host or volume encryption, encrypted backups and strict network/role
+  isolation.
 
 ### What to back up
 
@@ -178,7 +179,7 @@ identity database to "fix" a lock:
   then restore the dumps into the matching databases with `pg_restore` while
   the stack is stopped or clients are quiesced.
 
-SimpleX CLI SQLite/SQLCipher-capable files are not auto-converted to PostgreSQL; see
+SimpleX Chat SQLite/SQLCipher identity stores are not auto-converted to PostgreSQL; see
 [migration](migration.md). Never overwrite or manually convert SimpleX
 identity stores.
 
@@ -226,7 +227,7 @@ stopped until restarted manually. For PostgreSQL-compiled CLI deployments,
 export the matching `SIMPLEX_CLIENT_BACKEND=postgres` and profile/backend
 variables before rebuilding. Roll back by restoring both manifests from
 `sources/backups/` or Git history and rebuilding. The build requires GHC 9.14.2
-and Cabal 3.16.1.0 from the pinned GHCUP metadata. See
+and Cabal 3.16.1.0 from the pinned GHCup metadata. See
 [building SimpleX from pinned sources](../development/building-simplex.md) for
 build details and snapshot policy.
 

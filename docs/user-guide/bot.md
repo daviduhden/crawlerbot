@@ -22,7 +22,7 @@ query grammar, see the [search syntax reference](../reference/search.md).
    or simply as a bare link — to queue it for indexing.
 
 The bot displays community cards with the community type (Group, Channel or
-Community/unknown), name, optional full name and descriptions, discovery date,
+Community (unknown type)), name, optional full name and descriptions, discovery date,
 internal community tag `|#<id>|`, activity in the last 42 hours, member or
 subscriber count when known, and up to 10 operator-authorized public links with
 their join role. Pending or unknown-count communities show `N/A` for

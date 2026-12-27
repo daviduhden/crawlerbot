@@ -31,12 +31,12 @@ mount/environment wiring.
 
 ## Core database
 
-SQLite is the default embedded store. crawlerbot's default `sqlite3` database
-is ordinary SQLite format and **is not application-level SQLCipher-encrypted**;
-the SimpleX CLI profiles use the upstream SQLCipher-capable SQLite build by
-default. Optional PostgreSQL is likewise not SQLCipher-encrypted at rest by
-default. Protect database files and volumes with host/volume encryption and
-owner-only permissions.
+SQLite is the default embedded store. crawlerbot's default database is plain
+SQLite via Python's standard `sqlite3` module and **is not application-level
+SQLCipher-encrypted**; the SimpleX CLI profiles use the upstream
+SQLCipher-capable SQLite build by default. Optional PostgreSQL has no
+application-level encryption at rest by default. Protect database files and
+volumes with host/volume encryption and owner-only permissions.
 
 | Variable | Default | Description |
 |---|---|---|
@@ -89,7 +89,7 @@ automatically; see [PostgreSQL](../administration/postgresql.md) and
 
 SimpleX Chat and SimpleXMQ are built from pinned source snapshots; inspect the
 current validated pair with `./update-simplex.sh --show` or `sources/*.lock`.
-Both require GHC 9.14.2 and Cabal 3.16.1.0 from the pinned GHCUP metadata. See
+Both require GHC 9.14.2 and Cabal 3.16.1.0 from the pinned GHCup metadata. See
 [building SimpleX from pinned sources](../development/building-simplex.md).
 
 ## Bot, privacy and resources

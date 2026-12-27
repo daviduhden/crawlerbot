@@ -1,9 +1,10 @@
 # Installation
 
-crawlerbot runs as a rootless Podman Compose stack. crawlerbot uses plain
-Python `sqlite3` by default (not application-level SQLCipher-encrypted); both
-SimpleX Chat CLI profiles use the upstream SQLCipher-capable SQLite build by
-default. PostgreSQL is optional. SimpleX runtime traffic is Tor-only.
+crawlerbot runs as a rootless Podman Compose stack. crawlerbot uses plain SQLite
+via Python's standard `sqlite3` module by default (not application-level
+SQLCipher-encrypted); both SimpleX Chat CLI profiles use the upstream
+SQLCipher-capable SQLite build by default. PostgreSQL is optional. SimpleX
+runtime traffic is Tor-only.
 
 ## Requirements
 
@@ -32,7 +33,7 @@ default. PostgreSQL is optional. SimpleX runtime traffic is Tor-only.
   substantial CPU, RAM, disk and time for that build; later rebuilds reuse
   layers where possible.
 - Network: `setup.sh` and image builds perform clearnet HTTPS downloads from
-  GitHub, Hackage/Cabal/GHCUP, PyPI and distribution package mirrors (for
+  GitHub, Hackage/Cabal/GHCup, PyPI and distribution package mirrors (for
   example the compatibility check fetches `raw.githubusercontent.com`). This
   build-time activity is separate from runtime policy: SimpleX CLI containers
   are attached only to internal networks and all SimpleX traffic traverses the
