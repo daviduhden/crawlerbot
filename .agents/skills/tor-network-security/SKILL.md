@@ -5,64 +5,91 @@ description: Audit and preserve Tor-only SimpleX networking, DNS isolation, fail
 # Tor network security
 
 ## When to use
-Any change to compose networks, DNS, proxy flags, entrypoint recovery, external
-fetches/notifications or healthchecks.
+Any change to compose networks, DNS, proxy flags, entrypoint recovery,
+external fetches/notifications, healthchecks or Tor configuration.
 
 ## Procedure
-1. Verify only `tor` attaches to `egress`; SimpleX CLIs attach only internal
-   networks; bots share CLI netns; optional PostgreSQL/web networks are internal.
-   `torrc` must bind Socks/DNS only to loopback + static internal addresses
-   (not `0.0.0.0` on egress). The scraper CLI mounts only `bot-data/exports`
-   (handoff/zombie flags), never the full `bot-data` directory; entrypoint
-   passes explicit `--socks-mode always`, `--socks-proxy` and
-   `--smp-proxy-fallback no`, fails closed on missing/invalid compiled backend
-   marker, and uses fail-closed Tor/PostgreSQL gates. `--smp-proxy unprotected`
-   is intentional: with `--socks-mode always` all traffic still uses Tor SOCKS,
-   but SMP proxy indirection is disabled; document any change to proxy flags.
-   All non-Tor services must have no egress attachment/ports; CLI DNS must
-   point only at Tor DNSPort; `check-compose.py` also asserts entrypoint proxy
-   flags and torrc loopback/internal-only bindings/ClientOnly/no ControlPort.
-2. Ensure CLI DNS points to Tor DNSPort and Postgres uses internal IP/static
-   mapping; verify no leak via local resolver.
-3. Entrypoint waits for Tor (and optional PostgreSQL when enabled) and stops
-   the CLI when either is lost; no direct fallback path and no identity
-   regeneration on DB failure. Default store is SQLite/SQLCipher files. Keep
-   CLI commands strictly allowlisted (never expose arbitrary/remote-control
-   commands from chat input) because upstream remote control uses direct/UDP
-   transport outside SOCKS; the internal-network topology remains the final
-   boundary. Incoming file descriptors require a positive bounded size,
-   numeric fileId validation and bounded auto-accept; OSINT temporary media
-   routes are gated on OSINT enabled.
-4. Route non-SimpleX crawler fetches through `net_utils.http_get_via_socks`;
-   document host-side ntfy/proxy and update provenance.
+1. Verify only `tor` attaches to the `egress` network; SimpleX CLIs attach
+   only internal networks; bots share the CLI network namespace as designed;
+   optional PostgreSQL and web networks stay internal. `torrc` must bind
+   Socks/DNS only to loopback plus static internal addresses (never `0.0.0.0`
+   on egress), set `ClientOnly 1`, and configure no `ControlPort`, `ORPort` or
+   exit relay. The scraper CLI mounts only `bot-data/exports` for handoff and
+   zombie flags, never the full `bot-data` directory.
+2. Keep entrypoint fail-closed: pass explicit `--socks-mode always`,
+   `--socks-proxy` and `--smp-proxy-fallback no`; verify the compiled backend
+   marker and fail closed on missing/invalid marker; require PostgreSQL when
+   `SIMPLEX_DB_BACKEND=postgres` with a `postgresql://` DSN and password from
+   a secret file; stop the CLI when Tor or PostgreSQL is lost. `--smp-proxy
+   unprotected` is intentional: with `--socks-mode always` all traffic still
+   uses Tor SOCKS, but SMP proxy indirection is disabled. The entrypoint also
+   passes `--host-mode public`; validate against the pinned CLI that this does
+   not widen the local WebSocket listener beyond loopback (both CLIs and
+   web-ui share the internal `db` network). Tor/PostgreSQL readiness checks are
+   currently TCP probes, not full SOCKS/bootstrap or authenticated DB checks,
+   and Tor-loss reaction requires consecutive checks (~20 s); do not overstate
+   readiness guarantees. Document any proxy flag change;
+   `scripts/ci/check-compose.py` asserts the entrypoint flags,
+   loopback/internal-only Tor binds, `ClientOnly` and absence of
+   `ControlPort`/`ORPort`/`ExitRelay`.
+3. Ensure CLI DNS points only to Tor DNSPort and PostgreSQL uses its internal
+   static IP mapping; never use a local resolver or host networking. Keep
+   PostgreSQL and CLI ports unpublished, and do not disable Tor/PostgreSQL
+   healthchecks or add a direct fallback path. Never regenerate identity on
+   database failure.
+4. Keep CLI commands strictly allowlisted (never expose arbitrary or
+   remote-control commands from chat input) because upstream remote control
+   uses direct/UDP transport outside SOCKS; the internal-network topology
+   remains the final boundary. Incoming file descriptors require positive
+   bounded size, numeric `fileId` validation and bounded auto-accept; OSINT
+   temporary media routes are gated on OSINT enabled.
+5. Route non-SimpleX crawler fetches through
+   `net_utils.http_get_via_socks`. Host-side ntfy/proxy/notification delivery
+   is intentionally outside the container egress path; document that caveat
+   and update provenance when notification paths change.
 
-## Relevant files
+## Relevant files and canonical docs
 `podman-compose.yml`, `entrypoint-cli.sh`, `torrc`, `Dockerfile.tor`,
-`net_utils.py`, `scripts/ci/check-compose.py`, `docs/SECURITY.md`.
+`net_utils.py`, `scripts/ci/check-compose.py`, `tests/test_net_utils.py`.
+
+Read [architecture](../../../docs/architecture/README.md),
+[security overview](../../../docs/security/README.md) and
+[operations](../../../docs/administration/operations.md). See
+[container-hardening](../container-hardening/SKILL.md) for non-network
+isolation.
 
 ## Mandatory requirements and common errors
-No `network_mode: host`, no published CLI/Postgres ports, no hardcoded clearnet
-fallback, no `--smp-proxy-fallback yes`, do not disable Tor health checks. Avoid
-logging private links/addresses.
+No `network_mode: host`, no published CLI/PostgreSQL ports, no hardcoded
+clearnet fallback, no `--smp-proxy-fallback yes` or `--socks-mode onion`, no
+weak DNS resolver, no disabled Tor healthcheck and no logging of private
+links/addresses/secrets. Do not expose remote-control CLI commands to chat
+input and do not bypass external-fetch SOCKS routing.
 
 ## Checks and acceptance
-Static compose assertions, ShellCheck, CI container checks, network
-observability test in disposable CI. Acceptance: no direct SimpleX route when
-Tor is down; DNS resolver is Tor; all services reach only intended networks.
+Static checks per [validation](../../guidelines/validation.md):
+`python3 scripts/ci/check-compose.py podman-compose.yml`,
+`shellcheck -x ./*.sh postgres/init/*.sh scripts/ci/*.sh`, YAML parsing and
+consistency review of `torrc`/entrypoint flags. Manual CI container checks and
+network observability/smoke tests must validate actual routing and startup;
+name those jobs instead of running containers locally. Acceptance: no direct
+SimpleX route when Tor is down, resolver is Tor, and services reach only
+intended internal networks.
 
 ## Limitations
-Actual runtime routing and Tor startup need integration validation. See
-`docs/ARCHITECTURE.md`, `docs/SECURITY.md`.
+Actual runtime routing, Tor bootstrap, DNSPort behavior and PostgreSQL
+failover need integration validation in CI. Static assertions cannot prove no
+kernel-level leak or host-side ntfy exposure; document operational caveats.
+`--host-mode public` WebSocket binding, TCP-only readiness gates and the
+TCP-only Tor healthcheck remain unresolved validation risks.
 
 ## Maintenance & Continuous Learning
-
-Before completing a change in this scope, re-read this skill, the root
-`AGENTS.md` and any affected sibling skills. When compose networks, DNS/proxy flags, entrypoint Tor checks or external fetch/notification paths change, update this skill and `docs/ARCHITECTURE.md`/`docs/SECURITY.md`. Remove stale guidance and
-avoid duplicating rules owned by another skill. Report the reviewed and updated
-instruction files in the final **Agent & Skills Synchronization** summary.
-
-Run `perl scripts/validate-agent-knowledge.pl --scope worktree` for local
-changes or `--scope range --base <base-ref> --head HEAD` for committed ranges.
-The structural validator and its contract tests are shared across repositories;
-semantic relevance still requires review. See
-`docs/agent-knowledge-validation.md`.
+When compose networks, DNS/proxy flags, entrypoint Tor/PostgreSQL gates,
+healthchecks or external fetch/notification paths change, update this skill and
+[architecture](../../../docs/architecture/README.md),
+[security overview](../../../docs/security/README.md) and
+[operations](../../../docs/administration/operations.md); cross-check
+[container-hardening](../container-hardening/SKILL.md). Re-read
+[AGENTS.md](../../../AGENTS.md) first. Run `perl
+scripts/validate-agent-knowledge.pl --scope worktree`, follow
+[knowledge maintenance](../../guidelines/knowledge-maintenance.md), and report
+the **Agent & Skills Synchronization** result.

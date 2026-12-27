@@ -12,8 +12,8 @@ repository's agent instructions, related skills and tests.
 
 ## Run the validator
 
-Requirements: Perl 5.14 or newer (JSON::PP core) and Git. The validator uses only core
-modules. Run it from inside the repository worktree:
+Requirements: Perl 5.14 or newer (JSON::PP core) and Git. The validator uses
+only core modules. Run it from inside the repository worktree:
 
 ```sh
 perl scripts/validate-agent-knowledge.pl --help
@@ -22,8 +22,14 @@ perl scripts/validate-agent-knowledge.pl \
   --scope range --base BASE_REF --head HEAD_REF
 perl scripts/validate-agent-knowledge.pl \
   --scope range --base BASE_REF --head HEAD_REF --format json
-prove tests/agent_knowledge_validator/test_validator.pl
 ```
+
+The repository's manual Agent Knowledge Validation workflow also runs the
+canonical black-box suite `prove
+tests/agent_knowledge_validator/test_validator.pl`; do not run the contract
+tests locally during static work. See
+[knowledge-maintenance.md](guidelines/knowledge-maintenance.md) and
+[AGENTS.md](../AGENTS.md) for the repository workflow.
 
 `worktree` includes staged and unstaged tracked changes, untracked non-ignored
 files, renames, and deletions. `range` compares the merge base of `BASE_REF`
@@ -100,9 +106,14 @@ version update and compatibility review.
   from 1 to 1000; the shared minimum of 24 alphanumeric changed characters
   still applies.
 
-Configuration cannot execute commands, define arbitrary code, or disable
-AK002, AK003, AK004, AK005, or AK006. Unknown keys, absolute paths, parent
-traversals, and incompatible contract versions fail with exit code `2`.
+This repository's configuration sets
+`contract_version = "1.0.0"` and
+`instruction_globs = [".agents/README.md", ".agents/guidelines/*.md"]`, so
+the routing index and guidelines are recognized instruction files subject to
+the same structure, link and change rules. It sets none of the other optional
+settings. Configuration cannot execute commands, define arbitrary code, or
+disable AK002, AK003, AK004, AK005, or AK006. Unknown keys, absolute paths,
+parent traversals, and incompatible contract versions fail with exit code `2`.
 
 ## Extending and replicating the contract
 
@@ -114,7 +125,8 @@ normal way to add deterministic constraints. If a distinct extension needs
 code, give it a stable identifier outside `AK001`–`AK006`, document why it
 cannot be expressed by the shared configuration, and add equivalent tests.
 
-Before changing the contract, update this document, `AGENTS.md`, related
-skills, tests, and each adopted repository's CI invocation. Run the test suite
-and both documented CLI modes. Never auto-edit instruction files to satisfy
-the gate.
+Before changing the contract, update this document,
+[AGENTS.md](../AGENTS.md), related skills, tests, and each adopted
+repository's CI invocation. Run both documented CLI modes and the contract
+suite in the manual validation workflow. Never auto-edit instruction files to
+satisfy the gate.

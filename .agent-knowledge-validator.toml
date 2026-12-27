@@ -1,0 +1,3 @@
+[validator]
+contract_version = "1.0.0"
+instruction_globs = [".agents/README.md", ".agents/guidelines/*.md"]

@@ -1,81 +1,111 @@
 ---
 name: invitation-management
-description: Implement and review permanent SimpleX addresses and authorized reusable group links without fabricating protocol links.
+description: Implement and review permanent SimpleX addresses and authorized reusable group or channel links without fabricating protocol links.
 ---
-# Invitation management
+# Invitation and managed-link management
 
 ## When to use
-Work on `/requestlink`, address export/QR, managed group links, revocation or
-publication authorization.
+Work on `/requestlink`, address export/QR, managed group/channel links,
+publication authorization, link rotation, revocation or discovery provenance.
 
 ## Procedure
 1. Use only official SimpleX CLI operations: `/_show_address`, `/_address`,
    `/_delete_address`, `/_get link #gid`, `/_create link #gid [role]`,
-   `/_set link role #gid <role>`, `/_delete link #gid`.
-2. Persist metadata in `managed_links` and validate type/role/publication via
-   `community_model.py`; queue explicit actions in `managed_link_actions`;
-   record operator authorization in `managed_group_publications` and per-link
-   publication/contributor flags.
-3. Verify admin/owner role, known community type and publication_authorized
-   before creating a link; rely on CLI role enforcement too. Never treat
-   membership as consent.
-4. Enforce the role matrix: group default `member` (`member`/`observer`);
-   channel default `observer` (`observer`/`contributor`, mapping contributor
-   to CLI role `member`, validated against returned `acceptMemberRole`).
-   Channel contributor publication requires BOTH publication_authorized and
-   `contributor_publication_authorized`; otherwise exclude it from search,
-   notifications, rankings, exports, APIs and QR.
+   `/_set link role #gid <role>`, `/_delete link #gid`. Never fabricate
+   protocol links or private invitations.
+2. Persist metadata in `managed_links`, validate type/role/publication with
+   `community_model.py`, queue explicit asynchronous operations in
+   `managed_link_actions`, and record operator authorization in
+   `managed_group_publications` plus per-link publication/contributor flags.
+   Keep operations idempotent and audit-friendly.
+3. Verify admin/owner role, known community type and
+   `publication_authorized` before creating or publishing a link; rely on CLI
+   role enforcement too. Membership never implies publication consent.
+4. Enforce the role matrix: groups default to `member` (`member`/`observer`);
+   channels default to `observer` (`observer`/`contributor`, mapping
+   contributor to CLI role `member`, validated against returned
+   `acceptMemberRole`). Channel contributor publication requires BOTH
+   `publication_authorized` and `contributor_publication_authorized`; otherwise
+   exclude the link from search, notifications, rankings, exports, public APIs
+   and QR. Channel links use `/c#`; unknown communities never auto-publish.
 5. Only links with `verification_state='verified'` may be publicly visible;
-   unknown/link_format/revoked/absent states stay private. Role or community-type
-   changes and group-level publication withdrawal clear publication and
-   contributor consent and require explicit re-authorization for the new
-   role/link (re-authorizing a group never resurrects withdrawn contributor
-   consent). Revocation clears publication flags. Discovered links require
-   valid format and stay unpublished even after group authorization; managed
-   authorization updates must not publish discovered/revoked rows.
-6. Discovered links are stored `provenance='discovered'`,
+   unknown, `link_format`, revoked and absent states stay private. Role or
+   community-type changes and group-level publication withdrawal clear
+   publication and contributor consent and require explicit re-authorization
+   for the new role/link (re-authorizing a group never resurrects withdrawn
+   contributor consent). Revocation clears publication flags. Discovered links
+   require valid format and stay unpublished even after group authorization;
+   managed authorization updates must not publish discovered or revoked rows.
+6. Store discovered links as `provenance='discovered'`,
    `publication_authorized=0`, `join_role='unknown'`; never auto-publish them.
-   Never replace/revoke silently: raise `GroupLinkConflictError` on a different
-   active managed link and offer explicit `set_group_link_role` or destructive
-   `rotate_group_link` (verify delete before create, revoke old row for audit).
-   Never transfer consent across links or community type changes; reconciliation
-   clears consent.
-7. Detect absent/revoked links and mark state revoked; never auto-regenerate.
-8. On startup recover existing address; create only on explicit no-address
-   response. Never create identity/address on timeout/database outage.
+   Enforce one active managed link per identity/community in application logic:
+   raise `GroupLinkConflictError` for a different active managed link and
+   require explicit `set_group_link_role` or destructive `rotate_group_link`
+   (verify delete before create and revoke old row for audit). Role/type
+   changes and group-level withdrawal clear publication/contributor consent;
+   a non-contributor link recorded/rotated after active group-level
+   publication authorization can inherit that group flag, but contributor
+   publication consent requires its own explicit flag and is never inherited
+   silently. Do not silently replace, revoke or re-publish.
+7. Detect absent/revoked links and mark their state revoked; never
+   auto-regenerate. On startup recover an existing address; create an identity
+   or address only on an explicit no-address response, never on timeout or
+   database outage. Known implementation gap: group deletion/dead-link
+   detection does not currently auto-revoke active `managed_links` rows, and
+   revoking a group link updates active rows without filtering provenance;
+   review operator authorization explicitly after such events.
+8. Keep schema contract and migrations aligned: current community type, role,
+   provenance, verification/availability/contributor consent columns come from
+   `migrations/postgres/` versioned migrations and `schema_contract.py`
+   mirrored in SQLite startup migrations. Do not rely on stale numbered
+   migration globs or edit applied migrations; add a new versioned migration
+   and update `schema_contract.py` together.
 
-## Relevant files
+## Relevant files and canonical docs
 `community_model.py`, `managed_links.py`, `bot.py` (`initialize`,
-`managed_link_worker`, `_execute_managed_action`, search/formatting commands),
+`managed_link_worker`, managed action execution, search/formatting commands),
 `web_ui.py` (`/api/address`, `/api/managed-links`, `/api/groups`),
-`migrations/postgres/004_*`, `migrations/postgres/005_*`,
-`tests/test_managed_links.py`, `tests/test_community_model.py`,
-`docs/INVITATIONS.md`.
+`migrations/postgres/`, `schema_contract.py`, `tests/test_managed_links.py`,
+`tests/test_community_model.py`.
+
+Read [invitations](../../../docs/administration/invitations.md),
+[architecture](../../../docs/architecture/README.md) and
+[security overview](../../../docs/security/README.md). See
+[maintain-postgresql](../maintain-postgresql/SKILL.md) for schema details and
+[maintain-search](../maintain-search/SKILL.md) for public-link filtering.
 
 ## Mandatory requirements and common errors
-No synthetic links, no private one-time invites in storage/export/logs, no
-permission bypass, no automatic re-creation after revocation. Do not log full
-links or store them in action results.
+No synthetic links, no private one-time invitations in storage/exports/logs,
+no permission bypass, no automatic re-creation after revocation, no logging
+full links or storing them in action results, and no publication of
+discovered/revoked/unauthorized contributor links. Never create an
+identity/address on transient failure and never transfer consent between
+links or community types.
 
 ## Checks and acceptance
-Tests (executed only in future manual CI) for parsing/persistence/actions, permission cases, revocation;
-i18n strings for all locales; UI/API require auth/CSRF. Acceptance: idempotent
-duplicate prevention, explicit authorization required, stable address across
-restarts.
+Do not run tests locally. Prepare coverage for manual CI (`unit-tests`,
+`postgres-integration`, `simplex-integration`, `simplex-integration-postgres`,
+`containers`) covering parsing/persistence/actions, permission cases,
+revocation, conflict/rotation, consent clearing and migration schema parity.
+Add i18n strings to all four catalogs with matching placeholders; UI/API
+changes require auth/CSRF review. Acceptance: idempotent duplicate prevention,
+explicit authorization/consent required, stable address across restarts and
+clean CLI integration validation.
 
 ## Limitations
-Exact CLI JSON shapes must be validated against the pinned SimpleX version in
-CI/integration. See `docs/INVITATIONS.md`.
+Exact CLI JSON shapes and command behavior must be validated against the
+pinned SimpleX version in CI/integration. Static review cannot prove runtime
+reconciliation, role enforcement or address persistence.
 
 ## Maintenance & Continuous Learning
-
-Before completing a change in this scope, re-read this skill, the root
-`AGENTS.md` and any affected sibling skills. When official SimpleX address/group-link commands, authorization states or export fields change, update this skill together with `docs/INVITATIONS.md` and tests. Remove stale guidance and
-avoid duplicating rules owned by another skill. Report the reviewed and updated
-instruction files in the final **Agent & Skills Synchronization** summary.
-
-Run `perl scripts/validate-agent-knowledge.pl --scope worktree` for local
-changes or `--scope range --base <base-ref> --head HEAD` for committed ranges.
-The structural validator and its contract tests are shared across repositories;
-semantic relevance still requires review. See
-`docs/agent-knowledge-validation.md`.
+When official SimpleX address/link commands, authorization states, role
+matrix, publication/contributor consent or export fields change, update this
+skill together with
+[invitations.md](../../../docs/administration/invitations.md),
+[architecture](../../../docs/architecture/README.md),
+[security overview](../../../docs/security/README.md),
+[schema contract docs](../../../docs/reference/database-schema.md) and tests.
+Re-read [AGENTS.md](../../../AGENTS.md) first. Run `perl
+scripts/validate-agent-knowledge.pl --scope worktree`, follow
+[knowledge maintenance](../../guidelines/knowledge-maintenance.md), and report
+the **Agent & Skills Synchronization** result.
