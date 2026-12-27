@@ -52,8 +52,10 @@ required.
   on PostgreSQL; critical group-link submission/upsert paths are wrapped);
   migrations are versioned in `migrations/postgres/`, applied
   atomically per file under a session advisory lock. `executemany` batches omit
-  `RETURNING id`. PostgreSQL queries avoid SQLite-only `date()`/`HAVING` aliases
-  and backend-specific CASTs.
+  `RETURNING id`. PostgreSQL queries avoid SQLite-only `date()`/`HAVING` aliases,
+  double-quoted string literals and rely on parameterized casts only where
+  explicitly written (avoid casting nonnumeric values); `LIKE` case behavior is
+  handled explicitly via `lower(...)` where needed.
 - `migrations/postgres/001` defines crawlerbot tables; `002` managed links and
   language preference; `003` SQLite-compatible UTC `datetime()/strftime()`
   functions; `004` managed-link actions and group publication authorization;
@@ -62,7 +64,10 @@ required.
   catalog composite indexes. Shared SQLite compatibility DDL and the required
   schema-column contract live in `schema_contract.py` (validated at bot init
   and PostgreSQL integration tests); `community_search.py` and `link_utils.py`
-  isolate pure search/link logic shared by bot/web.
+  isolate pure search/link logic shared by bot/web. Search treats quoted
+  phrases as atomic AND terms, strips flags only outside quotes, bounds nested
+  parentheses and applies NFKD normalization; public catalog paths exclude
+  hidden, banned/dont_join, deleted and duplicate groups.
 - SQLite/SQLCipher is the default (`CRAWLER_DB_BACKEND=sqlite`); PostgreSQL is
   optional (`CRAWLER_DB_BACKEND=postgres`, Compose profile `postgres`).
 - SimpleX Chat/SimpleXMQ manage their own SQLite/SQLCipher files or optional
@@ -71,7 +76,10 @@ required.
   recovery then relies on official CLI APIs/events. CLI commands follow pinned
   snapshot syntax (`/_delete item ... internal`, `/_join #gid`, structured
   `/_send` JSON); worker factories cover frontend catch-up and scraper
-  index/captcha/repair backfill without duplicate concurrent writers.
+  index/captcha/repair backfill without duplicate concurrent writers. Source
+  preparation uses strict clean trees with SHA-256 fingerprints and no upstream
+  patches currently; `update-simplex.yml` validates candidate pairs through the
+  reusable CI workflow before its separate publish job updates lock files.
 
 ## Communities, search and presentation
 

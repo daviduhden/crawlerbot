@@ -22,16 +22,18 @@ Guarantees by construction/static review:
   compiled client-store marker and rejects passwords embedded in the DSN (use
   `SIMPLEX_DB_PASSWORD_FILE`). The scraper CLI mounts only `bot-data/exports`
   for handoff/zombie flags, not full bot-data.
-- CLI command syntax matches the pinned SimpleX 7.2 snapshots (`simplex-chat`
-  `34fd54c` / `simplexmq` `2e8255e`, structured `/_delete item`, `/_join
-  #<gid>`, `/_create user` NewUser JSON, `/_send ... json`). Unknown
-  events/malformed payloads are ignored defensively; role changes only apply
-  when the event member matches the bot's stored member id. The pinned
-  upstream line builds with GHC 9.14.2/Cabal 3.16.1.0 and updates TLS/crypto
-  dependencies (tls 2.6, crypton/x509 2.3/1.11, TLS 1.3 group selection,
-  TCP_NODELAY behavior and libntruprime sntrup761 post-quantum cryptography); it
-  does not add a clearnet route, and crawlerbot keeps
-  every SimpleX connection behind Tor.
+- CLI command syntax matches the pinned SimpleX 7.2 snapshots recorded in
+  `sources/*.lock` (structured `/_delete item`, `/_join #<gid>`, `/_create
+  user` NewUser JSON, `/_send ... json`). Unknown events/malformed payloads are
+  ignored defensively; role changes only apply when the event member matches
+  the bot's stored member id. Locks carry SHA-256 fingerprints of upstream build
+  metadata and are updated only after the reusable CI matrix validates one
+  candidate pair. The pinned upstream line builds with GHC 9.14.2/Cabal
+  3.16.1.0 and keeps every SimpleX connection behind Tor; `--smp-proxy
+  unprotected` is used intentionally with `--socks-mode always` so traffic
+  still uses Tor SOCKS (it only disables SMP proxy indirection). Remote-control
+  commands are never exposed through crawlerbot's allowlisted CLI commands;
+  the internal-network topology remains the final boundary.
 - Web dashboard binds host loopback only, validates the `Host` header against
   explicit allowed hostnames (`WEBUI_ALLOWED_HOSTS`, default loopback) to block
   DNS rebinding, denies non-loopback without password (fail-closed), and
@@ -109,16 +111,23 @@ Repository security features verified through the GitHub API:
   JavaScript/TypeScript, and Python (weekly schedule plus repository events);
   do not add an advanced CodeQL workflow alongside active default setup.
 - Default `GITHUB_TOKEN` permissions are read-only, and workflow approvals for
-  pull request reviews are disabled.
+  pull request reviews are disabled. Repository workflow policy has two narrow
+  exceptions: `update-simplex.yml` is scheduled weekly plus manual and its
+  `publish` job alone receives job-scoped `contents: write` after all read-only
+  validation jobs succeed; `ci.yml` may be called via `workflow_call`. All
+  other workflows remain `workflow_dispatch` only; no push or pull_request
+  triggers are used.
 - Dependabot version updates live in `.github/dependabot.yml` for `pip`,
   `github-actions`, and `docker`: minor/patch updates are grouped, major
   updates stay separate, and no license policy is imposed. Python dependencies
   are pinned directly without a lockfile, so the GitHub dependency graph/SBOM
   covers direct Python pins and workflow actions while the manual CI
   `pip-audit` step resolves and audits the Python tree including transitive
-  dependencies. SimpleX source commits are custom immutable pins managed by
-  `update-simplex.sh`; the PostgreSQL image digest in `podman-compose.yml` is
-  not matched by Dependabot's Docker Compose detector and is reviewed manually.
+  dependencies. SimpleX source commits are custom immutable pins with SHA-256
+  build-file fingerprints managed by `update-simplex.sh` and the
+  `update-simplex` workflow; the PostgreSQL image digest in `podman-compose.yml`
+  is not matched by Dependabot's Docker Compose detector and is reviewed
+  manually.
 - Manual-only security workflows: `.github/workflows/dependency-review.yml`
   reviews dependency changes between supplied refs, and
   `.github/workflows/security-analysis.yml` uploads ShellCheck and Hadolint
@@ -153,15 +162,16 @@ CI artifacts are short-lived internal handoffs. If publishing is added later,
 use `actions/attest` with scoped `id-token: write` and `attestations: write`
 plus an SBOM/checksum workflow, subject to owner authorization. OIDC cloud
 deployment is not used by this project. OpenSSF Scorecard is not added because
-its typical automatic triggers conflict with the repository's manual-only
-workflow policy and it would add an external service/workflow dependency; the
-purpose-built checks in `check-github-security.py` enforce the local policy.
+its typical automatic triggers conflict with the repository's reviewed
+workflow-trigger policy and it would add an external service/workflow
+dependency; the purpose-built checks in `check-github-security.py` enforce the
+local policy.
 
 ## Observations and residual risks
 
 Static checks cannot prove SQLite/SQLCipher, optional PostgreSQL, SimpleX or
-container runtime behavior; future manually dispatched CI runs must perform
-integration and smoke tests for both bot backends and both SimpleX client
-builds (`sqlite` and `postgres`). Do not run test suites locally. Review
+container runtime behavior; CI runs (manually dispatched or the scheduled/manual
+update-simplex validation matrix) must perform integration and smoke tests for
+both bot backends and both SimpleX client builds (`sqlite` and `postgres`). Do not run test suites locally. Review
 `docs/PRIVACY.md`,
 `.agents/skills/tor-network-security/SKILL.md` and `AGENTS.md` before changes.

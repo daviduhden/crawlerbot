@@ -4,15 +4,19 @@
 
 - Public community metadata: group/channel type, names, descriptions,
   member/subscriber counts when known, activity counts and authorized public
-  links with explicit join role — indexed for catalog search. Discovered and
+  links with explicit join role — indexed for catalog search. Hidden,
+  banned/dont_join, deleted and duplicate groups are excluded from public
+  search/browse, `/searchlink`, notifications and exports (administrators can
+  still inspect them with explicit dashboard filters). Discovered and
   unpublished links stay internal; channel contributor links additionally need
   explicit contributor publication consent before any public surface.
 - Private group information, one-time invite links, DMs and member rosters are
   not treated as public authorization. DMs retained for bounded period;
   full member indexing is opt-in OSINT only. Contact profile image data URIs
   are not stored in `contacts.image` (only bounded avatar files); ignored
-  contacts receive no bot replies; member endpoints are gated on
-  `OSINT_ENABLED`. Received media copies and captcha captures follow
+  contacts receive no bot replies; member endpoints and OSINT temporary image
+  routes are gated on `OSINT_ENABLED`. Received media copies and captcha
+  captures follow
   `MEDIA_RETENTION_DAYS`/`CAPTCHA_RETENTION_DAYS`; temporary exports/source
   archives follow `EXPORT_MAX_AGE_HOURS`, and cached member avatar files follow
   `OSINT_RETENTION_DAYS` when OSINT is enabled. Legacy `contacts.image` data

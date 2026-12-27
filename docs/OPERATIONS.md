@@ -42,16 +42,20 @@ building/starting; existing SQLite identities are not converted automatically.
 ./update-simplex.sh --build      # rebuild images + recreate CLI pair safely
 ```
 
-The current manifests track upstream `master`: simplex-chat commit
-`34fd54c19deff8318c51cdfa7123566499aec89c` paired with simplexmq commit
-`2e8255ea5c73d23e59393596f352080a0804cb82` (GHC 9.14.2 line).
-Source builds require GHC 9.14.2 and Cabal 3.16.1.0 (GHCUP metadata is pinned
-in `Dockerfile.simplex-cli` and CI). `--update` preserves backups in
-`sources/backups/` and refuses pairs where simplex-chat's `cabal.project` does
-not pin the selected simplexmq commit. `--build` stops bots,
-recreates only CLI containers, waits for ports and restarts bots; SQLite files,
-optional PostgreSQL data and identity data are never removed. Roll back by
-restoring manifests from `sources/backups/` and rebuilding.
+The current manifests track upstream `master` and pair simplexmq exactly with
+the commit pinned by simplex-chat's `cabal.project`; use
+`./update-simplex.sh --show` for the current commits, versions and SHA-256
+fingerprints. Source builds require GHC 9.14.2 and Cabal 3.16.1.0 (GHCUP
+metadata is pinned in `Dockerfile.simplex-cli` and CI). `--update` preserves
+backups in `sources/backups/`, refuses incompatible pairs, and is a no-op for an
+unchanged validated pair. `--build` stops bots, recreates only CLI containers,
+waits for ports and restarts bots; SQLite files, optional PostgreSQL data and
+identity data are never removed. Roll back by restoring manifests from
+`sources/backups/` or Git history and rebuilding. The scheduled/manual
+`update-simplex.yml` workflow resolves and validates candidates read-only and
+only publishes lock changes after every reusable CI job succeeds; failed runs
+leave the last validated pair intact. Audit or regenerate patches per
+`patches/*/README.md`; no patches are currently needed.
 
 ## Backup and restore
 

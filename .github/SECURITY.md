@@ -9,7 +9,8 @@ forks, and downstream modifications are not separately maintained.
 The scope includes the crawlerbot Python application, migrations, Dockerfiles,
 Podman Compose topology, helper scripts, and GitHub Actions workflows in this
 repository. SimpleX Chat and SimpleXMQ are pinned to compatible immutable
-commits in `sources/*.lock` and updated only through `update-simplex.sh`.
+commits in `sources/*.lock` with SHA-256 build-file fingerprints, updated only
+through `update-simplex.sh` or the validated `update-simplex.yml` workflow.
 
 ## Reporting a vulnerability
 
@@ -93,6 +94,8 @@ authorization from the repository owner.
   comments; Dependabot updates them without switching to mutable tags.
 - Container base images are pinned by digest in the Dockerfiles.
 - SimpleX Chat and SimpleXMQ commits are immutable, compatibility-checked pins;
-  review and update them through `update-simplex.sh` and manual CI only.
+  review and update them through `update-simplex.sh` or the scheduled/manual
+  `update-simplex.yml` workflow, which validates the full reusable CI matrix and
+  publishes locks only from its separate least-privilege job.
 - Do not suppress or ignore dependency or static-analysis findings without a
   documented technical justification.

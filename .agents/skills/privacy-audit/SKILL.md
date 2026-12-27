@@ -19,11 +19,17 @@ member indexing or notification features.
    publication_authorized. Channel contributor links additionally require
    contributor_publication_authorized; discovered/private/revoked links and
    unauthorized contributor links must stay out of search results,
-   notifications, rankings, exports and public APIs/QR. Notifications require
-   a matching authorized public link and per-community deduplication; never
-   include DM/SimpleX DBs/tokens.
+   notifications, rankings, exports and public APIs/QR. Banned/dont_join,
+   hidden, deleted and duplicate groups are excluded from public search,
+   browse, `/searchlink`, notifications and exports; admin filters may still
+   inspect them explicitly. Notifications require a matching authorized public
+   link and per-community deduplication; never include DM/SimpleX DBs/tokens.
+   Never log remote file names/captions/paths or raw CLI error payloads; redact
+   before truncating and gate OSINT temporary media routes on OSINT enabled.
 4. Enforce retention (`DM_RETENTION_DAYS`, `OSINT_RETENTION_DAYS`,
    `EXPORT_MAX_AGE_HOURS`, `MEDIA_RETENTION_DAYS`, `CAPTCHA_RETENTION_DAYS`) and
+   validate incoming media/file descriptors are bounded, numeric-token checked
+   and logged without filenames; and
    subscription deletion (`/notify off all`); OSINT retention pruning must run
    even when collection is later disabled so old member data does not persist. Do not answer ignored contacts;
    gate member endpoints on `OSINT_ENABLED`; validate `/source` archives exclude

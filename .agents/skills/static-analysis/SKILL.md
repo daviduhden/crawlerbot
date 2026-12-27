@@ -13,10 +13,13 @@ preparing validation for reviewers.
    unrelated work.
 2. Run `validate-shell .` and `validate-python .` (or Ruff/ShellCheck
    equivalents including `ruff format --check`), `python -m py_compile`, YAML
-   parsing, `i18n.validate_catalogs()`, `scripts/ci/check-compose.py` and
-   `scripts/ci/verify-sources.py` where lock manifests apply. Do not execute
-   test suites locally; static tools must not write runtime artifacts into
-   tracked paths.
+   parsing, `i18n.validate_catalogs()`, `scripts/ci/check-compose.py`,
+   `scripts/ci/check-github-security.py`,
+   `scripts/ci/simplex_sources.py validate` and `scripts/ci/verify-sources.py`
+   (three positional args for pin mode; all four integrity flags together for
+   full mode) against fetched metadata where lock manifests apply. Do not execute test
+   suites locally; static tools must not write runtime artifacts into tracked
+   paths.
 3. Review WARNING/ERROR output; fix root causes; do not add blanket ignores
    without documenting why.
 4. For upstream checks use `mktemp -d`; never compile locally unless authorized,
@@ -37,9 +40,10 @@ higher.
 
 ## Mandatory requirements and common errors
 All test execution (unit, integration, regression, smoke and container tests)
-is delegated to future manually dispatched CI runs. Do not run test suites
-locally or execute dynamic migrations during a static-audit task; do not claim
-test execution results. Static validators may be run locally as described
+is delegated to manually dispatched CI runs or the scheduled/manual
+update-simplex validation matrix. Do not run test suites locally or execute
+dynamic migrations during a static-audit task; do not claim test execution
+results. Static validators may be run locally as described
 above. Avoid silencing real security findings, `except: pass` in new code, or
 disabling fail-closed checks.
 
@@ -49,8 +53,8 @@ pass. Acceptance: clean static report with residual risks documented.
 
 ## Limitations
 Static analysis cannot prove SimpleX runtime/API compatibility, PostgreSQL
-semantics or container isolation; future manual CI runs must perform test and
-runtime validation.
+semantics or container isolation; CI runs (manual or scheduled update-simplex)
+must perform test and runtime validation.
 
 ## Maintenance & Continuous Learning
 

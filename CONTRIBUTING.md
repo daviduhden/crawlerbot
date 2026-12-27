@@ -42,9 +42,11 @@ Describe the existing behavior, the intended result, and any compatibility,
 privacy, security, migration, or recovery implications. Keep changes small
 and reviewable. Preserve Tor-only SimpleX networking, SQLite/SQLCipher as the
 default backend, the optional PostgreSQL path, and the explicit managed-link
-and public-export policies. Keep workflows manual-only (`workflow_dispatch`
-as the sole trigger), actions pinned to immutable commits, and CI permissions
-read-only.
+and public-export policies. Keep `agent-knowledge-validation`,
+`dependency-review` and `security-analysis` manual-only (`workflow_dispatch`
+sole trigger), keep `update-simplex.yml`'s scheduled candidate validation
+read-only with a separate publish job after all checks pass, pin actions to
+immutable commits, and keep top-level CI permissions read-only.
 
 ## Validate changes
 
@@ -56,12 +58,15 @@ including Ruff, Python bytecode compilation, catalog validation, Compose
 topology checks, ShellCheck, Hadolint, YAML parsing,
 `scripts/ci/check-github-security.py`, and `actionlint` when available. Do not
 run unit, integration, regression, smoke, or container tests locally; prepare
-the coverage and report which manually dispatched `ci` job must validate the
-change (`quality`, `unit-tests`, `postgres-integration`, `build-simplex`,
-`simplex-integration`, `simplex-integration-postgres`, or `containers`).
+the coverage and report which CI job must validate the change (`quality`,
+`unit-tests`, `postgres-integration`, `build-simplex`,
+`simplex-integration`, `simplex-integration-postgres`, or `containers`) in a
+manually dispatched run or the scheduled/manual update-simplex validation
+matrix.
 Never trigger a workflow from an automated static review. The manual-only
 `dependency-review` and `security-analysis` workflows are supplemental GitHub
-security checks and must not gain automatic triggers.
+security checks and must not gain automatic triggers; the scheduled
+`update-simplex` workflow is the only authorized automatic workflow.
 
 When behavior, procedures, paths, or validation rules change, update the
 applicable `AGENTS.md` or `.agents/skills/*/SKILL.md` knowledge and run:

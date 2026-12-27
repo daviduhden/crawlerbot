@@ -50,8 +50,11 @@ tables; `executemany` omits `RETURNING id`). Multi-statement writes use
 003 defines UTC `datetime()`/`strftime()` compatibility functions. Migrations
 are versioned, non-destructive, applied per file atomically (file statements
 plus schema_migrations record) under `pg_advisory_lock(hashtext('crawlerbot_migrations'))`.
-Queries avoid SQLite-only `date()`/HAVING aliases and string-to-int CASTs;
-group-graph and rank queries use backend-neutral subqueries. Migration `005`
+Queries avoid SQLite-only `date()`/HAVING aliases, double-quoted string
+literals and unsafe string-to-int CASTs; `LIKE` comparisons needing SQLite
+case-insensitivity use `lower(...)`, and explicit casts are limited to
+validated numeric/identifier paths. Group-graph and rank queries use
+backend-neutral subqueries. Migration `005`
 adds community type and member-count-known columns to `groups`, join role/
 provenance/verification/availability/contributor consent to `managed_links`,
 role/consent columns to `managed_link_actions`, and replaces the single-active-
@@ -73,22 +76,21 @@ semantics and remain bounded/parameterized.
 
 ## Upstream SimpleX support
 
-At pinned snapshots (GHC 9.14.2 / Cabal 3.16.1.0 line):
-- SimpleX Chat commit `34fd54c19deff8318c51cdfa7123566499aec89c` (v7.2.0.0,
-  branch `master`) has compile-time flag `client_postgres`. Default builds
-  select SQLite/SQLCipher (no flag); optional PostgreSQL builds use
-  `SIMPLEX_CLIENT_BACKEND=postgres` with
+At the pinned snapshots (GHC 9.14.2 / Cabal 3.16.1.0 line; inspect
+`sources/*.lock` or `./update-simplex.sh --show` for exact commits):
+- SimpleX Chat (branch `master`) has compile-time flag `client_postgres`.
+  Default builds select SQLite/SQLCipher (no flag); optional PostgreSQL builds
+  use `SIMPLEX_CLIENT_BACKEND=postgres` with
   `--constraint 'simplexmq +client_postgres' --constraint 'simplex-chat +client_postgres'`,
   CLI `-d postgresql://...`, `--schema-prefix`, `--pool-size`,
   `--create-schema`.
-- SimpleXMQ commit `2e8255ea5c73d23e59393596f352080a0804cb82` (v7.2.0.0,
-  GHC 9.14.2-only build) has `client_postgres` (used by Chat) and
+- SimpleXMQ (GHC 9.14.2-only build) has `client_postgres` (used by Chat) and
   `server_postgres` (smp-server/xftp). Its `cabal.project` pins
   simplex-chat/postgresql-simple `b82b7742b052d6a8588e03552f35e6d32a6e6d5d`
   so `postgresql-simple ==0.7.*` resolves with GHC 9.14 base 4.22 bounds.
   crawlerbot does not deploy SMP/XFTP; CI builds smp-server with
-  `+server_postgres` to verify upstream support. The manual CI matrix builds
-  both SQLite/SQLCipher and optional PostgreSQL client stores and smoke-tests
+  `+server_postgres` to verify upstream support. CI builds both
+  SQLite/SQLCipher and optional PostgreSQL client stores and smoke-tests
   identity persistence for each (`simplex-integration` and
   `simplex-integration-postgres`).
 - SimpleX Chat's `cabal.project` pins that exact simplexmq commit; do not
@@ -99,9 +101,15 @@ At pinned snapshots (GHC 9.14.2 / Cabal 3.16.1.0 line):
 
 Use `migrate_sqlite_to_pg.py` for optional migration of crawlerbot's own
 SQLite DB (dry-run first; percent-encoded read-only source URI; session
-advisory lock for the whole copy; idempotent ON CONFLICT DO NOTHING; per-batch
-transactions; sequences; count verification; optional password from
-`CRAWLER_DB_PASSWORD_FILE`; `--verify-only` is read-only).
+advisory lock for the whole copy; idempotent ON CONFLICT DO NOTHING except the
+seeded `stats` row which is updated from source values; per-batch
+transactions; sequence advancement; count verification; optional password from
+`CRAWLER_DB_PASSWORD_FILE`; `--verify-only` is read-only). Count verification is
+not a content/checksum or type-compatibility proof; check reports carefully.
+SQLite double-quoted string literals are invalid PostgreSQL identifiers;
+always use single-quoted SQL literals. `LIKE` is case-sensitive on PostgreSQL
+(use `lower(...)` where SQLite case-insensitive behavior is required), and
+read-modify-write invariants need explicit transactions/locks.
 No official SQLite->PostgreSQL migration exists upstream for SimpleX Chat
 identity SQLite stores (upstream only provides pg2sqlite); do not convert them
 manually. PostgreSQL does not provide SQLCipher-equivalent application-level

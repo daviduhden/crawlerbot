@@ -43,12 +43,18 @@ reviewing GitHub-native security features.
 5. Keep dependency review manual-only: `dependency-review.yml` uses
    `workflow_dispatch` with explicit `base-ref`/`head-ref` inputs and no
    automatic PR/schedule triggers, no license policy, and least privilege.
-   GitHub Actions workflows must keep `workflow_dispatch` as the sole trigger,
-   pin external actions to full commit SHAs with version comments (use the
+   GitHub Actions workflows must remain `workflow_dispatch` only except for
+   two narrowly scoped, validated exceptions: `update-simplex.yml` (weekly
+   `schedule` + `workflow_dispatch`; only its `publish` job receives
+   job-scoped `contents: write` after all read-only validation jobs succeed)
+   and `ci.yml`, which may expose `workflow_call` for that reusable validation.
+   Never add `push`, `pull_request`, `pull_request_target` or `workflow_run`.
+   Pin external actions to full commit SHAs with version comments (use the
    peeled commit object for annotated tags, not the tag object SHA), avoid
    `pull_request_target`/`workflow_run`, disable checkout credential persistence,
    and use top-level `permissions: contents: read`; grant
-   `security-events: write` only on manual SARIF upload jobs.
+   `security-events: write` only on manual SARIF upload jobs and
+   `contents: write` only on the update workflow publish job.
 6. Prefer native GitHub SBOM/dependency graph over synthetic manifests. Do not
    add artifact attestations, publish releases/images, or introduce OIDC/Scorecard
    machinery without a real published artifact requirement and explicit owner
@@ -65,14 +71,16 @@ reviewing GitHub-native security features.
 `.github/SECURITY.md`, `.github/ISSUE_TEMPLATE/config.yml`,
 `.github/dependabot.yml`, `.github/workflows/dependency-review.yml`,
 `.github/workflows/security-analysis.yml`, `.github/workflows/ci.yml`,
-`scripts/ci/check-github-security.py`, docs/SECURITY.md,
-docs/DEVELOPMENT.md, CONTRIBUTING.md, AGENTS.md, `.gitignore`, `.dockerignore`.
+`scripts/ci/check-github-security.py`, `.github/workflows/update-simplex.yml`,
+docs/SECURITY.md, docs/DEVELOPMENT.md, docs/BUILDING.md, CONTRIBUTING.md,
+AGENTS.md, `.gitignore`, `.dockerignore`.
 
 ## Mandatory requirements and common errors
-No automatic/scheduled/pull-request workflow triggers; no `pull_request_target`,
-`write-all`, unpinned actions, credentials persisted by checkout, secrets in
-workflow logs/args, or remote repository configuration changes without explicit
-owner authorization. No public disclosure of unfixed vulnerabilities, no
+No automatic/pull-request workflow triggers beyond the reviewed
+`update-simplex.yml` weekly schedule; no `pull_request_target`, `write-all`,
+unpinned actions, credentials persisted by checkout, write tokens on validation
+jobs, secrets in workflow logs/args, or remote repository configuration changes
+without explicit owner authorization. No public disclosure of unfixed vulnerabilities, no
 unapproved advisory/CVE publication, no license policy not established by the
 project, and no duplicate advanced CodeQL setup alongside default setup.
 

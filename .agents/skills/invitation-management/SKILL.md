@@ -27,8 +27,12 @@ publication authorization.
    notifications, rankings, exports, APIs and QR.
 5. Only links with `verification_state='verified'` may be publicly visible;
    unknown/link_format/revoked/absent states stay private. Role or community-type
-   changes clear publication/contributor consent and require explicit
-   re-authorization for the new role/link.
+   changes and group-level publication withdrawal clear publication and
+   contributor consent and require explicit re-authorization for the new
+   role/link (re-authorizing a group never resurrects withdrawn contributor
+   consent). Revocation clears publication flags. Discovered links require
+   valid format and stay unpublished even after group authorization; managed
+   authorization updates must not publish discovered/revoked rows.
 6. Discovered links are stored `provenance='discovered'`,
    `publication_authorized=0`, `join_role='unknown'`; never auto-publish them.
    Never replace/revoke silently: raise `GroupLinkConflictError` on a different

@@ -41,11 +41,25 @@ telemetry, centralized mandatory services, ads or monetization.
   migrations, `schema_contract.py` and PostgreSQL parity aligned. Wrap
   multi-statement critical writes in `db_layer.transaction(conn)` (not just
   legacy `commit()` calls). Web dashboard enforces explicit Host allowlist and
-  applies configured Basic auth to loopback/proxied clients too. Manual-only
-  workflows (`workflow_dispatch` sole trigger) must remain unchanged in mode.
-- `sources/simplex-chat.lock`, `sources/simplexmq.lock`: immutable source pins.
-- `scripts/`, `entrypoint-cli.sh`, `update-simplex.sh`, `setup.sh`:
-  administration and recovery. `tests/`, `.github/workflows/ci.yml`: validation.
+  applies configured Basic auth to loopback/proxied clients too.
+- `sources/simplex-chat.lock`, `sources/simplexmq.lock`: immutable source pins
+  with SHA-256 fingerprints of upstream `cabal.project`/`.cabal` build files.
+- `patches/simplex-chat/`, `patches/simplexmq/`: strict optional upstream patch
+  series; no patches are currently required. Each `sources/<name>.lock` carries
+  the authoritative `patches` array (`file` + `sha256`) that must match the
+  patch directory exactly; READMEs document rationale/removal conditions only.
+- `scripts/ci/simplex_sources.py`, `scripts/ci/prepare-simplex-source.sh`,
+  `scripts/ci/verify-sources.py`, `scripts/ci/build-simplex-source.sh`:
+  candidate resolution, strict clean source preparation, integrity verification
+  and staged source builds. `scripts/`, `entrypoint-cli.sh`,
+  `update-simplex.sh`, `setup.sh`: administration and recovery.
+- `.github/workflows/ci.yml` is the reusable validation workflow
+  (`workflow_dispatch` + `workflow_call`); `.github/workflows/update-simplex.yml`
+  is the sole scheduled workflow (weekly `schedule` + `workflow_dispatch`).
+  Resolve/prepare/validation jobs are read-only; only the separate `publish`
+  job in `update-simplex.yml` has job-scoped `contents: write` and runs after
+  all validation jobs succeed. All other workflows remain `workflow_dispatch`
+  only. `tests/`, `.github/workflows/ci.yml`: validation.
 - `.github/SECURITY.md`, `.github/ISSUE_TEMPLATE/config.yml`,
   `.github/dependabot.yml`, `.github/workflows/dependency-review.yml`,
   `.github/workflows/security-analysis.yml`, `scripts/ci/check-github-security.py`:
@@ -144,12 +158,24 @@ telemetry, centralized mandatory services, ads or monetization.
 
 ## Upstream snapshots and builds
 
-- Update snapshots only with `./update-simplex.sh --update` (explicit,
-  compatibility-checked, immutable commits). Never use floating `master`
-  references in builds. Keep each lock's recorded branch accurate for
-  `--check`/`--update`; when an upstream staging branch merges into `master`
-  (for example the simplex-chat GHC 9.14.2 branch merged in commit `676efa9`),
-  update the branch field to `master` and re-verify the simplexmq pin.
+- Update snapshots with the scheduled/manual `update-simplex.yml` workflow or
+  locally with `./update-simplex.sh --update` (explicit, compatibility-checked,
+  immutable commits). Never use floating `master` references in builds. The
+  workflow resolves both upstream heads once, derives simplexmq exclusively
+  from simplex-chat's `cabal.project` pin, uploads candidate lock manifests,
+  runs the complete reusable CI matrix against that exact candidate pair, and
+  only then publishes the two lock files from a least-privilege publish job.
+  Failed validation must leave the previous validated pair untouched. Keep each
+  lock's recorded branch accurate for `--check`/`--update`.
+- Source preparation must stay clean, deterministic, idempotent and strict:
+  fetch exact commits into a fresh tree, initialize pinned submodules, verify
+  HEADs, clean status and SHA-256 fingerprints, and apply any patches with
+  `git apply --check` then `git apply --index` (no fuzz, no reverse/partial
+  application, no `|| true`). Keep the authoritative `patches` entries
+  (`file` + `sha256`) in `sources/<name>.lock` synchronized with
+  `patches/<name>/`, and rationale/removal conditions in `patches/*/README.md`;
+  currently no upstream patches are necessary. Never patch SimpleX protocols,
+  cryptography or authorization checks.
 - Preserve the simplexmq commit pinned by simplex-chat's `cabal.project`.
   Build the default SQLite/SQLCipher client from source; optional PostgreSQL
   client builds use `+client_postgres`. Upstream supports `+server_postgres`
@@ -171,17 +197,23 @@ telemetry, centralized mandatory services, ads or monetization.
 - Use synthetic fixtures only; never access real databases, credentials,
   SimpleX groups/servers or private keys.
 - Do not run tests locally (unit, integration, regression, smoke or container
-  tests). Delegate all test execution to future manually dispatched GitHub
-  Actions runs; prepare tests and report the CI jobs that must validate them.
-- GitHub Actions workflows are manual-only: `workflow_dispatch` must be the
-  sole trigger. Never add `push`, `pull_request`, `schedule` or automatic
-  workflow triggers. This applies to `ci.yml`,
+  tests). Delegate test execution to GitHub Actions: manually dispatched CI
+  runs or the scheduled/manual `update-simplex.yml` workflow, which invokes
+  the same reusable CI validation matrix; prepare tests and report the CI jobs
+  that must validate them.
+- GitHub Actions policy has exactly two narrow, validated exceptions to
+  manual-only workflows: `update-simplex.yml` may use weekly `schedule` plus
+  `workflow_dispatch`, and `ci.yml` may expose `workflow_call` so the update
+  workflow can run the full validation matrix. Never add `push`,
+  `pull_request`, `pull_request_target` or other automatic triggers.
   `agent-knowledge-validation.yml`, `dependency-review.yml` and
-  `security-analysis.yml`. Pin external actions to full commit SHAs with
-  version comments, keep top-level permissions read-only (`contents: read`),
-  disable checkout credential persistence, and grant `security-events: write`
-  only on manual SARIF-upload jobs. Run `scripts/ci/check-github-security.py`
-  when editing GitHub configuration.
+  `security-analysis.yml` remain `workflow_dispatch` only. Pin external actions
+  to full commit SHAs with version comments, keep top-level permissions
+  read-only (`contents: read`), disable checkout credential persistence,
+  grant `security-events: write` only on manual SARIF-upload jobs, and grant
+  `contents: write` only to the `publish` job in `update-simplex.yml` after all
+  validation jobs succeed. Run `scripts/ci/check-github-security.py` when
+  editing GitHub configuration.
 - GitHub Code Scanning default setup is configured remotely for Python,
   JavaScript/TypeScript and GitHub Actions. Do not add an advanced CodeQL
   workflow while default setup is active; changing/removing default setup or
@@ -194,10 +226,10 @@ telemetry, centralized mandatory services, ads or monetization.
   are repository features. GitHub Actions requires full-length SHA pins
   (`sha_pinning_required: true`) and the active `protect-main` ruleset blocks
   default-branch deletion and force pushes; do not weaken or remove these
-  protections without explicit owner authorization. Do not add automatic or
-  scheduled workflows to replace native features or introduce
-  publishing/attestation machinery without a real release artifact requirement
-  and explicit authorization.
+  protections without explicit owner authorization. Do not add further
+  automatic/scheduled workflows beyond the reviewed `update-simplex.yml`
+  snapshot updater or introduce publishing/attestation machinery without a real
+  release artifact requirement and explicit authorization.
 - Do not run destructive migrations or container tests against operator data.
 - Do not make commits, pushes, releases or publications unless explicitly
   authorized by the repository owner. If authorized, use the owner's configured

@@ -30,20 +30,35 @@ connection/secret/role configuration.
    a new versioned migration. Critical multi-statement bot/web writes use
    `db_layer.transaction(conn)`.
 3. Keep queries parameterized and bounded; avoid ORM additions, unbounded
-   result sets, `SELECT *` in new APIs and long transactions.
+   result sets, `SELECT *` in new APIs and long transactions. Never use
+   double-quoted SQL string literals (SQLite accepts them; PostgreSQL treats
+   them as identifiers; use single quotes). `LIKE` is case-sensitive on
+   PostgreSQL; use `lower(...)` where SQLite-insensitive behavior is expected.
+   Normalize `chat_item_id`/`my_member_id` values consistently at read/write
+   boundaries (schemas use TEXT) and convert values explicitly in migration
+   tooling. Read-modify-write invariants need explicit transactions/locks or
+   upserts; wrap multi-statement writes (including notify sent/outbox and link
+   queue/stat updates) in `db_layer.transaction(conn)`. Migration tooling must
+   preserve the seeded `stats` row values (ON CONFLICT DO UPDATE), cast
+   `setval(%s::regclass, ...)`, report failures in JSON, and treat count
+   verification as count-only (not content/type proof). Bounded timeouts/pools
+   must clamp both lower and upper bounds, and cleanup must handle psycopg/pool
+   errors without leaking connections.
 4. Use separate databases/roles for crawlerbot, simplex_scraper and
    simplex_frontend; SCRAM-SHA-256 passwords from secret files; no public port.
 5. For SQLite migration use `migrate_sqlite_to_pg.py --dry-run` first; keep
    source read-only and verify idempotent row counts. Reject empty table
    plans before importing the target backend, including in verify-only mode.
-   Check every table for shared column names before copying any rows.
-   Verify-only checks counts, so it cannot establish schema compatibility.
-   Keep zero-row crawlerbot tables valid and cover both cases in MigrationPlanTests.
+   Check every table for shared column names before copying any rows and report
+   target type/nullability incompatibilities before committing batches where
+   feasible. Preserve source `stats` values despite the seeded row. Verify-only
+   checks counts, so it cannot establish schema/content compatibility. Keep
+   zero-row crawlerbot tables valid and cover both cases in MigrationPlanTests.
 
 ## Relevant files
-`db.py`, `migrations/postgres/*.sql`, `migrate_sqlite_to_pg.py`,
-`postgres/init/01-databases.sh`, `podman-compose.yml`, `docs/POSTGRESQL.md`,
-`docs/MIGRATION.md`.
+`db.py`, `schema_contract.py`, `migrations/postgres/*.sql`,
+`migrate_sqlite_to_pg.py`, `postgres/init/01-databases.sh`,
+`podman-compose.yml`, `docs/POSTGRESQL.md`, `docs/MIGRATION.md`.
 
 ## Mandatory requirements and common errors
 Do not disable fsync/full_page_writes, use superuser for services, share

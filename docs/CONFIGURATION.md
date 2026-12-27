@@ -47,13 +47,12 @@ and starting; the default stack does not require PostgreSQL.
 
 SimpleX Chat is compiled from pinned sources with its default SQLite/SQLCipher
 store; building with `SIMPLEX_CLIENT_BACKEND=postgres` selects upstream
-`+client_postgres`. SimpleXMQ is pinned by its `cabal.project` commit. The
-current pinned snapshots follow upstream `master` on the GHC 9.14.2 line
-(`simplex-chat` commit `34fd54c...`, `simplexmq` commit `2e8255e...`) and
-require GHC 9.14.2 and Cabal 3.16.1.0 installed from pinned GHCUP metadata by
-`Dockerfile.simplex-cli`/CI. SimpleXMQ server components support
-`+server_postgres` (verified by CI build) but crawlerbot does not deploy
-SMP/XFTP servers.
+`+client_postgres`. SimpleXMQ is pinned by its `cabal.project` commit; inspect
+`sources/*.lock` or run `./update-simplex.sh --show` for the current validated
+pair and SHA-256 fingerprints. Both require GHC 9.14.2 and Cabal 3.16.1.0
+installed from pinned GHCUP metadata by `Dockerfile.simplex-cli`/CI. SimpleXMQ
+server components support `+server_postgres` (verified by CI build) but
+crawlerbot does not deploy SMP/XFTP servers.
 
 ## Bot, privacy and resources
 

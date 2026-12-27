@@ -21,8 +21,12 @@ Workflow:
 3. Apply to an empty/new PostgreSQL crawlerbot database (migrations run under
    advisory lock; a session advisory lock serializes the whole copy across
    processes; rows inserted transactionally per batch with `ON CONFLICT DO
-   NOTHING`; serial sequences advanced; target row counts verified). The
-   copy command applies schema migrations before comparing column names.
+   NOTHING` except the seeded `stats` row whose source values update the target;
+   serial sequences advanced with an explicit regclass cast; target row counts
+   verified). The copy command applies schema migrations before comparing
+   column names; target column types/nullability are recorded in the report,
+   values are coerced for PostgreSQL text target columns, and duplicate-key
+   conflicts still require review in the report.
    If a planned table has no common columns, it exits with status 1 and
    reports `incompatible_schema` and the affected tables before inserting
    any source rows. Schema migrations may already have taken effect.

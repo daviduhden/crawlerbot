@@ -25,7 +25,9 @@ or final diff review.
    New Python modules must be added to Dockerfiles, Compose bind mounts,
    non-runtime `requirements-dev.txt` where applicable, and covered by
    `tests/test_packaging.py`/schema contract tests; keep backup/privacy docs
-   aligned with OSINT roster/secrets files. Keep `.github/SECURITY.md`,
+   aligned with OSINT roster/secrets files. Keep source lock/preparation
+   scripts, `patches/*/README.md`, `docs/BUILDING.md`, `tests/test_source_manifests.py`
+   and workflow security checks synchronized. Keep `.github/SECURITY.md`,
    `dependabot.yml`, issue templates and manual-only workflows aligned with
    repository reporting/dependency procedures.
 
@@ -38,8 +40,9 @@ All repository files; especially `docs/`, `README.md`, `CONTRIBUTING.md`,
 No commits/pushes/publications without authorization; no authorship claims;
 no deleting data files or weakening Tor/privacy/security guarantees; no
 cosmetic rewrites hiding functional changes. Do not run tests locally; leave
-unit, integration, smoke and container tests to future manual CI runs and
-report which jobs must validate the change.
+unit, integration, smoke and container tests to CI (manually dispatched runs
+or the scheduled/manual update-simplex validation matrix) and report which
+jobs must validate the change.
 
 ## Checks and acceptance
 `validate-shell`, `validate-python`, `py_compile`, YAML/catalog checks,

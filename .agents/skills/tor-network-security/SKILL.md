@@ -14,14 +14,25 @@ fetches/notifications or healthchecks.
    `torrc` must bind Socks/DNS only to loopback + static internal addresses
    (not `0.0.0.0` on egress). The scraper CLI mounts only `bot-data/exports`
    (handoff/zombie flags), never the full `bot-data` directory; entrypoint
-   passes explicit `--socks-mode always` and `--smp-proxy-fallback no`, fails
-   closed on missing/invalid compiled backend marker, and uses fail-closed
-   Tor/PostgreSQL gates.
+   passes explicit `--socks-mode always`, `--socks-proxy` and
+   `--smp-proxy-fallback no`, fails closed on missing/invalid compiled backend
+   marker, and uses fail-closed Tor/PostgreSQL gates. `--smp-proxy unprotected`
+   is intentional: with `--socks-mode always` all traffic still uses Tor SOCKS,
+   but SMP proxy indirection is disabled; document any change to proxy flags.
+   All non-Tor services must have no egress attachment/ports; CLI DNS must
+   point only at Tor DNSPort; `check-compose.py` also asserts entrypoint proxy
+   flags and torrc loopback/internal-only bindings/ClientOnly/no ControlPort.
 2. Ensure CLI DNS points to Tor DNSPort and Postgres uses internal IP/static
    mapping; verify no leak via local resolver.
 3. Entrypoint waits for Tor (and optional PostgreSQL when enabled) and stops
    the CLI when either is lost; no direct fallback path and no identity
-   regeneration on DB failure. Default store is SQLite/SQLCipher files.
+   regeneration on DB failure. Default store is SQLite/SQLCipher files. Keep
+   CLI commands strictly allowlisted (never expose arbitrary/remote-control
+   commands from chat input) because upstream remote control uses direct/UDP
+   transport outside SOCKS; the internal-network topology remains the final
+   boundary. Incoming file descriptors require a positive bounded size,
+   numeric fileId validation and bounded auto-accept; OSINT temporary media
+   routes are gated on OSINT enabled.
 4. Route non-SimpleX crawler fetches through `net_utils.http_get_via_socks`;
    document host-side ntfy/proxy and update provenance.
 
