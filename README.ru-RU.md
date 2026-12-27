@@ -1,27 +1,42 @@
 # crawlerbot (Русский)
 
-Краткое руководство. Полная техническая документация — на английском:
-[README.md](README.md) и `docs/`.
+Краткий обзор на русском языке. Полная техническая документация — на
+английском: [README.md](README.md), [INSTALL.md](INSTALL.md) и
+[docs/README.md](docs/README.md).
 
-- SQLite/SQLCipher по умолчанию для crawlerbot и профилей SimpleX;
-  PostgreSQL опционален (отдельные базы/роли и профиль Compose `postgres`);
-  SimpleX Chat собирается из закреплённых исходников с SQLCipher и
-  опциональной поддержкой PostgreSQL (`+client_postgres`).
-- Весь трафик SimpleX идёт только через Tor (fail-closed, внутренние сети).
-- Сообщества (группы и каналы): проверенный тип, роли вступления
-  (`member`/`observer`/`contributor`), несколько ссылок на сообщество,
-  фильтры `type:`/`role:`, счётчик подписчиков канала и веб-представление
-  групп/каналов.
-- Постоянные приглашения: стабильный адрес frontend, экспорт текста/QR,
-  явный отзыв/ротация и переиспользуемые ссылки сообществ только при явной
-  авторизации и правах администратора/владельца. Ссылки канала как
-  Контрибьютор требуют отдельного явного согласия; конфликты и замены никогда
-  не выполняются молча.
-- Языки: `en-US`, `es-ES`, `ru-RU`, `zh-Hans` (`/language`).
-- Приватность: OSINT по умолчанию отключён, ограниченное хранение, экспорт по
-  белому списку полей, без телеметрии/CDN.
+- **Приложение на Python 3.12** (`bot.py` и панель FastAPI `web_ui.py`) в
+  rootless Podman Compose; SimpleX Chat/SimpleXMQ собираются из закреплённых
+  исходников.
+- **Хранение**: по умолчанию crawlerbot использует обычный Python `sqlite3`
+  (без прикладного шифрования SQLCipher; защищайте файл шифрованием
+  хоста/тома). Профили SimpleX CLI используют сборку SQLite с поддержкой
+  SQLCipher. PostgreSQL опционален (профиль `postgres`, отдельные базы и роли).
+- **Сеть**: весь трафик SimpleX идёт только через Tor (fail-closed, внутренние
+  сети). Установка и первая сборка образов требуют отдельного доступа в сеть
+  (GitHub, Hackage/Cabal, GHCup, apt).
+- **Сообщества (группы и каналы)**: проверенный тип, роли вступления
+  (`member`/`observer`/`contributor`), несколько ссылок на сообщество, фильтры
+  `type:`/`role:`, счётчик подписчиков канала при наличии данных.
+- **Управляемые ссылки**: постоянный адрес frontend, экспорт текста/QR, явный
+  отзыв/ротация и переиспользуемые ссылки сообществ только через официальные
+  операции SimpleX и с разрешения оператора. Ссылки канала как Contributor
+  требуют отдельного явного согласия.
+- **Приватность**: OSINT по умолчанию отключён, ограниченное хранение, экспорт
+  по белому списку полей, без телеметрии/CDN.
+- **Языки**: `en-US`, `es-ES`, `ru-RU`, `zh-Hans` (`/language`).
 
-Запуск: `./setup.sh`. См. `docs/CONFIGURATION.md`, `docs/OPERATIONS.md`,
-`docs/POSTGRESQL.md`, `docs/MIGRATION.md`, `docs/INVITATIONS.md`,
-`docs/LOCALIZATION.md`, `docs/BUILDING.md`, `docs/SECURITY.md`,
-`docs/PRIVACY.md`, `docs/DEVELOPMENT.md`.
+Запуск: `./setup.sh`. См. [INSTALL.md](INSTALL.md), чтобы узнать требования,
+особенности первой сборки и **как правильно включить аутентификацию панели**
+(текущий Compose-файл сам по себе не монтирует пароль; не открывайте панель без
+аутентификации и TLS).
+
+Основные руководства: [бот](docs/user-guide/bot.md),
+[панель](docs/user-guide/dashboard.md),
+[эксплуатация](docs/administration/operations.md),
+[конфигурация](docs/reference/configuration.md),
+[PostgreSQL](docs/administration/postgresql.md),
+[миграция](docs/administration/migration.md),
+[ссылки и приглашения](docs/administration/invitations.md),
+[безопасность](docs/security/README.md),
+[приватность](docs/security/privacy.md) и
+[разработка](docs/development/README.md).

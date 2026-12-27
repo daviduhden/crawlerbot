@@ -1,53 +1,75 @@
 # crawlerbot
 
-An open-source, self-hosted **SimpleX Chat group crawler** with a bot
-interface, a multilingual web dashboard, SQLite/SQLCipher storage with optional
-PostgreSQL, managed permanent invitations and Tor-only SimpleX networking.
+A free, self-hosted **SimpleX community crawler, search bot and web dashboard**.
+crawlerbot indexes public group and channel metadata discovered through invite
+links, lets people search that catalog by messaging the bot, and gives the
+operator a local dashboard for moderation, invitations and catalog policy.
 
-crawlerbot joins SimpleX groups it discovers through invite links, indexes
-their public metadata (name, descriptions, activity) and lets people search
-the catalog by chatting with the bot. A built-in dashboard gives the operator
-visibility and control over the crawl.
+The application is written in **Python 3.12** (`bot.py` and the FastAPI
+dashboard in `web_ui.py`) and runs as a rootless Podman Compose stack. SimpleX
+Chat and SimpleXMQ are built from pinned upstream source snapshots inside the
+container image; crawlerbot itself contains no Haskell code.
 
-## Highlights
+## What it does
 
-- **SQLite/SQLCipher default backend** for crawlerbot and both SimpleX Chat
-  profiles, with **optional PostgreSQL** (separate databases/roles, Compose
-  profile `postgres`, transaction helper, and manual CI tests/builds for both
-  bot and SimpleX client backends).
-- **SimpleX Chat built from pinned source snapshots** with SQLCipher-capable
-  SQLite by default; optional PostgreSQL uses upstream `+client_postgres`.
-  SimpleXMQ is pinned at the exact commit required by SimpleX Chat's
-  `cabal.project`.
-- **Tor-only SimpleX traffic** with fail-closed container networking, Tor DNS,
-  and no clearnet fallback.
-- **Community catalog (groups and channels)**: verified group/channel type,
-  explicit join-role policy (`member`/`observer`/`contributor`), multiple
-  links per community, `type:`/`role:` search filters, channel subscriber
-  counts and a groups/channels dashboard view.
-- **Permanent invitations**: stable frontend contact address, QR/text export,
-  explicit operator revocation/rotation, and authorized reusable community
-  links managed only through official SimpleX CLI operations. Channel
-  contributor links need explicit additional consent and conflicts/rotations
-  are never silent.
-- **Internationalization**: English (en-US), Spanish (es-ES), Russian
-  (ru-RU), Simplified Chinese (zh-Hans) for bot and web UI.
-- **Privacy-first defaults**: OSINT member indexing disabled by default,
-  bounded retention (DMs/media/captchas/exports), validated `/source` ZIP
-  contents, explicit public export allowlist, no telemetry/CDN.
-- **Hardened containers**: rootless Podman, non-root UIDs, read-only rootfs,
-  capability drop, no-new-privileges, resource limits, internal networks.
-- **Explicit optional SQLite-to-PostgreSQL migration tool** for crawlerbot's
-  own data with `--dry-run`, idempotency and verification.
+- **Community catalog** for SimpleX groups and channels, including verified
+  community type, join-role policy (`member`, `observer`, `contributor`),
+  multiple stored links per community, `type:`/`role:` search filters and
+  channel subscriber counts when the upstream report provides them.
+- **Chat search and commands** in one-to-one messages: keyword and boolean
+  search, browsing, link submission, saved-search notifications, reporting,
+  opt-in leaderboard, language selection, public catalog export and source ZIP.
+- **Web dashboard** for catalog and queue visibility, captcha handling,
+  contact controls, maintenance mode, broadcasts, and explicit management of
+  permanent addresses and reusable community links.
+- **Privacy-conscious defaults**: member search (OSINT) is disabled by default;
+  DMs, media, OSINT rows and captcha image files have configurable retention
+  controls (known retention gaps are documented); public exports use an explicit
+  field allowlist and authorized public links only; no telemetry, trackers or
+  external CDN assets are included.
+- **Hardened deployment**: rootless Podman, read-only root filesystems,
+  non-root UIDs, dropped capabilities, no-new-privileges, resource limits,
+  internal-only service networks and fail-closed Tor-only SimpleX traffic.
+- **Supported storage**: SQLite by default for crawlerbot and the SimpleX CLI
+  profiles, with an optional PostgreSQL profile using separate databases and
+  least-privilege roles.
+- **Localization**: English (`en-US`), Spanish (`es-ES`), Russian (`ru-RU`) and
+  Simplified Chinese (`zh-Hans`) catalogs for the bot and dashboard.
+
+## Architecture at a glance
+
+| Component | Purpose |
+|---|---|
+| `tor` | Only service on the external `egress` network; provides SOCKS5 and DNS for SimpleX traffic |
+| `simplex-cli` / `crawler-bot` | Scraper profile: joins submitted communities and indexes public metadata |
+| `simplex-cli-frontend` / `crawler-bot-frontend` | Frontend profile: handles DMs, commands, notifications and managed links |
+| `web-ui` | FastAPI dashboard bound to host loopback (`127.0.0.1:8000`) |
+| `postgres` | Optional PostgreSQL 17 behind Compose profile `postgres`; no published port |
+
+crawlerbot's default database is plain Python `sqlite3` at
+`bot-data/crawler.db`; it does **not** apply application-level SQLCipher
+encryption, so protect that file through host or volume encryption. The
+upstream SimpleX CLI profiles use their SQLCipher-capable SQLite build by
+default (no passphrase is injected by the entrypoint; at-rest protection still
+depends on host/volume encryption). See
+[docs/architecture/README.md](docs/architecture/README.md) and
+[docs/administration/postgresql.md](docs/administration/postgresql.md).
 
 ## Requirements
 
 - Linux host with rootless [Podman](https://podman.io/) and `podman-compose`
   (or `podman compose`)
-- ~2 GB RAM and a few GB of disk for a small instance
-- Outbound internet access via Tor (the Tor container is the only service on
-  the external `egress` network)
-- Python 3.12+ for helper tools/tests
+- `python3` and `curl` for `setup.sh` and helper tooling
+- Runtime sizing: roughly 2 GB RAM and a few GB of disk for a small instance.
+  The **first image build** compiles SimpleX Chat/SimpleXMQ from source with
+  GHC/Cabal and takes considerably longer and needs more temporary disk.
+- **Runtime network**: SimpleX traffic is Tor-only and fail-closed after the
+  stack starts. Host setup and image builds need separate network access
+  (GitHub, Hackage/Cabal, GHCup and Ubuntu apt). Optional host-side `ntfy`
+  alerts also leave the host directly unless you configure a proxy.
+- Optional PostgreSQL runs only when enabled with the `postgres` Compose profile
+  and explicit backend environment variables; see
+  [docs/administration/postgresql.md](docs/administration/postgresql.md).
 
 ## Quick start
 
@@ -55,62 +77,74 @@ visibility and control over the crawl.
 ./setup.sh
 ```
 
-`setup.sh` creates data directories and local secret files in `secrets/`
-(mode 0600, gitignored), prepares the optional PostgreSQL/secret directories,
-builds images from pinned source snapshots (SQLite/SQLCipher by default) and
-starts the stack.
+`setup.sh` creates local data directories and owner-only secret files under the
+gitignored `secrets/` directory, verifies the pinned SimpleX source manifests,
+builds the images and starts the stack. It creates PostgreSQL secret files even
+when the optional profile is off; it creates `secrets/webui_password` only if
+`WEBUI_PASSWORD` is set, and Compose wiring is still required before dashboard
+authentication is active.
 
-Then:
+After startup:
 
-1. Open the dashboard locally at <http://127.0.0.1:8000> (loopback bind only).
-   Use **Managed permanent links** to retrieve the bot address, export text
-   or download a QR code.
-2. Review the source snapshots with `./update-simplex.sh --show`.
-3. Feed group links by DM to the bot or via `/add <link>`.
+1. Open the dashboard locally at <http://127.0.0.1:8000>. The dashboard
+   publishes only on host loopback and reads only crawlerbot's database — never
+   SimpleX credentials or CLI databases.
+2. Use **Managed permanent links** in the dashboard to retrieve the frontend
+   bot address, export it as text or download a QR code.
+3. Send `/help` to the bot in a direct message, or send a group/channel invite
+   link (or `/add <link>`) to queue it for indexing.
+4. Check stack status and source pins with `./manager.sh status` and
+   `./update-simplex.sh --show`.
 
-Never expose the dashboard without setting `WEBUI_PASSWORD_FILE` (or
-`WEBUI_PASSWORD`) and a TLS reverse proxy/SSH tunnel. When a password is
-configured it is required for loopback clients too (preventing proxy/tunnel
-bypass); Host headers are validated against `WEBUI_ALLOWED_HOSTS` (default
-loopback hostnames).
+### Dashboard access and authentication
 
-## Commands
+The dashboard is intended for loopback access first. Use an SSH tunnel or a TLS
+reverse proxy for remote access; set `WEBUI_ALLOWED_HOSTS` to the proxied
+hostname so the Host allowlist accepts it.
 
-| Command | Description |
-|---|---|
-| `<keyword>` | Search communities (`AND`/`OR`/`NOT` with parentheses, `"exact phrase"`, `type:group\|channel`, `role:member\|observer\|contributor`, `-regex`, `-filterresults`, `-hidedead`) |
-| `/add link` | Submit a group or channel link |
-| `/groups [query]`, `/channels [query]` | Browse or search only groups/channels |
-| `/new [groups\|channels]`, `/all`, `/next`, `/fastview [groups\|channels]`, `/hot [groups\|channels]` | Browse the catalog |
-| `/searchlink link` | Find a community by link (or add it) |
-| `/osint username` | Member search (only with `OSINT_ENABLED=1`) |
-| `/notify query` | Saved search notifications with `type:`/`role:` filters, only for matching authorized public links |
-| `/rank`, `/acceptrank`, `/declinerank`, `/setnamerank` | Opt-in leaderboard |
-| `/requestlink` | Get the permanent frontend address |
-| `/exportdatabase` | Versioned public catalog export |
-| `/source` | Send the crawlerbot GitHub source ZIP in a 1-to-1 chat (fetched through Tor) |
-| `/language [en-US\|es-ES\|ru-RU\|zh-Hans]` | Change your bot language |
-| `/help` | Help message |
+Never expose the dashboard without a password and TLS. The application accepts
+`WEBUI_PASSWORD_FILE` (preferred) or `WEBUI_PASSWORD`, and enforces a configured
+password for loopback and proxied clients too. **Current Compose wiring gap:**
+`podman-compose.yml` leaves those environment variables commented out and does
+not mount `secrets/webui_password` into `web-ui`, so setting
+`WEBUI_PASSWORD_FILE` in the shell alone is not enough. Follow the exact
+compose edit/override steps in [INSTALL.md](INSTALL.md#dashboard-authentication)
+before enabling authentication. Also see
+[docs/security/README.md](docs/security/README.md) for the full exposure
+guidance.
 
 ## Documentation
 
-- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
-- [docs/CONFIGURATION.md](docs/CONFIGURATION.md)
-- [docs/OPERATIONS.md](docs/OPERATIONS.md)
-- [docs/POSTGRESQL.md](docs/POSTGRESQL.md)
-- [docs/MIGRATION.md](docs/MIGRATION.md)
-- [docs/INVITATIONS.md](docs/INVITATIONS.md)
-- [docs/LOCALIZATION.md](docs/LOCALIZATION.md)
-- [docs/BUILDING.md](docs/BUILDING.md)
-- [.github/SECURITY.md](.github/SECURITY.md) security policy and private vulnerability reporting
-- [docs/SECURITY.md](docs/SECURITY.md)
-- [docs/PRIVACY.md](docs/PRIVACY.md)
-- [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md)
-- [AGENTS.md](AGENTS.md) and `.agents/skills/` for development agents.
+Full documentation is organized by audience in [docs/README.md](docs/README.md).
 
-Localized quick starts: [Español](README.es-ES.md) · [Русский](README.ru-RU.md) · [简体中文](README.zh-Hans.md).
+- **Install and operate**: [INSTALL.md](INSTALL.md),
+  [operations](docs/administration/operations.md),
+  [configuration reference](docs/reference/configuration.md),
+  [PostgreSQL](docs/administration/postgresql.md),
+  [migration](docs/administration/migration.md),
+  [managed links and invitations](docs/administration/invitations.md).
+- **Use the bot and dashboard**: [user guide](docs/user-guide/README.md),
+  [bot guide](docs/user-guide/bot.md),
+  [dashboard guide](docs/user-guide/dashboard.md),
+  [command reference](docs/reference/commands.md),
+  [search syntax](docs/reference/search.md).
+- **Build and develop**: [architecture](docs/architecture/README.md),
+  [development guide](docs/development/README.md),
+  [SimpleX source builds](docs/development/building-simplex.md),
+  [localization](docs/development/localization.md),
+  [reference](docs/reference/README.md).
+- **Security and privacy**: [security policy and reporting](.github/SECURITY.md),
+  [threat model](docs/security/README.md),
+  [privacy](docs/security/privacy.md),
+  [repository security](docs/development/repository-security.md).
+- **Contribute**: [CONTRIBUTING.md](CONTRIBUTING.md) and
+  [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md).
 
-## License
+Localized overviews: [Español](README.es-ES.md) · [Русский](README.ru-RU.md) ·
+[简体中文](README.zh-Hans.md). The complete guides are maintained in English.
 
-MIT — see [LICENSE](LICENSE). SimpleX Chat/SimpleXMQ are projects by SimpleX
-Chat Ltd; this project is not affiliated with them.
+## License and acknowledgements
+
+MIT — see [LICENSE](LICENSE). SimpleX Chat and SimpleXMQ are upstream projects
+by SimpleX Chat Ltd; this project is not affiliated with them. License files for
+the pinned upstream components are included in the SimpleX CLI runtime image.
