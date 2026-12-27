@@ -13,14 +13,14 @@ FROM ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5
 
 # Toolchain versions, GHCUP download checksums per architecture, and the
 # immutable GHCUP metadata commit are pinned to keep builds reproducible.
-# Upstream SimpleXMQ 7.2 (commit 2e8255ea) builds only with GHC 9.14.2 and
-# canonical Cabal 3.16.1.0; the metadata snapshot includes both downloads.
+# The pinned SimpleXMQ 7.2 line builds only with GHC 9.14.2 and canonical Cabal
+# 3.16.1.0; the metadata snapshot includes both downloads. Values are
+# revalidated in the install step so build-arg overrides cannot silently
+# weaken the pinned toolchain/checksums.
 ARG DEBIAN_FRONTEND=noninteractive
 ARG GHC_VERSION=9.14.2
 ARG CABAL_VERSION=3.16.1.0
 ARG GHCUP_VERSION=0.2.6.2
-ARG GHCUP_SHA256_AMD64=9ed5da5449b48043a0d17e767c05d2ef585e25a639bb934329496c6d2fad9cf8
-ARG GHCUP_SHA256_ARM64=65a5f05120288ee4f1a81d28825374b6af317456a351a586adfce90c6dc29e3b
 ARG GHCUP_METADATA=https://raw.githubusercontent.com/haskell/ghcup-metadata/a87e777ade5764a1edffa5626b1a60b9ea63edef/ghcup-0.1.0.yaml
 
 ENV DEBIAN_FRONTEND=${DEBIAN_FRONTEND} \
@@ -47,49 +47,53 @@ ENV CABAL_DIR=/root/.cabal
 ENV PATH=/root/.cabal/bin:/root/.ghcup/bin:$PATH
 
 # Verify the downloaded GHCUP binary against the per-architecture SHA-256,
-# then install the exact GHC and Cabal versions from pinned metadata.
-RUN case "$(uname -m)" in \
-        x86_64) GHCUP_SHA="$GHCUP_SHA256_AMD64" ;; \
-        aarch64) GHCUP_SHA="$GHCUP_SHA256_ARM64" ;; \
-        *) echo "Unsupported architecture: $(uname -m)" >&2; exit 1 ;; \
-    esac \
-    && mkdir -p "$HOME/.ghcup/bin" \
-    && curl --proto '=https' --tlsv1.2 -fsSL \
-        "https://downloads.haskell.org/~ghcup/${GHCUP_VERSION}/$(uname -m)-linux-ghcup-${GHCUP_VERSION}" \
-        -o "$HOME/.ghcup/bin/ghcup" \
-    && echo "${GHCUP_SHA}  $HOME/.ghcup/bin/ghcup" | sha256sum -c - \
-    && chmod +x "$HOME/.ghcup/bin/ghcup" \
-    && ghcup config set url-source "${GHCUP_METADATA}" \
-    && ghcup install ghc "${GHC_VERSION}" --set \
-    && ghcup install cabal "${CABAL_VERSION}" --set
-
-# Only the lock manifests and verifier are copied into the build stage for
-# source validation; secrets and local state are excluded by .dockerignore.
-WORKDIR /src
-COPY sources ./sources
-COPY scripts/ci/verify-sources.py ./scripts/verify-sources.py
-
-# Fetch both repositories shallowly at the exact 40-hex commits, validate that
-# simplex-chat's cabal.project pins the same simplexmq commit, and record the
-# resolved commits as image metadata.
+# then install the exact GHC and Cabal versions from pinned metadata. Reject
+# overridden build args and download/verify in a temporary file before install.
 RUN set -eu; \
+    test "${GHC_VERSION}" = "9.14.2"; \
+    test "${CABAL_VERSION}" = "3.16.1.0"; \
+    test "${GHCUP_VERSION}" = "0.2.6.2"; \
+    test "${GHCUP_METADATA}" = "https://raw.githubusercontent.com/haskell/ghcup-metadata/a87e777ade5764a1edffa5626b1a60b9ea63edef/ghcup-0.1.0.yaml"; \
+    case "$(uname -m)" in \
+        x86_64) GHCUP_ARCH=x86_64; GHCUP_SHA=9ed5da5449b48043a0d17e767c05d2ef585e25a639bb934329496c6d2fad9cf8 ;; \
+        aarch64) GHCUP_ARCH=aarch64; GHCUP_SHA=65a5f05120288ee4f1a81d28825374b6af317456a351a586adfce90c6dc29e3b ;; \
+        *) echo "Unsupported architecture: $(uname -m)" >&2; exit 1 ;; \
+    esac; \
+    mkdir -p "$HOME/.ghcup/bin"; \
+    tmp_ghcup="$(mktemp)"; \
+    trap 'rm -f "$tmp_ghcup"' EXIT INT TERM; \
+    curl --proto '=https' --tlsv1.2 -fsSL --retry 3 \
+        "https://downloads.haskell.org/~ghcup/${GHCUP_VERSION}/${GHCUP_ARCH}-linux-ghcup-${GHCUP_VERSION}" \
+        -o "$tmp_ghcup"; \
+    echo "${GHCUP_SHA}  $tmp_ghcup" | sha256sum -c -; \
+    chmod 0755 "$tmp_ghcup"; \
+    mv -f "$tmp_ghcup" "$HOME/.ghcup/bin/ghcup"; \
+    trap - EXIT INT TERM; \
+    ghcup config set url-source "${GHCUP_METADATA}"; \
+    ghcup install ghc "${GHC_VERSION}" --set; \
+    ghcup install cabal "${CABAL_VERSION}" --set
+
+# Only the lock manifests, patch directory and preparation/verifier scripts
+# are copied into the build stage; secrets and local state are excluded by
+# .dockerignore.
+WORKDIR /src
+COPY sources/simplex-chat.lock sources/simplexmq.lock ./sources/
+COPY patches ./patches
+COPY scripts/ci/prepare-simplex-source.sh scripts/ci/verify-sources.py scripts/ci/simplex_sources.py ./scripts/ci/
+
+# Prepare both repositories at the exact 40-hex commits in clean trees with
+# strict patch application (no patches currently), validate that simplex-chat's
+# cabal.project pins the same simplexmq commit, verify SHA-256 fingerprints,
+# assert actual HEADs and record the resolved commits as image metadata.
+RUN set -eu; \
+    python3 scripts/ci/simplex_sources.py validate --chat-lock sources/simplex-chat.lock --mq-lock sources/simplexmq.lock; \
     CHAT_COMMIT=$(python3 -c 'import json; print(json.load(open("sources/simplex-chat.lock"))["commit"])'); \
     MQ_COMMIT=$(python3 -c 'import json; print(json.load(open("sources/simplexmq.lock"))["commit"])'); \
-    echo "$CHAT_COMMIT" | grep -Eq '^[0-9a-f]{40}$'; \
-    echo "$MQ_COMMIT" | grep -Eq '^[0-9a-f]{40}$'; \
-    git init chat; cd chat; \
-    git remote add origin https://github.com/simplex-chat/simplex-chat.git; \
-    git fetch --depth 1 origin "$CHAT_COMMIT"; \
-    git checkout --detach FETCH_HEAD; \
-    git submodule update --init --recursive --depth 1; \
-    cd ..; \
-    python3 scripts/verify-sources.py sources/simplex-chat.lock chat/cabal.project "$MQ_COMMIT"; \
-    git init mq; cd mq; \
-    git remote add origin https://github.com/simplex-chat/simplexmq.git; \
-    git fetch --depth 1 origin "$MQ_COMMIT"; \
-    git checkout --detach FETCH_HEAD; \
-    git submodule update --init --recursive --depth 1; \
-    cd ..; \
+    bash scripts/ci/prepare-simplex-source.sh simplex-chat https://github.com/simplex-chat/simplex-chat.git "$CHAT_COMMIT" /src/chat --metadata /src/simplex-chat.source.json; \
+    bash scripts/ci/prepare-simplex-source.sh simplexmq https://github.com/simplex-chat/simplexmq.git "$MQ_COMMIT" /src/mq --metadata /src/simplexmq.source.json; \
+    python3 scripts/ci/verify-sources.py sources/simplex-chat.lock chat/cabal.project "$MQ_COMMIT" --mq-lock sources/simplexmq.lock --chat-cabal chat/simplex-chat.cabal --mq-project mq/cabal.project --mq-cabal mq/simplexmq.cabal; \
+    test "$(git -C chat rev-parse HEAD)" = "$CHAT_COMMIT"; \
+    test "$(git -C mq rev-parse HEAD)" = "$MQ_COMMIT"; \
     git -C chat rev-parse HEAD > /src/simplex-chat.commit; \
     git -C mq rev-parse HEAD > /src/simplexmq.commit
 
@@ -109,7 +113,8 @@ RUN cd /src/chat \
          *) echo "Unsupported SIMPLEX_CLIENT_BACKEND=$SIMPLEX_CLIENT_BACKEND (use sqlite or postgres)" >&2; exit 1 ;; \
        esac \
     && install -D -m 0755 "$BIN" /out/simplex-chat \
-    && /out/simplex-chat --version | head -n 1 > /out/simplex-chat.version \
+    && version_output="$(/out/simplex-chat --version)" \
+    && printf '%s\n' "$version_output" | sed -n '1p' > /out/simplex-chat.version \
     && printf '%s\n' "$SIMPLEX_CLIENT_BACKEND" > /out/simplex-chat.backend
 
 # Runtime stage: minimal shared libraries for the Haskell binary only (no
@@ -142,6 +147,8 @@ COPY --from=build /out/simplex-chat.version /usr/local/share/simplex-chat.versio
 COPY --from=build /out/simplex-chat.backend /usr/local/share/simplex-chat.backend
 COPY --from=build /src/simplex-chat.commit /usr/local/share/simplex-chat.commit
 COPY --from=build /src/simplexmq.commit /usr/local/share/simplexmq.commit
+COPY --from=build /src/simplex-chat.source.json /usr/local/share/simplex-chat.source.json
+COPY --from=build /src/simplexmq.source.json /usr/local/share/simplexmq.source.json
 COPY --from=build /src/chat/LICENSE /usr/local/share/simplex-chat.LICENSE
 COPY --from=build /src/mq/LICENSE /usr/local/share/simplexmq.LICENSE
 COPY --chown=1000:1000 entrypoint-cli.sh /entrypoint-cli.sh

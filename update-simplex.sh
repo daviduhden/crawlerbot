@@ -110,10 +110,17 @@ locked_mq_branch=$(python3 -c 'import json; print(json.load(open("sources/simple
 chat_branch="${CHAT_BRANCH:-$locked_chat_branch}"
 mq_branch="${MQ_BRANCH:-$locked_mq_branch}"
 for branch in "$chat_branch" "$mq_branch"; do
-	if ! [[ $branch =~ ^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$ ]] || [[ $branch == *".."* ]]; then
+	if ! [[ $branch =~ ^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$ ]] || [[ $branch == *".."* ]] ||
+		! git check-ref-format --branch "$branch" >/dev/null 2>&1; then
 		echo "ERROR: invalid branch name: $branch" >&2
 		exit 2
 	fi
+done
+for commit in "$pinned_chat" "$pinned_mq"; do
+	[[ $commit =~ ^[0-9a-f]{40}$ ]] || {
+		echo "ERROR: invalid commit in lock manifest: $commit" >&2
+		exit 1
+	}
 done
 
 if [ "$DO_SHOW" = "1" ]; then
@@ -121,7 +128,9 @@ if [ "$DO_SHOW" = "1" ]; then
 import json
 for path in ("sources/simplex-chat.lock", "sources/simplexmq.lock"):
     d = json.load(open(path))
-    print(f"{d['name']}: commit={d['commit']} version={d.get('version','?')} branch={d.get('branch','?')} date={d.get('snapshot_date','?')}")
+    hashes = d.get("upstream_sha256") or {}
+    digest_text = " ".join(f"{k}={v}" for k, v in sorted(hashes.items()))
+    print(f"{d['name']}: commit={d['commit']} version={d.get('version','?')} branch={d.get('branch','?')} date={d.get('snapshot_date','?')} {digest_text}")
 PY
 fi
 
@@ -141,21 +150,10 @@ if [ "$DO_CHECK" = "1" ]; then
 	[ "$pinned_chat" = "$latest_chat" ] && echo "simplex-chat: up to date" || echo "simplex-chat: update available"
 	[ "$pinned_mq" = "$latest_mq" ] && echo "simplexmq: up to date" || echo "simplexmq: update available"
 	TMPDIR_LOCAL=$(mktemp -d "${TMPDIR:-/tmp}/simplex-check-XXXXXX")
-	curl --proto '=https' --tlsv1.2 -fsSL --max-time 60 \
+	curl --proto '=https' --tlsv1.2 -fsSL --retry 3 --retry-delay 2 --connect-timeout 10 --max-time 60 \
 		"https://raw.githubusercontent.com/simplex-chat/simplex-chat/${latest_chat}/cabal.project" \
 		-o "$TMPDIR_LOCAL/cabal.project"
-	latest_chat_pin=$(python3 - "$TMPDIR_LOCAL/cabal.project" <<'PINEOF'
-import re, sys
-text = open(sys.argv[1]).read()
-for block in re.split(r"(?im)^source-repository-package\s*$", text)[1:]:
-    block = block.split("source-repository-package", 1)[0]
-    if "simplexmq.git" in block:
-        m = re.search(r"(?im)^\s*tag:\s*([0-9a-f]{40})\s*$", block)
-        if m:
-            print(m.group(1).lower()); raise SystemExit(0)
-print("")
-PINEOF
-	)
+	latest_chat_pin=$(python3 scripts/ci/simplex_sources.py pin "$TMPDIR_LOCAL/cabal.project")
 	if [ -n "$latest_chat_pin" ] && [ "$latest_chat_pin" = "$latest_mq" ]; then
 		echo "compatibility: latest simplex-chat pins latest simplexmq"
 	else
@@ -168,110 +166,54 @@ fi
 # Existing manifests are copied to sources/backups before any rewrite, and
 # both manifests are rewritten only after the compatibility check passes.
 if [ "$DO_UPDATE" = "1" ]; then
-	MQ_COMMIT_EXPLICIT=0
-	[ -n "$MQ_COMMIT" ] && MQ_COMMIT_EXPLICIT=1
-	if [ -z "$CHAT_COMMIT" ]; then
-		CHAT_COMMIT=$(GIT_TERMINAL_PROMPT=0 git ls-remote "$CHAT_URL" "refs/heads/$chat_branch" | awk '{print $1}' | head -n 1)
+	if [ -n "$TMPDIR_LOCAL" ]; then
+		rm -rf "$TMPDIR_LOCAL"
 	fi
-	if [ -z "$CHAT_COMMIT" ]; then
-		echo "ERROR: could not resolve upstream simplex-chat commit ($chat_branch)" >&2
-		exit 1
-	fi
-	[[ $CHAT_COMMIT =~ ^[0-9a-f]{40}$ ]] || {
-		echo "ERROR: commit must be a full 40-hex SHA: $CHAT_COMMIT" >&2; exit 2
-	}
 	TMPDIR_LOCAL=$(mktemp -d "${TMPDIR:-/tmp}/simplex-update-XXXXXX")
-	curl --proto '=https' --tlsv1.2 -fsSL --max-time 60 \
-		"https://raw.githubusercontent.com/simplex-chat/simplex-chat/${CHAT_COMMIT}/cabal.project" \
-		-o "$TMPDIR_LOCAL/cabal.project"
-	chat_pin=$(python3 - "$TMPDIR_LOCAL/cabal.project" <<'PY'
-import re, sys
-text = open(sys.argv[1]).read()
-for block in re.split(r"(?im)^source-repository-package\s*$", text)[1:]:
-    block = block.split("source-repository-package", 1)[0]
-    if "simplexmq.git" in block:
-        m = re.search(r"(?im)^\s*tag:\s*([0-9a-f]{40})\s*$", block)
-        if m:
-            print(m.group(1).lower()); raise SystemExit(0)
-print("")
-PY
-	)
-	if [ -z "$MQ_COMMIT" ]; then
-		if [ -n "$chat_pin" ]; then
-			MQ_COMMIT="$chat_pin"
-			echo "Selected simplexmq $MQ_COMMIT pinned by simplex-chat $CHAT_COMMIT"
-		else
-			MQ_COMMIT=$(GIT_TERMINAL_PROMPT=0 git ls-remote "$MQ_URL" "refs/heads/$mq_branch" | awk '{print $1}' | head -n 1)
+	python3 scripts/ci/simplex_sources.py resolve \
+		--chat-branch "$chat_branch" \
+		--mq-branch "$mq_branch" \
+		--chat-commit "$CHAT_COMMIT" \
+		--mq-commit "$MQ_COMMIT" \
+		--output-dir "$TMPDIR_LOCAL/candidate"
+	META="$TMPDIR_LOCAL/candidate/metadata.json"
+	changed=$(python3 -c 'import json, sys; print("true" if json.load(open(sys.argv[1], encoding="utf-8"))["changed"] else "false")' "$META")
+	candidate_chat=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1], encoding="utf-8"))["candidate"]["chat_commit"])' "$META")
+	candidate_mq=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1], encoding="utf-8"))["candidate"]["mq_commit"])' "$META")
+	base_chat_sha=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1], encoding="utf-8"))["previous"]["chat_lock_sha256"])' "$META")
+	base_mq_sha=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1], encoding="utf-8"))["previous"]["mq_lock_sha256"])' "$META")
+	if [ "$changed" = "true" ]; then
+		mkdir -p sources/backups
+		stamp=$(date -u +%Y%m%dT%H%M%SZ)
+		if [ -e "sources/backups/simplex-chat-${stamp}.lock" ] || [ -e "sources/backups/simplexmq-${stamp}.lock" ]; then
+			stamp="${stamp}-$$"
 		fi
+		backup_chat="sources/backups/simplex-chat-${stamp}.lock"
+		backup_mq="sources/backups/simplexmq-${stamp}.lock"
+		cp "$CHAT_LOCK" "$backup_chat"
+		cp "$MQ_LOCK" "$backup_mq"
+		if ! python3 scripts/ci/simplex_sources.py apply \
+			--candidate-dir "$TMPDIR_LOCAL/candidate" \
+			--expected-chat-commit "$candidate_chat" \
+			--expected-mq-commit "$candidate_mq" \
+			--base-chat-lock-sha256 "$base_chat_sha" \
+			--base-mq-lock-sha256 "$base_mq_sha"; then
+			cp "$backup_chat" "$CHAT_LOCK"
+			cp "$backup_mq" "$MQ_LOCK"
+			echo "ERROR: failed to apply verified candidate manifests; backups preserved at $backup_chat and $backup_mq" >&2
+			exit 1
+		fi
+		if ! python3 scripts/ci/simplex_sources.py validate; then
+			cp "$backup_chat" "$CHAT_LOCK"
+			cp "$backup_mq" "$MQ_LOCK"
+			echo "ERROR: updated manifests failed validation; restored backups" >&2
+			exit 1
+		fi
+		echo "Updated manifests: simplex-chat ${candidate_chat}, simplexmq ${candidate_mq}"
+	else
+		echo "No snapshot changes; manifests left untouched"
 	fi
-	if [ -z "$MQ_COMMIT" ]; then
-		echo "ERROR: could not resolve upstream simplexmq commit ($mq_branch)" >&2
-		exit 1
-	fi
-	[[ $MQ_COMMIT =~ ^[0-9a-f]{40}$ ]] || {
-		echo "ERROR: commit must be a full 40-hex SHA: $MQ_COMMIT" >&2; exit 2
-	}
-	if [ -z "$chat_pin" ] || [ "$chat_pin" != "$MQ_COMMIT" ]; then
-		echo "ERROR: incompatible snapshots: selected simplex-chat $CHAT_COMMIT pins simplexmq ${chat_pin:-unknown}, requested $MQ_COMMIT" >&2
-		echo "Nothing was changed. Run --update with --mq-commit ${chat_pin:-<pinned>}." >&2
-		exit 1
-	fi
-	if [ "$MQ_COMMIT_EXPLICIT" = "0" ] && [ -n "$chat_pin" ]; then
-		echo "compatibility: using simplexmq $MQ_COMMIT required by simplex-chat $CHAT_COMMIT"
-	fi
-	curl --proto '=https' --tlsv1.2 -fsSL --max-time 60 \
-		"https://raw.githubusercontent.com/simplex-chat/simplex-chat/${CHAT_COMMIT}/simplex-chat.cabal" -o "$TMPDIR_LOCAL/chat.cabal"
-	curl --proto '=https' --tlsv1.2 -fsSL --max-time 60 \
-		"https://raw.githubusercontent.com/simplex-chat/simplexmq/${MQ_COMMIT}/simplexmq.cabal" -o "$TMPDIR_LOCAL/mq.cabal"
-	mkdir -p sources/backups
-	stamp=$(date -u +%Y%m%dT%H%M%SZ)
-	cp "$CHAT_LOCK" "sources/backups/simplex-chat-${stamp}.lock"
-	cp "$MQ_LOCK" "sources/backups/simplexmq-${stamp}.lock"
-	python3 - "$CHAT_COMMIT" "$MQ_COMMIT" "$TMPDIR_LOCAL/chat.cabal" "$TMPDIR_LOCAL/mq.cabal" "$stamp" "$CHAT_BRANCH" "$MQ_BRANCH" <<'PY'
-import json, os, re, sys, tempfile
-chat_commit, mq_commit, chat_cabal, mq_cabal, stamp, chat_branch_arg, mq_branch_arg = sys.argv[1:]
-def version(path):
-    with open(path, encoding="utf-8") as fh:
-        m = re.search(r"(?m)^version:\s*([^\s]+)", fh.read())
-    return m.group(1) if m else ""
-def atomic_write(path, text):
-    directory = os.path.dirname(path) or "."
-    fd, tmp = tempfile.mkstemp(prefix=".lock-", dir=directory)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write(text)
-            fh.flush()
-            os.fsync(fh.fileno())
-        os.replace(tmp, path)
-    except Exception:
-        try:
-            os.unlink(tmp)
-        except OSError:
-            pass
-        raise
-with open("sources/simplex-chat.lock", encoding="utf-8") as fh:
-    chat = json.load(fh)
-with open("sources/simplexmq.lock", encoding="utf-8") as fh:
-    mq = json.load(fh)
-old_mq_commit = str(mq.get("commit", ""))
-now = stamp[:4] + "-" + stamp[4:6] + "-" + stamp[6:8] + "T" + stamp[9:11] + ":" + stamp[11:13] + ":" + stamp[13:15] + "Z"
-chat.update({"commit": chat_commit, "version": version(chat_cabal), "snapshot_date": now})
-if chat_branch_arg:
-    chat["branch"] = chat_branch_arg
-if old_mq_commit and isinstance(chat.get("notes"), str):
-    chat["notes"] = chat["notes"].replace(old_mq_commit, mq_commit)
-chat.setdefault("dependencies", {}).setdefault("simplexmq", {})["commit"] = mq_commit
-mq.update({"commit": mq_commit, "version": version(mq_cabal), "snapshot_date": now})
-if mq_branch_arg:
-    mq["branch"] = mq_branch_arg
-if old_mq_commit and isinstance(mq.get("notes"), str):
-    mq["notes"] = mq["notes"].replace(old_mq_commit, mq_commit)
-atomic_write("sources/simplex-chat.lock", json.dumps(chat, indent=2) + "\n")
-atomic_write("sources/simplexmq.lock", json.dumps(mq, indent=2) + "\n")
-print(f"Updated manifests: simplex-chat {chat_commit} ({chat['version']}), simplexmq {mq_commit} ({mq['version']})")
-PY
 fi
-
 # --build builds images from the current lock files, stops the bots, and
 # force-recreates only the CLI containers without dependencies. PostgreSQL and
 # bind-mounted identity volumes are preserved; bots are restarted afterward

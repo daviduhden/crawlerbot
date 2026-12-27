@@ -30,3 +30,9 @@ __pycache__
 .ruff_cache
 out-simplex
 sources/backups
+
+# Hidden atomic staging directories for source preparation/builds.
+.prepare-*
+.old-*
+.simplex-out-*
+.old-simplex-out-*

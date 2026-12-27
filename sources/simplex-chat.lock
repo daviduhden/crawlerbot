@@ -15,5 +15,10 @@
       "commit": "2e8255ea5c73d23e59393596f352080a0804cb82"
     }
   },
+  "upstream_sha256": {
+    "cabal.project": "21c8b36c085236a1845bcb0b81c2f951ecbc03dd3326de20b2a411c4aa161d44",
+    "simplex-chat.cabal": "75841df1436e26858c029a5dc7e8785cff29f5eed33f5f5e9108a3bed2067bee"
+  },
+  "patches": [],
   "notes": "Upstream master cabal.project pins exact simplexmq commit 2e8255ea5c73d23e59393596f352080a0804cb82 and additional source-repository-package commits for the GHC 9.14.2 / Cabal 3.16.1.0 line; builds use those pinned dependencies unchanged."
 }

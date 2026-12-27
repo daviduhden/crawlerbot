@@ -3,15 +3,17 @@
 # PostgreSQL client store) and simplexmq smp-server (PostgreSQL server store)
 # from immutable source commits.
 # Used by CI; never downloads prebuilt release binaries. Sources are fetched
-# shallowly by exact commit from GitHub and Haskell dependencies are compiled
-# by Cabal; the temporary checkout is removed on exit, leaving only binaries
-# and version/commit metadata in OUT_DIR (arg 1, default ./out-simplex).
+# shallowly by exact commit from GitHub into a fresh temporary directory using
+# prepare-simplex-source.sh, verified against lock manifests/checksums, and
+# Haskell dependencies are compiled by Cabal. On success only binaries,
+# metadata and SHA256SUMS are installed atomically into OUT_DIR (arg 1,
+# default ./out-simplex).
 set -euo pipefail
 # Resolve paths from the repository root so the script works from any cwd.
 ROOT_DIR="$(cd "$(dirname "$0")/../.." && pwd)"
 cd "$ROOT_DIR"
 
-# Pinned SimpleXMQ 7.2 (2e8255ea) is GHC 9.14.2-only and requires Cabal
+# The pinned SimpleXMQ 7.2 line is GHC 9.14.2-only and requires Cabal
 # 3.16.1.0 so the solver uses GHC 9.14 boot packages without rebuilding them.
 REQUIRED_GHC_VERSION="9.14.2"
 REQUIRED_CABAL_VERSION="3.16.1.0"
@@ -110,10 +112,7 @@ ensure_toolchain() {
 	fi
 }
 
-ensure_toolchain
-
 OUT_DIR="${1:-$ROOT_DIR/out-simplex}"
-mkdir -p "$OUT_DIR"
 CLIENT_BACKEND="${SIMPLEX_CLIENT_BACKEND:-sqlite}"
 case "$CLIENT_BACKEND" in
 sqlite | postgres) ;;
@@ -123,13 +122,21 @@ sqlite | postgres) ;;
 	;;
 esac
 
-# Read immutable commits from the JSON lock manifests and reject malformed
-# values before any network access; commits must be full 40-hex SHAs.
-CHAT_COMMIT=$(python3 -c 'import json; print(json.load(open("sources/simplex-chat.lock"))["commit"])' 2>/dev/null || true)
-if [ -z "$CHAT_COMMIT" ]; then
-	CHAT_COMMIT=$(python3 -c "import json; print(json.load(open('$ROOT_DIR/sources/simplex-chat.lock'))['commit'])")
-fi
-MQ_COMMIT=$(python3 -c "import json; print(json.load(open('$ROOT_DIR/sources/simplexmq.lock'))['commit'])")
+# Validate lock manifest structure/hashes and read immutable commits before any
+# network access or toolchain modification; commits must be full 40-hex SHAs.
+python3 "$ROOT_DIR/scripts/ci/simplex_sources.py" validate \
+	--chat-lock "$ROOT_DIR/sources/simplex-chat.lock" \
+	--mq-lock "$ROOT_DIR/sources/simplexmq.lock"
+CHAT_COMMIT=$(python3 - "$ROOT_DIR/sources/simplex-chat.lock" <<'PY'
+import json, sys
+print(json.load(open(sys.argv[1], encoding="utf-8"))["commit"])
+PY
+)
+MQ_COMMIT=$(python3 - "$ROOT_DIR/sources/simplexmq.lock" <<'PY'
+import json, sys
+print(json.load(open(sys.argv[1], encoding="utf-8"))["commit"])
+PY
+)
 [[ $CHAT_COMMIT =~ ^[0-9a-f]{40}$ ]] || {
 	echo "ERROR: invalid simplex-chat commit" >&2; exit 1
 }
@@ -137,31 +144,69 @@ MQ_COMMIT=$(python3 -c "import json; print(json.load(open('$ROOT_DIR/sources/sim
 	echo "ERROR: invalid simplexmq commit" >&2; exit 1
 }
 
-# Temporary upstream checkouts stay outside the repository and are always
-# cleaned up; build output is installed separately into OUT_DIR.
+while [ "$OUT_DIR" != "/" ] && [ "${OUT_DIR%/}" != "$OUT_DIR" ]; do
+	OUT_DIR="${OUT_DIR%/}"
+done
+OUT_PARENT="$(cd "$(dirname "$OUT_DIR")" 2>/dev/null && pwd || true)"
+if [ -z "$OUT_PARENT" ]; then
+	mkdir -p "$(dirname "$OUT_DIR")"
+	OUT_PARENT="$(cd "$(dirname "$OUT_DIR")" && pwd)"
+fi
+OUT_DIR="$OUT_PARENT/$(basename "$OUT_DIR")"
+mkdir -p "$OUT_PARENT"
+
+# Temporary upstream checkouts and staging output live outside the repository
+# (unless the caller explicitly chooses otherwise) and are always cleaned up.
 WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/simplex-source-build-XXXXXX")"
-cleanup() { rm -rf "$WORK_DIR"; }
+STAGE_DIR="$(mktemp -d "$OUT_PARENT/.simplex-out-XXXXXX")"
+OLD_OUT=""
+OUT_INSTALLED=0
+INSTALL_DONE=0
+cleanup() {
+	local status=$?
+	trap - EXIT INT TERM
+	set +e
+	if [ "$INSTALL_DONE" != "1" ]; then
+		if [ "$OUT_INSTALLED" = "1" ]; then
+			rm -rf "$OUT_DIR"
+		fi
+		if [ -n "$OLD_OUT" ] && [ -e "$OLD_OUT" ]; then
+			mv "$OLD_OUT" "$OUT_DIR"
+		fi
+	fi
+	rm -rf "$WORK_DIR" "$STAGE_DIR"
+	exit "$status"
+}
 trap cleanup EXIT INT TERM
 
-# Fetch simplex-chat at the pinned commit, then verify its cabal.project pins
-# the exact simplexmq commit from the lock before building anything.
-git init "$WORK_DIR/chat"
-git -C "$WORK_DIR/chat" remote add origin https://github.com/simplex-chat/simplex-chat.git
-git -C "$WORK_DIR/chat" fetch --depth 1 origin "$CHAT_COMMIT"
-git -C "$WORK_DIR/chat" checkout --detach FETCH_HEAD
-git -C "$WORK_DIR/chat" submodule update --init --recursive --depth 1
+# Fetch exact commits into fresh clean trees, initialize submodules, apply any
+# future patch series strictly and verify the simplexmq pin + SHA-256 digests
+# before provisioning the Haskell toolchain or building anything.
+bash "$ROOT_DIR/scripts/ci/prepare-simplex-source.sh" \
+	simplex-chat https://github.com/simplex-chat/simplex-chat.git \
+	"$CHAT_COMMIT" "$WORK_DIR/chat" --metadata "$STAGE_DIR/simplex-chat.source.json"
+bash "$ROOT_DIR/scripts/ci/prepare-simplex-source.sh" \
+	simplexmq https://github.com/simplex-chat/simplexmq.git \
+	"$MQ_COMMIT" "$WORK_DIR/mq" --metadata "$STAGE_DIR/simplexmq.source.json"
 python3 "$ROOT_DIR/scripts/ci/verify-sources.py" \
-	"$ROOT_DIR/sources/simplex-chat.lock" "$WORK_DIR/chat/cabal.project" "$MQ_COMMIT"
+	"$ROOT_DIR/sources/simplex-chat.lock" "$WORK_DIR/chat/cabal.project" "$MQ_COMMIT" \
+	--mq-lock "$ROOT_DIR/sources/simplexmq.lock" \
+	--chat-cabal "$WORK_DIR/chat/simplex-chat.cabal" \
+	--mq-project "$WORK_DIR/mq/cabal.project" \
+	--mq-cabal "$WORK_DIR/mq/simplexmq.cabal"
 
-git init "$WORK_DIR/mq"
-git -C "$WORK_DIR/mq" remote add origin https://github.com/simplex-chat/simplexmq.git
-git -C "$WORK_DIR/mq" fetch --depth 1 origin "$MQ_COMMIT"
-git -C "$WORK_DIR/mq" checkout --detach FETCH_HEAD
-git -C "$WORK_DIR/mq" submodule update --init --recursive --depth 1
+ACTUAL_CHAT_COMMIT="$(git -C "$WORK_DIR/chat" rev-parse HEAD)"
+ACTUAL_MQ_COMMIT="$(git -C "$WORK_DIR/mq" rev-parse HEAD)"
+if [ "$ACTUAL_CHAT_COMMIT" != "$CHAT_COMMIT" ] || [ "$ACTUAL_MQ_COMMIT" != "$MQ_COMMIT" ]; then
+	echo "ERROR: prepared source commits do not match lock manifests" >&2
+	exit 1
+fi
+
+ensure_toolchain
 
 # Build simplex-chat for the selected client store; upstream chooses SQLite/
 # SQLCipher or PostgreSQL at compile time. Install the executable, version and
-# backend marker.
+# backend marker into the clean staging directory.
 if [ "$CLIENT_BACKEND" = "postgres" ]; then
 	CABAL_ARGS=(--constraint 'simplexmq +client_postgres' --constraint 'simplex-chat +client_postgres')
 else
@@ -173,9 +218,9 @@ echo "Building simplex-chat $CHAT_COMMIT for client store $CLIENT_BACKEND (simpl
 	cabal update
 	cabal build -j "${CABAL_ARGS[@]}" exe:simplex-chat
 	BIN=$(cabal list-bin "${CABAL_ARGS[@]}" exe:simplex-chat | tail -n 1)
-	install -D -m 0755 "$BIN" "$OUT_DIR/simplex-chat"
-	"$OUT_DIR/simplex-chat" --version | head -n 1 >"$OUT_DIR/simplex-chat.version"
-	printf '%s\n' "$CLIENT_BACKEND" >"$OUT_DIR/simplex-chat.backend"
+	install -D -m 0755 "$BIN" "$STAGE_DIR/simplex-chat"
+	"$STAGE_DIR/simplex-chat" --version | sed -n '1p' >"$STAGE_DIR/simplex-chat.version"
+	printf '%s\n' "$CLIENT_BACKEND" >"$STAGE_DIR/simplex-chat.backend"
 )
 
 # smp-server is built only to verify upstream's +server_postgres flag compiles;
@@ -185,11 +230,35 @@ echo "Building simplexmq smp-server ($MQ_COMMIT) with +server_postgres"
 	cd "$WORK_DIR/mq"
 	cabal build -j -fserver_postgres --constraint 'direct-sqlcipher +openssl' exe:smp-server
 	BIN=$(cabal list-bin -fserver_postgres --constraint 'direct-sqlcipher +openssl' exe:smp-server | tail -n 1)
-	install -D -m 0755 "$BIN" "$OUT_DIR/smp-server"
-	"$OUT_DIR/smp-server" -v 2>&1 | head -n 1 >"$OUT_DIR/smp-server.version" || true
+	install -D -m 0755 "$BIN" "$STAGE_DIR/smp-server"
+	"$STAGE_DIR/smp-server" -v 2>&1 | sed -n '1p' >"$STAGE_DIR/smp-server.version" || true
 )
 
-# Commit markers let CI assert the built binaries match the lock manifests.
-printf '%s\n' "$CHAT_COMMIT" >"$OUT_DIR/simplex-chat.commit"
-printf '%s\n' "$MQ_COMMIT" >"$OUT_DIR/simplexmq.commit"
+# Commit markers let CI assert the built binaries match the lock manifests;
+# values come from the verified checked-out HEAD, not merely from the manifest.
+printf '%s\n' "$ACTUAL_CHAT_COMMIT" >"$STAGE_DIR/simplex-chat.commit"
+printf '%s\n' "$ACTUAL_MQ_COMMIT" >"$STAGE_DIR/simplexmq.commit"
+(
+	cd "$STAGE_DIR"
+	sha256sum \
+		simplex-chat simplex-chat.version simplex-chat.backend \
+		simplex-chat.commit simplexmq.commit \
+		simplex-chat.source.json simplexmq.source.json \
+		smp-server smp-server.version >SHA256SUMS
+)
+
+# Install the verified build output atomically, replacing any stale artifacts
+# from an earlier run only after the full build and checksum list succeeded.
+chmod 0755 "$STAGE_DIR"
+if [ -e "$OUT_DIR" ]; then
+	OLD_OUT="$OUT_PARENT/.old-simplex-out-$$"
+	rm -rf "$OLD_OUT"
+	mv "$OUT_DIR" "$OLD_OUT"
+fi
+mv "$STAGE_DIR" "$OUT_DIR"
+OUT_INSTALLED=1
+INSTALL_DONE=1
+if [ -n "$OLD_OUT" ]; then
+	rm -rf "$OLD_OUT"
+fi
 ls -l "$OUT_DIR"

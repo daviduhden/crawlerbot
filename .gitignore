@@ -35,3 +35,9 @@ secrets/
 
 # Upstream snapshot update backups (local only; never commit).
 sources/backups/
+
+# Hidden atomic staging directories for source preparation/builds.
+.prepare-*
+.old-*
+.simplex-out-*
+.old-simplex-out-*

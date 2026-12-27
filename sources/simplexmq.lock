@@ -19,5 +19,10 @@
       "notes": "Upstream supports PostgreSQL queue/message stores; crawlerbot does not deploy SMP/XFTP servers itself, CI builds smp-server to verify upstream PostgreSQL support."
     }
   },
-  "notes": "Must match the exact simplexmq pin in simplex-chat cabal.project; upstream commit 2e8255ea builds with GHC 9.14.2 and Cabal 3.16.1.0 only; update-simplex.sh verifies compatibility before updating manifests."
+  "upstream_sha256": {
+    "cabal.project": "8db827ef5535691925be98571d063b73531aa90a2802c1ad9dc125535a26c95f",
+    "simplexmq.cabal": "e36a84deadd313d8105326cf70546e9137f1d9448201a145e631c52746ffaec2"
+  },
+  "patches": [],
+  "notes": "Must match the exact simplexmq pin in simplex-chat cabal.project; upstream commit 2e8255ea5c73d23e59393596f352080a0804cb82 builds with GHC 9.14.2 and Cabal 3.16.1.0 only; update-simplex.sh verifies compatibility before updating manifests."
 }

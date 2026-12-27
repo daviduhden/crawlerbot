@@ -8,7 +8,7 @@
 # to verify encryption capability, then checks identity persistence across a
 # restart. PostgreSQL mode assumes a disposable PostgreSQL at 127.0.0.1:5432
 # with database simplex_test (user postgres, password PGPASSWORD or the CI
-# test default), creates a unique schema, and leaves it for CI to discard.
+# test default), creates a unique schema and drops it during cleanup.
 set -euo pipefail
 SIMPLEX_BIN="${SIMPLEX_BIN:-./simplex-chat}"
 if [[ -z $SIMPLEX_BIN ]] || [ ! -x "$SIMPLEX_BIN" ]; then
@@ -23,23 +23,39 @@ sqlite | postgres) ;;
 	exit 2
 	;;
 esac
-# Temporary work/files directory; cleanup always stops the CLI and removes the
-# temp dir, but PostgreSQL mode leaves its test schema for CI to discard.
+# Temporary work/files directory; cleanup always stops the CLI, removes the
+# temp dir and drops the unique PostgreSQL test schema when available.
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/simplex-local-ci-XXXXXX")
-cleanup() {
-	if [ -n "${CHAT_PID:-}" ] && kill -0 "$CHAT_PID" 2>/dev/null; then
-		kill -TERM "$CHAT_PID" 2>/dev/null || true
-		wait "$CHAT_PID" 2>/dev/null || true
-	fi
-	rm -rf "$WORK"
-}
-trap cleanup EXIT INT TERM
-mkdir -p "$WORK/files"
+CHAT_PID=""
+SCHEMA=""
 # Ephemeral local test endpoint: choose a free loopback port so concurrent
 # runs on the same host do not collide. The test PostgreSQL password is passed
 # via PGPASSWORD, never embedded in the DSN/argv.
 DSN="postgresql://postgres@127.0.0.1:5432/simplex_test"
 export PGPASSWORD="${PGPASSWORD:-postgres_test_password}"
+cleanup() {
+	local status=$?
+	trap - EXIT INT TERM
+	set +e
+	if [ -n "${CHAT_PID:-}" ] && kill -0 "$CHAT_PID" 2>/dev/null; then
+		kill -TERM "$CHAT_PID" 2>/dev/null || true
+		for _ in $(seq 1 25); do
+			kill -0 "$CHAT_PID" 2>/dev/null || break
+			sleep 1
+		done
+		if kill -0 "$CHAT_PID" 2>/dev/null; then kill -9 "$CHAT_PID" 2>/dev/null || true; fi
+		wait "$CHAT_PID" 2>/dev/null || true
+	fi
+	if [ "$BACKEND" = "postgres" ] && [ -n "${SCHEMA:-}" ] && command -v psql >/dev/null 2>&1; then
+		psql "$DSN" -v ON_ERROR_STOP=1 -q \
+			-c "DROP SCHEMA IF EXISTS \"${SCHEMA}_chat_schema\" CASCADE;" \
+			-c "DROP SCHEMA IF EXISTS \"${SCHEMA}_agent_schema\" CASCADE;" >/dev/null 2>&1 || true
+	fi
+	rm -rf "$WORK"
+	exit "$status"
+}
+trap cleanup EXIT INT TERM
+mkdir -p "$WORK/files"
 PORT=$(python3 - <<'PYPORT'
 import socket
 s = socket.socket()
@@ -53,6 +69,10 @@ if ! [[ $PORT =~ ^[0-9]+$ ]]; then
 	exit 1
 fi
 SCHEMA="ci_$(date +%s)_$$"
+[[ $SCHEMA =~ ^ci_[0-9]+_[0-9]+$ ]] || {
+	echo "ERROR: generated invalid PostgreSQL test schema name" >&2
+	exit 1
+}
 DB_PREFIX="$WORK/simplex"
 SQLCIPHER_KEY="ci-sqlcipher-test-key"
 
@@ -117,6 +137,7 @@ async def main():
             if m.get("corrId") == "ci1":
                 print(json.dumps(m.get("resp", {})))
                 return
+        raise SystemExit(f"timed out waiting for response to {cmd!r}")
 asyncio.run(main())
 PY
 }
@@ -127,18 +148,20 @@ USER1=$(ws_cmd "/user")
 UID1=$(printf '%s' "$USER1" | python3 -c 'import json,sys; d=json.load(sys.stdin); print((d.get("user") or {}).get("userId", ""))')
 if [ -z "$UID1" ]; then
 	echo "No local user yet; creating profile on $BACKEND test store"
-	ws_cmd '/_create user {"profile":{"displayName":"ci-bot","fullName":"","localAlias":""},"pastTimestamp":false,"userChatRelay":false}' >/dev/null
+	CREATE_RESP=$(ws_cmd '/_create user {"profile":{"displayName":"ci-bot","fullName":"","localAlias":""},"pastTimestamp":false,"userChatRelay":false}')
+	printf '%s' "$CREATE_RESP" | python3 -c 'import json,sys; d=json.load(sys.stdin); t=d.get("type"); uid=((d.get("user") or {}).get("userId")); raise SystemExit(0) if t == "activeUser" and uid else SystemExit("ERROR: creating local user failed: "+str(t))'
 	USER1=$(ws_cmd "/user")
 	UID1=$(printf '%s' "$USER1" | python3 -c 'import json,sys; d=json.load(sys.stdin); print((d.get("user") or {}).get("userId", ""))')
 fi
 [ -n "$UID1" ] || {
 	echo "ERROR: failed to obtain local userId" >&2; exit 1
 }
-ws_cmd "/_show_address $UID1" >"$WORK/address.json" || true
+ADDR_RESP=$(ws_cmd "/_show_address $UID1")
+printf '%s' "$ADDR_RESP" | python3 -c 'import json,sys; json.load(sys.stdin)' >/dev/null
 stop_cli
 if [ "$BACKEND" = "sqlite" ]; then
-	if [ ! -f "${DB_PREFIX}_chat.db" ]; then
-		echo "ERROR: expected SQLite/SQLCipher chat database was not created" >&2
+	if [ ! -s "${DB_PREFIX}_chat.db" ]; then
+		echo "ERROR: expected non-empty SQLite/SQLCipher chat database was not created" >&2
 		exit 1
 	fi
 	if [ "$(head -c 15 "${DB_PREFIX}_chat.db" 2>/dev/null)" = "SQLite format 3" ]; then

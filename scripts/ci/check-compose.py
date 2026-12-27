@@ -124,14 +124,48 @@ def main() -> int:
         )
     tor_nets = services.get("tor", {}).get("networks") or {}
     require("egress" in tor_nets, "tor must own the egress network attachment")
+    for name, svc in services.items():
+        nets = svc.get("networks") or {}
+        if name != "tor":
+            require(
+                "egress" not in nets,
+                f"{name}: only tor may attach to the egress network",
+            )
+    for name in (
+        "tor",
+        "postgres",
+        "simplex-cli",
+        "simplex-cli-frontend",
+        "crawler-bot",
+        "crawler-bot-frontend",
+    ):
+        require(
+            not (services.get(name, {}).get("ports")),
+            f"{name}: must not publish ports",
+        )
     require(
-        not (services.get("postgres", {}).get("ports")),
-        "postgres must not publish ports",
+        services.get("crawler-bot", {}).get("network_mode") == "service:simplex-cli",
+        "crawler-bot must share the scraper CLI network namespace",
     )
+    require(
+        services.get("crawler-bot-frontend", {}).get("network_mode")
+        == "service:simplex-cli-frontend",
+        "crawler-bot-frontend must share the frontend CLI network namespace",
+    )
+    # CLI DNS must point at Tor DNSPort, never a public resolver.
+    for name, dns_ip in (
+        ("simplex-cli", "10.89.10.2"),
+        ("simplex-cli-frontend", "10.89.20.2"),
+    ):
+        dns = services.get(name, {}).get("dns") or []
+        require(
+            list(dns) == [dns_ip],
+            f"{name}: DNS must point only at Tor DNSPort {dns_ip}",
+        )
     # The dashboard is host-local only; all entries must use loopback binding.
     web_ports = services.get("web-ui", {}).get("ports") or []
     require(
-        all(str(p).startswith("127.0.0.1:") for p in web_ports),
+        bool(web_ports) and all(str(p).startswith("127.0.0.1:") for p in web_ports),
         "web-ui must bind only to 127.0.0.1",
     )
     # Credentials are provided as mounted secret files, not inline env values.
@@ -154,6 +188,67 @@ def main() -> int:
             any("CRAWLER_DB_PASSWORD_FILE=" in str(e) for e in env),
             f"{name}: optional PostgreSQL password must come from a secret file",
         )
+    # Entrypoint and Tor config must keep fail-closed proxy flags and bind only
+    # loopback/internal addresses.
+    base_dir = path.resolve().parent
+    entrypoint_path = base_dir / "entrypoint-cli.sh"
+    torrc_path = base_dir / "torrc"
+    if entrypoint_path.is_file():
+        entrypoint = entrypoint_path.read_text(encoding="utf-8")
+        for flag in (
+            "--socks-proxy",
+            "--socks-mode always",
+            "--smp-proxy unprotected",
+            "--smp-proxy-fallback no",
+        ):
+            require(flag in entrypoint, f"entrypoint-cli.sh: missing {flag}")
+        for forbidden in ("--socks-mode onion", "--smp-proxy-fallback yes"):
+            require(
+                forbidden not in entrypoint,
+                f"entrypoint-cli.sh: forbidden proxy flag {forbidden}",
+            )
+    else:
+        errors.append("entrypoint-cli.sh: missing")
+    if torrc_path.is_file():
+        torrc_lines = [
+            line.split("#", 1)[0].strip()
+            for line in torrc_path.read_text(encoding="utf-8").splitlines()
+        ]
+        directives = [line for line in torrc_lines if line]
+        allowed_binds = {
+            "127.0.0.1",
+            "::1",
+            "[::1]",
+            "10.89.10.2",
+            "10.89.20.2",
+        }
+        require(
+            any(line == "ClientOnly 1" for line in directives),
+            "torrc: ClientOnly 1 is required",
+        )
+        for directive in ("ControlPort", "ORPort", "ExitRelay"):
+            require(
+                not any(
+                    line == directive or line.startswith(directive + " ")
+                    for line in directives
+                ),
+                f"torrc: {directive} is forbidden",
+            )
+        for port_directive in ("SocksPort", "DNSPort"):
+            entries = [
+                line.split(None, 1)[1]
+                for line in directives
+                if line.startswith(port_directive + " ")
+            ]
+            require(bool(entries), f"torrc: {port_directive} is required")
+            for entry in entries:
+                bind = entry.rsplit(":", 1)[0] if ":" in entry else entry
+                require(
+                    bind in allowed_binds,
+                    f"torrc: {port_directive} bind must be loopback/internal, got {bind}",
+                )
+    else:
+        errors.append("torrc: missing")
     if errors:
         print("\n".join(f"ERROR: {e}" for e in errors), file=sys.stderr)
         return 1

@@ -1,12 +1,33 @@
-# Manual-only CI workflow. Per repository policy workflow_dispatch is the sole
-# trigger; never add push/pull_request/schedule. The workflow only validates
-# and builds ephemeral artifacts for handoff within this run; it never
-# publishes releases, packages, container images or credentials externally.
+# Validation workflow. Manual runs use workflow_dispatch; workflow_call lets
+# the reviewed update-simplex workflow validate one candidate SimpleX pair in
+# this reusable matrix. Never add push, pull_request or schedule triggers. The
+# workflow only validates and builds ephemeral artifacts for handoff within
+# this run; it never publishes releases, packages, container images or
+# credentials externally.
 name: ci
 
 on:
-  # Manual execution only: never run automatically on push, pull_request or schedule.
+  # Manual execution only; the scheduled update workflow may also call this
+  # reusable workflow to validate a single candidate SimpleX revision pair.
+  # Never add push or pull_request triggers.
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      simplex_chat_commit:
+        description: Candidate simplex-chat commit validated by the caller
+        type: string
+        required: false
+        default: ""
+      simplex_mq_commit:
+        description: Candidate simplexmq commit validated by the caller
+        type: string
+        required: false
+        default: ""
+      simplex_candidate_artifact:
+        description: Artifact name containing candidate lock manifests
+        type: string
+        required: false
+        default: ""
 
 # Least privilege: only repository contents are read; no write scopes/tokens.
 permissions:
@@ -33,6 +54,23 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Download candidate SimpleX manifests
+        if: inputs.simplex_candidate_artifact != ''
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ inputs.simplex_candidate_artifact }}
+          path: sources
+      - name: Verify candidate SimpleX manifests
+        if: inputs.simplex_candidate_artifact != ''
+        env:
+          EXPECTED_CHAT_COMMIT: ${{ inputs.simplex_chat_commit }}
+          EXPECTED_MQ_COMMIT: ${{ inputs.simplex_mq_commit }}
+        run: |
+          python3 scripts/ci/simplex_sources.py verify-candidate \
+            --chat-lock sources/simplex-chat.lock \
+            --mq-lock sources/simplexmq.lock \
+            --expected-chat-commit "$EXPECTED_CHAT_COMMIT" \
+            --expected-mq-commit "$EXPECTED_MQ_COMMIT"
       - name: Set up Python 3.12
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
@@ -44,7 +82,7 @@ jobs:
       # Compile all Python entry points/modules/tests before linting.
       - name: Python syntax
         run: |
-          python -m py_compile bot.py web_ui.py db.py i18n.py managed_links.py simplex_link_parser.py scrape_external_crawler.py security_utils.py net_utils.py config.py migrate_sqlite_to_pg.py scripts/ci/verify-sources.py scripts/ci/check-github-security.py tests/*.py
+          python -m py_compile bot.py web_ui.py db.py i18n.py managed_links.py simplex_link_parser.py scrape_external_crawler.py security_utils.py net_utils.py config.py migrate_sqlite_to_pg.py scripts/ci/verify-sources.py scripts/ci/simplex_sources.py scripts/ci/check-github-security.py tests/*.py
       - name: Ruff lint
         run: ruff check --no-cache .
       - name: Ruff format check
@@ -133,6 +171,23 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Download candidate SimpleX manifests
+        if: inputs.simplex_candidate_artifact != ''
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ inputs.simplex_candidate_artifact }}
+          path: sources
+      - name: Verify candidate SimpleX manifests
+        if: inputs.simplex_candidate_artifact != ''
+        env:
+          EXPECTED_CHAT_COMMIT: ${{ inputs.simplex_chat_commit }}
+          EXPECTED_MQ_COMMIT: ${{ inputs.simplex_mq_commit }}
+        run: |
+          python3 scripts/ci/simplex_sources.py verify-candidate \
+            --chat-lock sources/simplex-chat.lock \
+            --mq-lock sources/simplexmq.lock \
+            --expected-chat-commit "$EXPECTED_CHAT_COMMIT" \
+            --expected-mq-commit "$EXPECTED_MQ_COMMIT"
       - name: Set up Python 3.12
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
@@ -162,6 +217,23 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Download candidate SimpleX manifests
+        if: inputs.simplex_candidate_artifact != ''
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ inputs.simplex_candidate_artifact }}
+          path: sources
+      - name: Verify candidate SimpleX manifests
+        if: inputs.simplex_candidate_artifact != ''
+        env:
+          EXPECTED_CHAT_COMMIT: ${{ inputs.simplex_chat_commit }}
+          EXPECTED_MQ_COMMIT: ${{ inputs.simplex_mq_commit }}
+        run: |
+          python3 scripts/ci/simplex_sources.py verify-candidate \
+            --chat-lock sources/simplex-chat.lock \
+            --mq-lock sources/simplexmq.lock \
+            --expected-chat-commit "$EXPECTED_CHAT_COMMIT" \
+            --expected-mq-commit "$EXPECTED_MQ_COMMIT"
       - name: Set up Python 3.12
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
@@ -204,6 +276,23 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Download candidate SimpleX manifests
+        if: inputs.simplex_candidate_artifact != ''
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ inputs.simplex_candidate_artifact }}
+          path: sources
+      - name: Verify candidate SimpleX manifests
+        if: inputs.simplex_candidate_artifact != ''
+        env:
+          EXPECTED_CHAT_COMMIT: ${{ inputs.simplex_chat_commit }}
+          EXPECTED_MQ_COMMIT: ${{ inputs.simplex_mq_commit }}
+        run: |
+          python3 scripts/ci/simplex_sources.py verify-candidate \
+            --chat-lock sources/simplex-chat.lock \
+            --mq-lock sources/simplexmq.lock \
+            --expected-chat-commit "$EXPECTED_CHAT_COMMIT" \
+            --expected-mq-commit "$EXPECTED_MQ_COMMIT"
       - name: Install Haskell build dependencies
         run: |
           sudo apt-get update
@@ -215,6 +304,17 @@ jobs:
           if ! command -v ld.gold >/dev/null 2>&1; then
             sudo ln -sf "$(command -v ld)" /usr/local/bin/ld.gold
           fi
+      # Restore the Cabal store and toolchain cache before installing GHCUP so
+      # cached downloads are reused and never overwrite a freshly installed
+      # toolchain. Keys include lock manifests, tooling scripts, patches and
+      # exact toolchain versions so candidate/upstream changes invalidate them.
+      - name: Cache Cabal store
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cabal
+            ~/.ghcup
+          key: cabal-${{ runner.os }}-${{ matrix.backend }}-ghc-9.14.2-cabal-3.16.1.0-${{ hashFiles('sources/simplex-chat.lock', 'sources/simplexmq.lock', 'patches/**/*.patch', 'scripts/ci/build-simplex-source.sh', 'scripts/ci/prepare-simplex-source.sh', 'scripts/ci/verify-sources.py', 'scripts/ci/simplex_sources.py') }}
       # GHCUP download is SHA-256 verified and metadata URL pinned to a commit
       # containing GHC 9.14.2 and Cabal 3.16.1.0 (required by pinned SimpleXMQ).
       - name: Install GHCUP, GHC and Cabal
@@ -232,15 +332,6 @@ jobs:
           "$HOME/.ghcup/bin/ghcup" config set url-source "https://raw.githubusercontent.com/haskell/ghcup-metadata/a87e777ade5764a1edffa5626b1a60b9ea63edef/ghcup-0.1.0.yaml"
           "$HOME/.ghcup/bin/ghcup" install ghc 9.14.2 --set
           "$HOME/.ghcup/bin/ghcup" install cabal 3.16.1.0 --set
-      # Cache toolchain/Cabal store keyed by lock files, toolchain versions and
-      # the build script, so pinned source changes invalidate cached inputs.
-      - name: Cache Cabal store
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cabal
-            ~/.ghcup
-          key: cabal-${{ runner.os }}-${{ matrix.backend }}-ghc-9.14.2-cabal-3.16.1.0-${{ hashFiles('sources/simplex-chat.lock', 'sources/simplexmq.lock', 'scripts/ci/build-simplex-source.sh') }}
       - name: Build pinned SimpleX sources
         env:
           SIMPLEX_CLIENT_BACKEND: ${{ matrix.backend }}
@@ -250,6 +341,7 @@ jobs:
       # Assert built commit markers and selected backend match the lock files.
       - name: Verify versions and commits
         run: |
+          (cd "$RUNNER_TEMP/simplex-out" && sha256sum -c SHA256SUMS)
           cat "$RUNNER_TEMP/simplex-out/simplex-chat.version"
           cat "$RUNNER_TEMP/simplex-out/simplex-chat.commit"
           cat "$RUNNER_TEMP/simplex-out/simplexmq.commit"
@@ -264,6 +356,7 @@ jobs:
           name: simplex-source-build-${{ matrix.backend }}
           path: ${{ runner.temp }}/simplex-out
           retention-days: 3
+          if-no-files-found: error
 
   # Smoke-tests the default SQLite/SQLCipher artifact from build-simplex using
   # the isolated local script (dummy SMP address, no public SimpleX servers).
@@ -277,6 +370,23 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Download candidate SimpleX manifests
+        if: inputs.simplex_candidate_artifact != ''
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ inputs.simplex_candidate_artifact }}
+          path: sources
+      - name: Verify candidate SimpleX manifests
+        if: inputs.simplex_candidate_artifact != ''
+        env:
+          EXPECTED_CHAT_COMMIT: ${{ inputs.simplex_chat_commit }}
+          EXPECTED_MQ_COMMIT: ${{ inputs.simplex_mq_commit }}
+        run: |
+          python3 scripts/ci/simplex_sources.py verify-candidate \
+            --chat-lock sources/simplex-chat.lock \
+            --mq-lock sources/simplexmq.lock \
+            --expected-chat-commit "$EXPECTED_CHAT_COMMIT" \
+            --expected-mq-commit "$EXPECTED_MQ_COMMIT"
       - name: Set up Python 3.12
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
@@ -286,8 +396,10 @@ jobs:
         with:
           name: simplex-source-build-sqlite
           path: ${{ runner.temp }}/simplex-out
-      - name: Restore executable bit on built binary
-        run: chmod +x "${{ runner.temp }}/simplex-out/simplex-chat"
+      - name: Verify built artifact checksums and executable bit
+        run: |
+          (cd "${{ runner.temp }}/simplex-out" && sha256sum -c SHA256SUMS)
+          chmod +x "${{ runner.temp }}/simplex-out/simplex-chat"
       # Install only runtime shared libraries plus the pinned WebSocket client;
       # no compiler/toolchain is needed for this smoke test.
       - name: Install runtime libs and WebSocket client
@@ -312,6 +424,23 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Download candidate SimpleX manifests
+        if: inputs.simplex_candidate_artifact != ''
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ inputs.simplex_candidate_artifact }}
+          path: sources
+      - name: Verify candidate SimpleX manifests
+        if: inputs.simplex_candidate_artifact != ''
+        env:
+          EXPECTED_CHAT_COMMIT: ${{ inputs.simplex_chat_commit }}
+          EXPECTED_MQ_COMMIT: ${{ inputs.simplex_mq_commit }}
+        run: |
+          python3 scripts/ci/simplex_sources.py verify-candidate \
+            --chat-lock sources/simplex-chat.lock \
+            --mq-lock sources/simplexmq.lock \
+            --expected-chat-commit "$EXPECTED_CHAT_COMMIT" \
+            --expected-mq-commit "$EXPECTED_MQ_COMMIT"
       - name: Set up Python 3.12
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
@@ -321,8 +450,10 @@ jobs:
         with:
           name: simplex-source-build-postgres
           path: ${{ runner.temp }}/simplex-out
-      - name: Restore executable bit on built binary
-        run: chmod +x "${{ runner.temp }}/simplex-out/simplex-chat"
+      - name: Verify built artifact checksums and executable bit
+        run: |
+          (cd "${{ runner.temp }}/simplex-out" && sha256sum -c SHA256SUMS)
+          chmod +x "${{ runner.temp }}/simplex-out/simplex-chat"
       - name: Install runtime libs and WebSocket client
         run: |
           sudo apt-get update
@@ -359,11 +490,34 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Download candidate SimpleX manifests
+        if: inputs.simplex_candidate_artifact != ''
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ inputs.simplex_candidate_artifact }}
+          path: sources
+      - name: Verify candidate SimpleX manifests
+        if: inputs.simplex_candidate_artifact != ''
+        env:
+          EXPECTED_CHAT_COMMIT: ${{ inputs.simplex_chat_commit }}
+          EXPECTED_MQ_COMMIT: ${{ inputs.simplex_mq_commit }}
+        run: |
+          python3 scripts/ci/simplex_sources.py verify-candidate \
+            --chat-lock sources/simplex-chat.lock \
+            --mq-lock sources/simplexmq.lock \
+            --expected-chat-commit "$EXPECTED_CHAT_COMMIT" \
+            --expected-mq-commit "$EXPECTED_MQ_COMMIT"
       - name: Install Podman
         run: |
           sudo apt-get update
           sudo apt-get install -y podman python3-yaml
-          if command -v podman-compose >/dev/null 2>&1; then :; elif podman compose version >/dev/null 2>&1; then :; else sudo apt-get install -y podman-compose || true; fi
+          if command -v podman-compose >/dev/null 2>&1; then
+            :
+          elif podman compose version >/dev/null 2>&1; then
+            :
+          else
+            sudo apt-get install -y podman-compose
+          fi
       - name: Prepare ephemeral test secrets
         run: |
           mkdir -p secrets
@@ -402,3 +556,5 @@ jobs:
           fi
           podman run --rm --entrypoint /usr/local/bin/simplex-chat crawlerbot-cli-ci --version | head -n 1
           test "$(podman run --rm --entrypoint cat crawlerbot-cli-ci /usr/local/share/simplex-chat.backend)" = "sqlite"
+          test "$(podman run --rm --entrypoint cat crawlerbot-cli-ci /usr/local/share/simplexmq.commit)" = "$(python3 -c 'import json; print(json.load(open("sources/simplexmq.lock"))["commit"])')"
+          test "$(podman run --rm --entrypoint cat crawlerbot-cli-ci /usr/local/share/simplex-chat.commit)" = "$(python3 -c 'import json; print(json.load(open("sources/simplex-chat.lock"))["commit"])')"

@@ -2,11 +2,14 @@
 """Static assertions for crawlerbot's versioned GitHub security configuration.
 
 Validates configuration without contacting GitHub or executing workflows:
-workflows remain manual-only, use least-privilege permissions, pin external
-actions to full commit SHAs with version comments, disable checkout credential
-persistence, and declare timeouts/concurrency; Dependabot covers the repository
-ecosystems; security policy/issue links use private vulnerability reporting;
-and ignore files exclude local environment/key material.
+workflows remain workflow_dispatch-only except the reviewed scheduled
+update-simplex workflow and reusable ci workflow, use least-privilege
+permissions (write only on SARIF upload or the update publish job), pin
+external actions to full commit SHAs with version comments, disable checkout
+credential persistence, and declare timeouts/concurrency; Dependabot covers
+the repository ecosystems; security policy/issue links use private
+vulnerability reporting; and ignore files exclude local environment/key
+material.
 Exit 0 when all checks pass, 1 with errors on stderr otherwise.
 """
 
@@ -45,12 +48,21 @@ def iter_steps(jobs: dict[str, Any]):
                 yield job_id, step
 
 
+ALLOWED_TRIGGERS = {
+    "ci.yml": {"workflow_dispatch", "workflow_call"},
+    "update-simplex.yml": {"workflow_dispatch", "schedule"},
+}
+DEFAULT_TRIGGERS = {"workflow_dispatch"}
+
+
 def check_permissions(
     path: Path,
     job_id: str,
     permissions: Any,
     has_upload_sarif: bool,
     errors: list[str],
+    *,
+    allow_publish_write: bool = False,
 ) -> None:
     rel = path.relative_to(ROOT)
     if not isinstance(permissions, dict) or not permissions:
@@ -58,6 +70,14 @@ def check_permissions(
         return
     for scope, level in permissions.items():
         if scope == "contents" and level == "read":
+            continue
+        if (
+            scope == "contents"
+            and level == "write"
+            and allow_publish_write
+            and rel.as_posix() == ".github/workflows/update-simplex.yml"
+            and job_id == "publish"
+        ):
             continue
         if scope == "security-events" and level == "write" and has_upload_sarif:
             continue
@@ -72,8 +92,25 @@ def check_workflow(path: Path, errors: list[str]) -> None:
         return
 
     triggers = data.get("on", data.get(True))
-    if not isinstance(triggers, dict) or set(triggers) != {"workflow_dispatch"}:
-        errors.append(f"{rel}: workflow_dispatch must be the sole trigger")
+    allowed_triggers = ALLOWED_TRIGGERS.get(path.name, DEFAULT_TRIGGERS)
+    if not isinstance(triggers, dict) or set(triggers) != allowed_triggers:
+        errors.append(
+            f"{rel}: triggers must be exactly {sorted(allowed_triggers)} "
+            "(workflow_dispatch-only except declared reusable update validation)"
+        )
+    if "schedule" in allowed_triggers and isinstance(triggers, dict):
+        schedule = triggers.get("schedule")
+        if not isinstance(schedule, list) or not schedule:
+            errors.append(f"{rel}: schedule must contain at least one cron entry")
+        else:
+            for entry in schedule:
+                cron = entry.get("cron") if isinstance(entry, dict) else None
+                if not isinstance(cron, str) or len(cron.split()) != 5:
+                    errors.append(f"{rel}: invalid schedule cron entry: {entry!r}")
+    if "workflow_call" in allowed_triggers and isinstance(triggers, dict):
+        workflow_call = triggers.get("workflow_call")
+        if not isinstance(workflow_call, dict):
+            errors.append(f"{rel}: workflow_call inputs mapping is required")
 
     permissions = data.get("permissions")
     check_permissions(path, "workflow", permissions, False, errors)
@@ -92,9 +129,13 @@ def check_workflow(path: Path, errors: list[str]) -> None:
         if not isinstance(job, dict):
             errors.append(f"{rel}: {job_id}: job must be a mapping")
             continue
-        timeout = job.get("timeout-minutes")
-        if not isinstance(timeout, int) or timeout <= 0:
-            errors.append(f"{rel}: {job_id}: positive timeout-minutes is required")
+        # Reusable-workflow call jobs cannot set timeout-minutes in GitHub
+        # Actions syntax; their called workflow jobs each declare timeouts.
+        reusable_call = isinstance(job.get("uses"), str)
+        if not reusable_call:
+            timeout = job.get("timeout-minutes")
+            if not isinstance(timeout, int) or timeout <= 0:
+                errors.append(f"{rel}: {job_id}: positive timeout-minutes is required")
         steps = list(iter_steps({job_id: job}))
         has_upload_sarif = any(
             str(step.get("uses", "")).startswith("github/codeql-action/upload-sarif@")
@@ -102,7 +143,12 @@ def check_workflow(path: Path, errors: list[str]) -> None:
         )
         if "permissions" in job:
             check_permissions(
-                path, job_id, job["permissions"], has_upload_sarif, errors
+                path,
+                job_id,
+                job["permissions"],
+                has_upload_sarif,
+                errors,
+                allow_publish_write=True,
             )
         for _, step in steps:
             uses = step.get("uses")
