@@ -3733,8 +3733,9 @@ def get_scrape_contact(contact_id: int):
 def find_contact_id_by_link_token(token: str):
     """Best-effort map a contact invite token to an existing frontend contact id.
 
-    We keep this app-DB only to avoid writing into SimpleX DBs. It is used by
-    one-shot helper scripts through imports if needed.
+    Reads the local SimpleX CLI SQLite database read-only (never writes to it)
+    and is used by one-shot helper scripts through imports if needed. It is
+    disabled when crawlerbot uses PostgreSQL.
     """
     if not token:
         return None
@@ -13856,8 +13857,9 @@ class CrawlerBot:
         command returns 'cannot start a transaction within a transaction' or simply
         times out. Manual `podman restart` was the old workaround. This worker
         detects the stuck state automatically and closes the WebSocket so that
-        main() reconnects. The CLI entrypoint's own restart loop will clean any
-        stale journal files and restart simplex-chat if needed.
+        main() reconnects. The CLI entrypoint supervises and restarts
+        simplex-chat if needed without modifying or deleting SQLite, WAL, SHM
+        or journal files.
         """
         # Thresholds: force reconnect after this many consecutive timeouts AND
         # after being stuck for at least this many seconds.

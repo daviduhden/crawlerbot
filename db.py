@@ -458,10 +458,12 @@ class PGConnection:
     """Small DB-API-like wrapper around a pooled psycopg 3 connection.
 
     Connections run in autocommit mode, so ``commit``/``rollback`` are
-    compatibility no-ops and there is no multi-statement transaction. ``close``
-    marks the wrapper closed before returning the connection to the pool, so
-    double-close is harmless and further operations raise ProgrammingError.
-    ``row_factory`` is accepted for sqlite3 compatibility but ignored.
+    compatibility no-ops for single statements; use the ``transaction()``
+    context manager (also exposed through ``db.transaction()``) for explicit
+    multi-statement transactions. ``close`` marks the wrapper closed before
+    returning the connection to the pool, so double-close is harmless and
+    further operations raise ProgrammingError. ``row_factory`` is accepted for
+    sqlite3 compatibility but ignored.
     """
 
     def __init__(self, pool: Any, conn: Any, pool_ref: Any):

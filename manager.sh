@@ -11,7 +11,7 @@
 #   frontend           bot.py BOT_ROLE=frontend       (DM search, commands)
 #   web-ui             web_ui.py dashboard            (port 8000)
 #
-# Design rules (learned the hard way, see docs/OPERATIONS.md):
+# Design rules (learned the hard way, see docs/administration/operations.md):
 #   1. NEVER remove containers to stop them ("podman stop" only).
 #      Recreating a CLI container preserves mounted data, but replaces its
 #      container-local rootfs/tmpfs; restarting is safer and keeps container-

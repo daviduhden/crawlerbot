@@ -134,9 +134,10 @@ for path in ("sources/simplex-chat.lock", "sources/simplexmq.lock"):
 PY
 fi
 
-# --check is read-only with respect to the project: it queries upstream master
-# refs (non-interactive git) and downloads the latest cabal.project over HTTPS
-# to report whether upstream pins a different simplexmq commit.
+# --check is read-only with respect to the project: it queries the recorded
+# upstream branch refs (non-interactive git) and downloads the latest
+# cabal.project over HTTPS to report whether upstream pins a different
+# simplexmq commit.
 if [ "$DO_CHECK" = "1" ]; then
 	latest_chat=$(GIT_TERMINAL_PROMPT=0 git ls-remote "$CHAT_URL" "refs/heads/$chat_branch" | awk '{print $1}' | head -n 1)
 	latest_mq=$(GIT_TERMINAL_PROMPT=0 git ls-remote "$MQ_URL" "refs/heads/$mq_branch" | awk '{print $1}' | head -n 1)

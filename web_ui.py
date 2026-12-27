@@ -8,9 +8,11 @@ outbox-based replies/broadcasts, read-state sync, OSINT member search and
 managed permanent address/group-link administration.
 
 Trust boundaries and security:
-  - Browser clients are untrusted. Loopback clients are allowed without a
-    password; non-loopback clients are denied unless ``WEBUI_PASSWORD`` /
-    ``WEBUI_PASSWORD_FILE`` is configured and must send HTTP Basic credentials.
+  - Browser clients are untrusted. Loopback clients are passwordless only when
+    no password is configured or the development-only loopback opt-out is set;
+    non-loopback clients are denied unless ``WEBUI_PASSWORD`` /
+    ``WEBUI_PASSWORD_FILE`` is configured. A configured password is required
+    for loopback and proxied clients too.
   - State-changing requests must be same-origin (when ``Origin`` is present)
     and carry ``X-Requested-With: XMLHttpRequest``, blocking cross-site form
     CSRF against browser-cached Basic credentials.
@@ -1169,8 +1171,8 @@ def get_groups(
         banned_clause = "AND g.status='deleted_by_creator'"
     elif filter == "all":
         banned_clause = ""
-    # NOTE: 'channels'/'groups' branches REMOVED — channel
-    # support is excluded and is_channel is no longer populated: no UI uses it.
+    # Community type filters (group/channel/unknown) are applied separately
+    # through the community_type columns and shared community model.
     elif filter == "captcha":
         # NOTE: PENDING groups with the SimpleX Directory bot (captcha required).
         # Show ONLY groups in pending_review/pending_approval with has_directory_captcha=1.

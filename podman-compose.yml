@@ -16,10 +16,12 @@ version: "3.8"
 # network namespace of their CLI (network_mode: service:...) and reach it
 # over loopback only.
 #
-# Storage: SQLite/SQLCipher is the default embedded store for crawlerbot and
-# both SimpleX Chat profiles. PostgreSQL is optional (Compose profile
-# "postgres"; set CRAWLER_DB_BACKEND=postgres, SIMPLEX_DB_BACKEND=postgres,
-# SIMPLEX_CLIENT_BACKEND=postgres and COMPOSE_PROFILES=postgres). When enabled,
+# Storage: SQLite is the default embedded store for crawlerbot (Python sqlite3;
+# no application-level SQLCipher key is injected) and both SimpleX Chat profiles
+# use the upstream SQLCipher-capable SQLite build. PostgreSQL is optional
+# (Compose profile "postgres"; set CRAWLER_DB_BACKEND=postgres,
+# SIMPLEX_DB_BACKEND=postgres, SIMPLEX_CLIENT_BACKEND=postgres and
+# COMPOSE_PROFILES=postgres). When enabled,
 # PostgreSQL uses separate databases/roles per component on the internal db
 # network with no published port. Host bind mounts under ./simplex-data*,
 # ./bot-data, ./logs* and ./secrets hold identity stores and runtime state;
@@ -28,7 +30,7 @@ version: "3.8"
 # Secrets: ./secrets/* files (mode 0600, gitignored) are mounted read-only
 # into only the containers that need them; mounted this way they are not baked
 # into images or passed as plain environment values. Generate them with
-# ./setup.sh or see docs/POSTGRESQL.md.
+# ./setup.sh or see docs/administration/postgresql.md.
 #
 # Explicit static IPs in 10.89.0.0/16 are referenced by environment variables
 # (TOR_HOST, DNS, DB hosts), so keep subnets and addresses aligned when editing.

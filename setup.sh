@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# crawlerbot — first-run setup (SQLite/SQLCipher default, optional PostgreSQL,
-# Tor-only SimpleX).
+# crawlerbot — first-run setup (SQLite default for crawlerbot, SQLCipher-capable
+# SQLite build for SimpleX CLIs, optional PostgreSQL, Tor-only SimpleX).
 # Creates local data directories and file-based secrets, validates pinned
 # source manifests, then builds images and starts the compose stack.
 set -euo pipefail
@@ -60,7 +60,7 @@ if [ -n "${WEBUI_PASSWORD:-}" ] && [ ! -s secrets/webui_password ]; then
 	printf '%s' "$WEBUI_PASSWORD" >secrets/webui_password
 	chmod 600 secrets/webui_password
 fi
-[ -f bot-data/crawler.db ] && echo "  (note: existing SQLite crawler.db preserved — optional migration is explicit; see docs/MIGRATION.md)"
+[ -f bot-data/crawler.db ] && echo "  (note: existing SQLite crawler.db preserved — optional migration is explicit; see docs/administration/migration.md)"
 
 echo "[2/4] Checking pinned SimpleX source manifests..."
 # Verify full 40-hex commits and that upstream simplex-chat's cabal.project

@@ -8,8 +8,9 @@
 # - The CLI is started ONLY after Tor's SOCKS5 port answers. If Tor is not
 #   available, simplex-chat is never started (fail-closed); container network
 #   topology also prevents direct clearnet access.
-# - SQLite/SQLCipher is the default SimpleX CLI store. In optional PostgreSQL
-#   mode the entrypoint also waits for a TCP answer from PostgreSQL before
+# - The upstream SQLCipher-capable SQLite build is the default SimpleX CLI
+#   store; this entrypoint does not inject a passphrase itself. In optional
+#   PostgreSQL mode it also waits for a TCP answer from PostgreSQL before
 #   starting or respawning simplex-chat. It never creates an identity, schema
 #   or database itself; simplex-chat owns its schema.
 # - This script NEVER modifies, deletes or checkpoints SimpleX Chat's SQLite
