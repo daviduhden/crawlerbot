@@ -85,9 +85,10 @@ SQLite columns match the compatibility contract):
   legacy bot address fields and `last_ping` heartbeat.
 - `messages` — stored group/contact messages (group/contact IDs, sender, text,
   type, file path, captcha flag, timestamp, `chat_item_id`, `deleted_from_cli`).
-- `contacts` — known users with profile fields, timestamps, hidden/unread/
-  moderation fields, opt-in leaderboard (`accept_rank`, `rank_name`),
-  closed/ignored flags, `image_file`, `rate_limit_exempt`, `language`.
+- `contacts` — known users with profile fields, timestamps, hidden/moderation
+  fields, opt-in leaderboard (`accept_rank`, `rank_name`), closed/ignored
+  flags, `image_file`, `rate_limit_exempt`, `language`. Unread counts are
+  derived in `web_ui.py` from `messages`/`read_state`, not stored here.
 - `outbox` — outbound reply/broadcast queue rows (`target_ref`, text, status,
   `created_at`, `last_error`, `broadcast_id`).
 - `notify_subscriptions`, `notify_sent`, `notify_outbox` — saved searches,
@@ -114,7 +115,11 @@ SQLite columns match the compatibility contract):
 - `read_state` — per-chat (`contact`/`group`) monotonic last-seen message ID
   for unread/read sync.
 - `broadcasts` — broadcast job snapshots/counters (`contact_ids`, message,
-  total/sent/failed, status, start/finish times).
+  total/sent/failed, status, start/finish times). Known layout detail: SQLite
+  `broadcasts` and `outbox.broadcast_id` are created lazily by
+  `web_ui.py` on the first broadcast endpoint call, not by `bot.py`'s
+  `init_db()` or `schema_contract.py` (PostgreSQL migration `001` includes
+  them).
 - `osint_members`, `osint_index_state` — roster member rows (in the sidecar
   SQLite DB by default) and per-group roster indexing state.
 
@@ -142,10 +147,12 @@ PostgreSQL uses versioned SQL files in `migrations/postgres/`, applied by
   constraints** — referential integrity/privacy is application-enforced. One
   least-privilege crawlerbot role owns the tables used by bots and dashboard.
 - `db.py` translates SQLite-flavored DML (`?` placeholders to `%s`,
-  `INSERT OR IGNORE`/`REPLACE`, `COLLATE NOCASE` approximated with `LOWER`,
-  `RETURNING id` for known serial tables) and exposes a `sqlite3`-like
-  `PGConnection`/`HybridRow` surface. Legacy startup DDL is ignored in
-  PostgreSQL mode because migrations own the schema.
+  `INSERT OR IGNORE`, `INSERT OR REPLACE` only for `bot_state` via
+  `ON CONFLICT(key) DO UPDATE`, `COLLATE NOCASE` approximated with targeted
+  `LOWER(...)`, `RETURNING id` for known serial tables consumed internally for
+  `lastrowid`) and exposes a `sqlite3`-like `PGConnection`/`HybridRow` surface.
+  Other tables using `INSERT OR REPLACE` fall back to plain `INSERT`. Legacy
+  startup DDL is ignored in PostgreSQL mode because migrations own the schema.
 
 ### Migration summary
 
@@ -175,8 +182,8 @@ Exact column types/nullability/defaults are defined in
 
 ## Transactions and compatibility helpers
 
-- Use `db_layer.transaction(conn)` (imported as `db` in `bot.py`/`web_ui.py`)
-  for multi-statement critical writes. On SQLite it issues `BEGIN IMMEDIATE`
+- Use `db_layer.transaction(conn)` (imported as `db_layer` in
+  `bot.py`/`web_ui.py`) for multi-statement critical writes. On SQLite it issues `BEGIN IMMEDIATE`
   (unless already in a transaction, where it reuses the outer transaction) and
   commits/rolls back; on PostgreSQL it uses the pooled connection's explicit
   transaction (nested calls reuse the outer transaction and are not
@@ -198,16 +205,18 @@ Exact column types/nullability/defaults are defined in
 - Source is opened read-only (`mode=ro`) and never modified/deleted; paths
   containing `simplex-data` are refused with exit 2. It does not migrate SimpleX
   Chat/SimpleXMQ SQLite files.
-- Modes: default copy (applies migrations, copies common columns for known
-  crawlerbot tables in deterministic order, idempotent `ON CONFLICT DO NOTHING`
-  with conflicts skipped silently except the seeded `stats` row which updates
-  source counters, advances serial sequences, verifies target row counts >=
-  source counts), `--dry-run` (inspect and report without connecting/writing
-  target; still syntactically requires `--postgres`), and `--verify-only`
-  (compare source/target row counts only; does not inspect target columns and
-  can error on missing target tables). Type/nullability metadata is recorded
-  but not fully prevalidated before batches commit; an unreadable password file
-  in copy mode can fail before structured report handling.
+- Modes: default copy (first applies migrations under `crawlerbot_migrations`,
+  then holds `crawlerbot_sqlite_migration` for copy; copies common columns for
+  known crawlerbot tables in deterministic order, idempotent
+  `ON CONFLICT DO NOTHING` with conflicts skipped silently except the seeded
+  `stats` row which updates the target `stats` row from source values, advances
+  serial sequences, verifies target row counts >= source counts), `--dry-run`
+  (inspect and report without connecting/writing target; still syntactically
+  requires `--postgres`), and `--verify-only` (compare source/target row counts
+  only; does not inspect target columns and can error on missing target tables).
+  Type/nullability metadata is recorded but not fully prevalidated before
+  batches commit; an unreadable password file fails before structured report
+  handling in both modes.
 - Options: `--sqlite PATH` (required), `--postgres DSN` (required),
   `--batch-size` 1–5,000 default 500, `--report PATH` JSON report. A session
   advisory lock (`crawlerbot_sqlite_migration`) is held for the copy; batches

@@ -23,10 +23,11 @@ container image; crawlerbot itself contains no Haskell code.
   contact controls, maintenance mode, broadcasts, and explicit management of
   permanent addresses and reusable community links.
 - **Privacy-conscious defaults**: member search (OSINT) is disabled by default;
-  DMs, media, OSINT rows and captcha image files have configurable retention
-  controls (known retention gaps are documented); public exports use an explicit
-  field allowlist and authorized public links only; no telemetry, trackers or
-  external CDN assets are included.
+  DMs, media, OSINT rows and captcha capture images have configurable retention
+  controls with documented gaps (captcha pending rows/answers and frontend
+  temporary exports are not automatically pruned under default Compose); public
+  exports use an explicit field allowlist and authorized public links only; no
+  telemetry, trackers or external CDN assets are included.
 - **Hardened deployment**: rootless Podman, read-only root filesystems,
   non-root UIDs, dropped capabilities, no-new-privileges, resource limits,
   internal-only service networks and fail-closed Tor-only SimpleX traffic.
@@ -102,9 +103,13 @@ The dashboard is intended for loopback access first. Use an SSH tunnel or a TLS
 reverse proxy for remote access; set `WEBUI_ALLOWED_HOSTS` to the proxied
 hostname so the Host allowlist accepts it.
 
-Never expose the dashboard without a password and TLS. The application accepts
-`WEBUI_PASSWORD_FILE` (preferred) or `WEBUI_PASSWORD`, and enforces a configured
-password for loopback and proxied clients too. **Current Compose wiring gap:**
+Never expose the dashboard without a password and TLS. Without a configured
+password, a local reverse proxy or forwarded tunnel connects from loopback and
+is treated as passwordless; the Host allowlist is not authentication. Configure
+a password before exposing the dashboard through any proxy, tunnel or remote
+route. The application accepts `WEBUI_PASSWORD_FILE` (preferred) or
+`WEBUI_PASSWORD`, and enforces a configured password for loopback and proxied
+clients too. **Current Compose wiring gap:**
 `podman-compose.yml` leaves those environment variables commented out and does
 not mount `secrets/webui_password` into `web-ui`, so setting
 `WEBUI_PASSWORD_FILE` in the shell alone is not enough. Follow the exact

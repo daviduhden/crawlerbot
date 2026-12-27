@@ -108,7 +108,11 @@ actionlint .github/workflows/*.yml
 
 The CI `quality` job additionally runs Hadolint for each Dockerfile, typed
 module checks (`mypy`), security static analysis (`bandit`), and a dependency
-audit (`pip-audit`). Matching commands are:
+audit (`pip-audit`). CI does not run `simplex_sources.py validate` or full
+`verify-sources.py` in `quality` (lock validation is covered by `unit-tests`
+manifest tests; candidate artifacts run `verify-candidate` only from the update
+workflow). The `containers` job installs distro `python3-yaml` rather than the
+pinned dev PyYAML. Matching local commands are:
 
 ```bash
 mypy --ignore-missing-imports --follow-imports=skip --allow-untyped-defs \
@@ -122,7 +126,7 @@ pip-audit -r requirements.txt -r requirements-web.txt -r requirements-dev.txt
 
 ## Local unit tests and coverage
 
-Unit tests use synthetic fixtures and the default SQLite backend by default:
+Unit tests use synthetic fixtures and the default SQLite backend:
 
 ```bash
 python -m unittest discover -s tests -p 'test_*.py' -v
@@ -134,9 +138,9 @@ Use only synthetic data. Never point tests or tools at real operator
 databases, credentials, environment files, SimpleX groups or servers, or
 private keys. PostgreSQL integration suites (`tests.test_postgres_integration`
 and `tests.test_bot_postgres`) are normally run by the `postgres-integration`
-CI job against a disposable local test database with ephemeral credentials; if
-you run them locally, use a fresh test-only database and never an operator
-instance.
+CI job against a disposable local test database on an ephemeral runner with
+synthetic test-only credentials; if you run them locally, use a fresh
+test-only database and never an operator instance.
 
 ## Continuous integration workflows
 

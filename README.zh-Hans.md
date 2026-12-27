@@ -17,13 +17,15 @@
 - **受管链接**：稳定的 frontend 联系地址、文本/二维码导出、显式撤销/轮换；
   社区可复用链接仅通过官方 SimpleX 操作并在操作员授权后创建。频道
   Contributor 链接需要额外的明确贡献者同意。
-- **隐私**：默认关闭 OSINT 成员索引、可配置保留期限、导出使用显式字段
-  白名单，无遥测/外部 CDN。
+- **隐私**：默认关闭 OSINT 成员索引、可配置保留期限但有已记录的缺口
+  （默认 Compose 配置下 captcha 行/答案与 frontend 临时导出不会自动清理）、
+  导出使用显式字段白名单，无遥测/外部 CDN。
 - **语言**：`en-US`、`es-ES`、`ru-RU`、`zh-Hans`（`/language`）。
 
 启动：`./setup.sh`。请参阅 [INSTALL.md](INSTALL.md) 了解环境要求、首次构建
 注意事项，以及**如何正确启用面板认证**（当前 Compose 文件本身不会挂载密码；
-不要在未启用认证和 TLS 的情况下暴露面板）。
+未配置密码时，本地反向代理或 SSH 隧道也会被视为 loopback 并免认证；不要在
+未启用认证和 TLS 的情况下暴露面板）。
 
 主要指南：[机器人](docs/user-guide/bot.md)、
 [面板](docs/user-guide/dashboard.md)、

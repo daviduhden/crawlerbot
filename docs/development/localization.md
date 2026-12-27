@@ -7,8 +7,10 @@ service is used and no user data is sent for translation.
 ## Bot
 
 - `i18n.t(locale, key, **params)` loads catalogs, falls back to `en-US` and
-  then the key/default, validates interpolation fields and supports plural
-  keys (`key_one`/`key_other` with `count`).
+  then the key/default, ignores unknown keyword values and safely returns the
+  unformatted template on missing/malformed placeholders; plural selection is
+  the binary rule `int(count) == 1` → `key_one`/`key_other` rather than
+  locale-specific plural rules.
 - `/language` (with no argument it shows the current and available locales) and
   `/language en-US|es-ES|ru-RU|zh-Hans` persist `contacts.language`.
 - Commands remain language-independent. Stored group names and descriptions
@@ -25,9 +27,13 @@ service is used and no user data is sent for translation.
   language-only aliases) resolve through `i18n.resolve_locale()` in
   `/language`; unknown values are rejected there. Web routes normalize with
   `i18n.normalize_locale()` and return the `en-US` catalog for an unknown
-  locale, so unknown-input behavior differs by surface. Transient non-default
-  catalog read failures fall back to `en-US` without permanently caching the
-  fallback. A failure to load the default catalog raises an error.
+  locale, so unknown-input behavior differs by surface. Browser `i18n.js`
+  prefix mapping (`es-MX` → `es-ES`, `zh-TW` → `zh-Hans`) also differs from
+  server `resolve_locale`/`normalize_locale`, which treat those tags as unknown.
+  Transient non-default catalog read failures fall back to `en-US` without
+  permanently caching the fallback; a failure to load the default catalog raises
+  during loading/startup validation, while `i18n.t()` catches it and falls back
+  to the supplied default/key.
 
 ## Web
 
@@ -44,9 +50,14 @@ service is used and no user data is sent for translation.
 ## Validation and adding keys
 
 `i18n.validate_catalogs()` checks JSON validity, key parity, exact placeholder
-multiplicities and format-string validity (without executing interpolation).
-CI runs it and both bot and web startup call `i18n.validate_or_raise()` so
-broken catalogs fail fast. Run the same check locally with:
+multiplicities and format-string validity; it exercises templates with empty
+placeholder values but does not execute interpolated content. CI runs it and
+both bot and web startup call `i18n.validate_or_raise()` so broken catalogs
+fail fast. Known limitations: only marked UI elements/navigation/tabs/select
+placeholders use catalogs (`index.html` has a limited set, `queue.html` and
+`graph.html` none); most dashboard labels/placeholders/dynamic JS strings,
+maintenance/DM defaults, menu labels and `i18n.js` `aria-label="Language"`
+remain hardcoded English, and the `bot.maintenance` catalog key is unused. Run the same check locally with:
 
 ```bash
 python3 -c 'import i18n; errors = i18n.validate_catalogs(); assert not errors, errors'
@@ -71,12 +82,6 @@ compatibility.
 
 - Some legacy, less-common bot responses may still be English; new strings must
   be added to all four catalogs, and remaining hard-coded messages should be
-  centralized over time. Static UI labels use `locales/*.json`, and new
-  strings must be added to all four catalogs.
-- The maintenance mode notice prefix and SimpleX bot menu command labels
-  registered via `/set bot commands` are currently English. Operator-supplied
-  maintenance message files are displayed as configured and are not translated
-  by the catalogs.
-- Many diagnostic logs and dynamic JavaScript labels are hardcoded English;
-  some web filters and managed-link controls use `web.*` keys through
-  `window.crawlerbotT`, while other dynamic labels still need centralization.
+  centralized over time. Operator-supplied maintenance message files are
+  displayed as configured and are not translated; diagnostic logs remain
+  hardcoded English.

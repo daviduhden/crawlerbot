@@ -12,4 +12,6 @@ patch's SHA-256 digest. Prefer, in order: official upstream API/CLI behavior,
 changes in crawlerbot, official build/configuration options, crawlerbot
 adapters, and only then a minimal upstream patch. Every patch must have a
 technical justification, a specific removal condition and tests proving it
-applies cleanly to the pinned and candidate revisions.
+applies cleanly to the pinned and candidate revisions. Add a README entry for
+each patch documenting purpose, affected files, internal dependencies, removal
+condition, risk and privacy impact.

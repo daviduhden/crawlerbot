@@ -40,9 +40,10 @@ for invitation and publication policy see
 ## OSINT and user protection
 
 `OSINT_ENABLED=0` by default disables roster indexing, `/osint`, and web member
-APIs (including group member listing). Enabling it requires explicit
-policy/consent; operator opt-in does not replace the consent of the people
-affected. Retention pruning for previously collected member rows and avatars
+APIs (including group member listing); endpoints and worker paths require the
+effective opt-in (`OSINT_ENABLED` and `MEMBER_INDEX_ENABLED`). Enabling it
+requires explicit policy/consent; operator opt-in does not replace the consent
+of the people affected. Retention pruning for previously collected member rows and avatars
 still runs when OSINT is disabled so old data does not remain indefinitely.
 Profile/PFP hashes are heuristic correlation, not anonymity.
 
@@ -77,10 +78,11 @@ active policy-compatible links explicitly authorized for publication
 unauthorized contributor links never appear in exports, search results,
 notifications, rankings or public APIs/QR; notifications require a matching
 authorized public link. The bot export respects `EXPORT_MAX_GROUPS` (default
-5000); dashboard `/api/exportdatabase` currently hardcodes a 5000-row limit.
-File permissions are `0600`, per-user export cooldowns apply, and temporary
-export files are intended to follow `EXPORT_MAX_AGE_HOURS` (see known retention
-gaps).
+5000); dashboard `/api/exportdatabase` currently hardcodes a 5000-row limit
+and has no per-user cooldown. Bot-generated export/source files are `0600`;
+per-user `/exportdatabase` cooldowns apply only when `RATE_LIMITS_ENABLED=1`
+and `EXPORT_RATE_LIMIT_DAYS>0`. Temporary export files are intended to follow
+`EXPORT_MAX_AGE_HOURS`, but see the known retention gap below.
 
 ## Logging and notifications
 
@@ -96,11 +98,13 @@ matters for your deployment.
 
 ## Deletion and removal
 
-Group ban/hide/delete controls and export filters support operator exclusion.
-Group deletion/ban paths purge member-presence and OSINT roster rows (best
-effort); hiding a group or contact is a visibility flag and does not delete
-stored messages, avatars or all related rows. Search/link indexes exclude
-hidden and banned groups. The manual OSINT purge procedure is documented in
+Group ban/delete and hide controls and export filters support operator
+exclusion. Dashboard ban/delete and dashboard hide both purge member-presence/
+name-history and OSINT roster rows best-effort while retaining stored messages
+and avatar files; contact hiding only sets `contacts.hidden`. Creator-side
+`groupDeleted` and `leftMemberUser`/`deletedMemberUser` events do not purge
+member/OSINT rows. Search/link indexes exclude hidden and banned groups. The
+manual OSINT purge procedure is documented in
 [Operations](../administration/operations.md). Never claim hashes anonymize
 people, and do not expand tracking or correlation without consent.
 
@@ -108,10 +112,12 @@ people, and do not expand tracking or correlation without consent.
 
 These are current implementation limitations, not intended policy:
 
-- `EXPORT_MAX_AGE_HOURS` cleanup runs in the scraper's prune worker, while
+- `EXPORT_MAX_AGE_HOURS` cleanup runs only in the scraper's prune worker, while
   export/source/OSINT-send files are written by the frontend into the shared
-  exports directory; under the default Compose role wiring, frontend temporary
-  export, source archive, cache and OSINT-send avatar files may not be pruned.
+  exports directory. In default Compose the scraper does not mount
+  `bot-data/exports` at `/app/shared-exports` (its `EXPORT_DIR`), so frontend
+  temporary export, source archive, cache and OSINT-send avatar files are not
+  pruned unless the mount/path is fixed and cleanup aligned.
 - `CAPTCHA_RETENTION_DAYS` prunes captcha image files only;
   `captcha_pending` rows/`text_hint` answers and `captcha_answers` flag files
   have no automatic expiry.
@@ -119,6 +125,12 @@ These are current implementation limitations, not intended policy:
   group avatar files, pending `outbox`/`notify_outbox` rows,
   `directory_import_runs`, `submitted_links`, managed-link/action audit rows and
   read/bot state have no general automatic expiry.
+- Contact-linked rows in `notify_subscriptions` (query terms until `/notify
+  off`), `export_rate_limits`, `group_votes`, `user_reports`,
+  `scrape_contacts` and `osint_index_state` also have no general expiry;
+  `/notify off all` and `/declinerank` clear only their specific rows, so a
+  manual per-contact purge/retention audit is required until code-side pruning
+  exists.
 - A group with a pending/captcha knock can retain all its messages beyond the
   global 1000-row cap until knocking ends.
 - Ignored-contact handling is checked after some automatic external-crawler

@@ -47,11 +47,12 @@ Dashboard API:
 
 ## Community types, roles and publication policy
 
-- Community type is verified from official SimpleX `GroupInfo`:
-  `groupProfile.publicGroup.groupType == "channel"` denotes a relay channel;
-  non-relay groups or `groupType == "group"` denote a group; other or
-  unrecognized types stay explicit `unknown`. Unknown types are never guessed
-  for publication.
+- Community type is verified from official SimpleX `GroupInfo`: a channel
+  requires `publicGroup.groupType == "channel"` with `useRelays` not `false`; a
+  group requires either no `publicGroup` with `useRelays is False` or
+  `publicGroup.groupType == "group"` with `useRelays` not `false`; all other or
+  contradictory combinations stay explicit `unknown`. Unknown types are never
+  guessed for publication.
 - Join-role policy:
   - **Group**: default `member`, allowed `member`/`observer`.
   - **Channel**: default `observer`, allowed `observer`/`contributor`.
@@ -65,7 +66,9 @@ Dashboard API:
   `verification_state='verified'` (unknown/link_format/revoked states are not
   public) whose type and role are compatible and whose operator
   `publication_authorized` flag is set. Role or type changes clear publication
-  and contributor consent, so the new role/link must be explicitly
+  authorization and normally clear contributor consent, except that an explicit
+  role-change action may supply fresh contributor consent for the new
+  contributor role; otherwise the new role/link must be explicitly
   re-authorized.
 - **Channel contributor** links additionally require the separate per-link
   `contributor_publication_authorized` consent. Without both flags they are
@@ -122,7 +125,9 @@ Dashboard API:
 link, state, publication flag, community type, join role, provenance
 (`managed`/`discovered`), verification/availability state, contributor
 publication consent, public evidence, created/checked/revoked timestamps and
-metadata. `managed_link_actions` tracks requested/started/completed/result/
+metadata. Publication is not granted solely by existence: type/role/join
+fields must be verified and operator-authorized, and channel contributor
+consent is never inferred from membership. `managed_link_actions` tracks requested/started/completed/result/
 error plus `join_role` and contributor consent without storing full links in
 results/logs. `managed_group_publications` records explicit group-level
 publication authorization.
@@ -137,8 +142,9 @@ contract and PostgreSQL migrations aligned rather than relying on a specific
 migration number.
 
 Workers claim pending actions with conditional updates and restart-safe state;
-errors are explicit and bounded. `rotate_group_link` verifies deletion before
-creating a replacement. Publication changes can fail to publish a link while
+errors are explicit and bounded. `rotate_group_link` checks that the
+`/_delete link` response is not an error or timeout before creating a
+replacement (it does not issue a separate post-delete `/_get link` lookup). Publication changes can fail to publish a link while
 the group is left/leaving visibility state; verify the public surface after
 reconciliation. Channel subscriber counts use `GroupSummary.publicMemberCount`
 when present; absent counts remain unavailable rather than zero, and once a

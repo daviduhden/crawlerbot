@@ -22,30 +22,51 @@ containers to stop them and preserves volumes and bind-mounted data.
 | `1` | Start all services in dependency order (Tor, optional PostgreSQL, CLIs, bots, web dashboard) |
 | `2` | Graceful stop of all services (bots first, then CLIs, web, PostgreSQL, Tor); containers are preserved |
 | `3` | Restart all services |
-| `4` | Status table with container state and health |
-| `5` | Follow logs for a selected container (scraper bot, frontend bot, CLIs, web UI or PostgreSQL) |
+| `4` | Status table with container state; the health/WS column depends on the current Podman health format and is often blank (known script issue), so use `ws_check.sh` for a functional probe |
+| `5` | Follow logs for a selected container (scraper bot, frontend bot, CLIs, web dashboard or PostgreSQL) |
 | `6` | Restart the scraper CLI and scraper bot together (network-namespace safe) |
 | `7` | Restart the frontend CLI and frontend bot together (network-namespace safe) |
-| `U` | Rebuild SimpleX CLI images from pinned sources and recreate both CLI containers, then start both bots |
-| `R` | Rebuild application images from source (`build --no-cache`, after confirmation); **known limitation:** this path does not recreate existing containers, so rebuilt images are not deployed until containers are recreated explicitly (`podman-compose up -d --force-recreate ...`) |
+| `U` | Rebuild SimpleX CLI images from pinned sources and recreate both CLI containers, then start both bots. Known limitation: the manager ignores the exit status of `update-simplex.sh --build` and still attempts to start bots, so check CLI/bot state and logs after `U` |
+| `R` | Rebuild all Compose service images from source (`build --no-cache`, after confirmation); **known limitation:** this path does not recreate existing containers, so rebuilt images are not deployed until containers are recreated explicitly (`podman-compose up -d --force-recreate ...`) |
 | `V` | Print running CLI versions, pinned source manifests (`--show`) and upstream comparison (`--check`, non-fatal) |
 | `Q` | Quit |
 
 Stop timeouts are calibrated per container: bots receive up to 35 seconds for
-graceful SIGTERM shutdown, CLIs 20 seconds, web UI 15 seconds, Tor 10 seconds.
-The CLI entrypoint allows up to 25 seconds for `simplex-chat` to close its
-store gracefully, so explicit stop/recreate operations should allow at least
-30 seconds; the 20-second manager CLI timeout and default recreate timeouts in
-other scripts can force-kill the CLI before that graceful window ends. Start
-creates a missing container via Compose when needed and otherwise uses
-`podman start`, keeping container-local network namespaces and mounted data
-stable. `status` shows container state and configured healthcheck status, not
-a functional WebSocket probe; use `ws_check.sh` for the latter.
+graceful SIGTERM shutdown, CLIs 20 seconds (PostgreSQL 30 seconds), web
+dashboard 15 seconds, Tor 10 seconds. The CLI entrypoint allows up to 25 seconds
+for `simplex-chat` to close its store gracefully, but manager options `6`/`7`
+use `podman restart` without an explicit `-t` (Podman default 10 seconds),
+`ws_check.sh` uses the default restart timeout, and `update-simplex.sh --build`
+force-recreates CLIs without an explicit stop grace period. Those paths can
+force-kill the CLI before its graceful shutdown window ends; where data
+integrity matters, stop the container explicitly with at least 30–35 seconds
+before recreating/restarting it. Start creates a missing container via Compose
+when needed and otherwise uses `podman start`, keeping container-local network
+namespaces and mounted data stable.
 
 Compose only interpolates a subset of host environment variables (database
 backends, profile, DSNs, `OSINT_ENABLED`, `REVIEW_INTRO_AUTO`). Other documented
 settings must be added to the relevant Compose service environment and the
 container recreated; see [configuration](../reference/configuration.md).
+`manager.sh` selections `1`/`3` start/restart existing containers with their
+existing environment; they do not apply changed Compose/`.env` settings. Recreate
+the affected services explicitly after stopping the attached bots, for example:
+
+```bash
+podman stop crawlerbot-scraper crawlerbot-frontend
+COMPOSE_PROFILES=postgres \
+CRAWLER_DB_BACKEND=postgres \
+SIMPLEX_DB_BACKEND=postgres \
+SIMPLEX_CLIENT_BACKEND=postgres \
+podman-compose up -d --force-recreate --no-deps postgres simplex-cli simplex-cli-frontend crawler-bot crawler-bot-frontend web-ui
+podman start crawlerbot-scraper crawlerbot-frontend  # only after CLI ports are ready
+```
+
+Adjust the service list and backend variables for the change; preserve the
+CLI-before-bot network-namespace order and never remove data volumes. Rebuilding
+CLI images after changing `SIMPLEX_CLIENT_BACKEND` still requires
+`./setup.sh`, `./update-simplex.sh --build`, or an explicit Compose build plus
+recreate.
 
 ### Network namespace rule
 
@@ -127,17 +148,23 @@ Storage notes:
 Retention settings are incomplete in the current implementation: media
 copies, captcha images, DMs and OSINT rows follow their configured timers,
 but `CAPTCHA_RETENTION_DAYS` does not clean `captcha_pending` rows/answers or
-flag files, and `EXPORT_MAX_AGE_HOURS` cleanup runs in the scraper role while
-export/source files are written by the frontend into the shared exports
-directory. Operational tables such as `broadcasts`, `commands`, pending
-outbox/notify rows and import history also have no general expiry. See
-[privacy known gaps](../security/privacy.md#known-data-retention-gaps).
+flag files. `EXPORT_MAX_AGE_HOURS` cleanup runs only in the scraper role's
+prune worker, while export/source/OSINT-send files are written by the frontend;
+in default Compose the scraper does not mount `bot-data/exports` at
+`/app/shared-exports` (its `EXPORT_DIR` defaults there), so it cannot see or
+prune those frontend files at all. Operational tables such as `broadcasts`,
+`commands`, pending outbox/notify rows and import history also have no general
+expiry. See [privacy known gaps](../security/privacy.md#known-data-retention-gaps).
 
-For a consistent SQLite backup, stop the stack first and include conditional
-OSINT/WAL files without failing when they do not exist:
+Write every backup or migration report to an owner-only directory outside the
+repository; do not rely on `.gitignore` for secret archives, dumps, reports or
+identity keys. For a consistent SQLite backup, stop the stack first and include
+conditional OSINT/WAL files without failing when they do not exist:
 
 ```bash
 umask 077
+BACKUP_DIR="$HOME/crawlerbot-backups/$(date -u +%Y%m%dT%H%M%SZ)"
+install -d -m 700 "$BACKUP_DIR"
 ./manager.sh 2
 files=(bot-data/crawler.db simplex-data simplex-data-frontend secrets)
 for extra in bot-data/crawler.db-wal bot-data/crawler.db-shm \
@@ -145,21 +172,23 @@ for extra in bot-data/crawler.db-wal bot-data/crawler.db-shm \
   bot-data/osint_roster.db-wal bot-data/osint_roster.db-shm; do
   [ -e "$extra" ] && files+=("$extra")
 done
-tar -C . -czf backup-sqlite-secrets.tgz "${files[@]}"
-chmod 600 backup-sqlite-secrets.tgz
+tar -C . -czf "$BACKUP_DIR/sqlite-secrets.tgz" "${files[@]}"
+chmod 600 "$BACKUP_DIR/sqlite-secrets.tgz"
 ./manager.sh 1
 ```
 
-Optional PostgreSQL databases can be dumped while running with `pg_dump` (or
-stop the stack for a volume-level copy; separate database dumps are not
-cross-database atomic):
+Optional PostgreSQL databases can be dumped while PostgreSQL is running with
+`pg_dump` (stop the application/CLI containers first if you need a quiesced
+snapshot; separate database dumps are not cross-database atomic):
 
 ```bash
 umask 077
-podman exec crawlerbot-postgres pg_dump -U postgres -Fc crawlerbot > backup-crawlerbot.dump
-podman exec crawlerbot-postgres pg_dump -U postgres -Fc simplex_scraper > backup-simplex-scraper.dump
-podman exec crawlerbot-postgres pg_dump -U postgres -Fc simplex_frontend > backup-simplex-frontend.dump
-chmod 600 backup-*.dump
+BACKUP_DIR="$HOME/crawlerbot-backups/$(date -u +%Y%m%dT%H%M%SZ)"
+install -d -m 700 "$BACKUP_DIR"
+podman exec crawlerbot-postgres pg_dump -U postgres -Fc crawlerbot > "$BACKUP_DIR/crawlerbot.dump"
+podman exec crawlerbot-postgres pg_dump -U postgres -Fc simplex_scraper > "$BACKUP_DIR/simplex_scraper.dump"
+podman exec crawlerbot-postgres pg_dump -U postgres -Fc simplex_frontend > "$BACKUP_DIR/simplex_frontend.dump"
+chmod 600 "$BACKUP_DIR"/*.dump
 ```
 
 ### Restore
@@ -170,14 +199,33 @@ identity database to "fix" a lock:
 - Restore `secrets/` with mode `0600`; PostgreSQL roles and the dashboard
   depend on the same secret values that were used to initialize the
   deployment.
-- Stop the stack, restore SQLite files and `simplex-data*` directories with
-  owner-only permissions, then start the stack. Never delete SimpleX database
-  files, WAL/SHM/journal files or `secrets/` to force recovery, and never
-  regenerate an identity/address on a transient failure.
+- Stop the bots, CLIs and web dashboard before restoring SQLite files; restore
+  `bot-data/crawler.db` together with only the matching backup sidecar files
+  (`crawler.db-wal`/`crawler.db-shm`/`crawler.db-journal`). Remove stale newer
+  `bot-data/crawler.db-*` sidecar files left by the current deployment before
+  starting (never touch `simplex-data*` sidecars). Verify with a read-only check
+  such as `sqlite3 bot-data/crawler.db 'PRAGMA integrity_check;'` when
+  `sqlite3` is available, then start the stack. Restore `simplex-data*`
+  directories with owner-only permissions. Never delete SimpleX database files,
+  WAL/SHM/journal files or `secrets/` to force recovery, and never regenerate
+  an identity/address on a transient failure.
 - For optional PostgreSQL, initialize a fresh empty `postgres-data` volume so
   the init scripts create the three databases/roles with matching secrets,
-  then restore the dumps into the matching databases with `pg_restore` while
-  the stack is stopped or clients are quiesced.
+  then restore dumps while PostgreSQL stays running (the whole stack cannot be
+  stopped while using `podman exec`). Do not delete or overwrite the original
+  volume until the restored deployment is verified. For example, after starting
+  only the database service with the profile, restore each database with:
+
+  ```bash
+  COMPOSE_PROFILES=postgres podman-compose up -d postgres
+  podman exec -i crawlerbot-postgres pg_restore -U postgres --exit-on-error --dbname=crawlerbot < "$BACKUP_DIR/crawlerbot.dump"
+  podman exec -i crawlerbot-postgres pg_restore -U postgres --exit-on-error --dbname=simplex_scraper < "$BACKUP_DIR/simplex_scraper.dump"
+  podman exec -i crawlerbot-postgres pg_restore -U postgres --exit-on-error --dbname=simplex_frontend < "$BACKUP_DIR/simplex_frontend.dump"
+  ```
+
+  Keep clients quiesced until restores finish; `pg_dump -Fc` does not include
+  roles/passwords, so keep `secrets/` (or a protected globals dump) synchronized
+  with the fresh volume before starting the application containers.
 
 SimpleX Chat SQLite/SQLCipher identity stores are not auto-converted to PostgreSQL; see
 [migration](migration.md). Never overwrite or manually convert SimpleX
@@ -234,13 +282,18 @@ build details and snapshot policy.
 ## Diagnostics and recovery
 
 - **`ws_check.sh`** — functional WebSocket probe with guarded auto-heal.
-  Intended for cron every 5 minutes. It opens a WebSocket inside each bot
-  container, sends `/user`, and treats `dBException` / `cannot start a
-  transaction` as a CLI zombie: it stops the bot, restarts the CLI, waits for
-  the port, restarts the bot and verifies with a second probe. Unreachable
-  WebSocket ports trigger an alert only (often a network-namespace split; fix
-  with manager option `6` or `7`). It uses an exclusive lock, a 30-minute
-  per-stack cooldown and logs to `watchdog/ws_check.log`.
+  Intended for cron every 5 minutes as the same rootless Podman user with
+  `XDG_RUNTIME_DIR`/rootless session environment available. It opens a
+  WebSocket inside each bot container, sends `/user`, and treats `dBException`
+  / `cannot start a transaction` as a CLI zombie: it stops the bot, restarts
+  the CLI, waits for the port, restarts the bot and verifies with a second
+  probe. Unreachable WebSocket ports trigger an alert only (often a
+  network-namespace split; fix with manager option `6` or `7`). It uses an
+  exclusive lock when `flock` is available, a 30-minute per-stack cooldown and
+  logs to `watchdog/ws_check.log`; notification delivery failures are ignored.
+  It does not currently set `umask 077`, so `watchdog/` and its files may be
+  group/world-readable if this script creates the directory first; restrict
+  permissions manually or run `sx_watchdog.sh` first.
 - **`sx_watchdog.sh`** — alert-only monitor; it never restarts anything.
   Intended for cron every 5 minutes as the same rootless Podman user with
   `XDG_RUNTIME_DIR`/rootless environment available. It checks the six core
@@ -253,7 +306,9 @@ build details and snapshot policy.
   the alert. Optional PostgreSQL is not directly monitored; log freshness can
   false-alarm if file logging is disabled or `BOT_LOG_LEVEL` is raised; the
   heartbeat reads stats best-effort with the `sqlite3` CLI from default
-  `bot-data/crawler.db` (PostgreSQL shows "stats unavailable").
+  `bot-data/crawler.db` (PostgreSQL shows "stats unavailable"). The `sqlite3`
+  CLI and `flock` (util-linux) are optional monitoring prerequisites; without
+  `sqlite3` heartbeat stats are unavailable.
 - **ntfy alerts** — both scripts accept `NTFY_TOPIC` (empty means log-only;
   treat a non-empty topic as a bearer secret), `NTFY_URL` (must be `https://`,
   default `https://ntfy.sh`) and optional `NTFY_PROXY` (for example
@@ -271,10 +326,11 @@ build details and snapshot policy.
   PostgreSQL loss. The Tor and PostgreSQL readiness checks are TCP probes, not
   full SOCKS/bootstrap or authenticated database queries, and Tor-loss
   detection can take roughly 20 seconds (consecutive checks); topology still
-  prevents a direct clearnet route. It never edits, deletes or checkpoints
-  SQLite databases or WAL/journal/SHM files. The scraper CLI shares only
-  `bot-data/exports` for handoff/zombie flags, not `crawler.db`, avatars or
-  media.
+  prevents a direct clearnet route. It never directly edits, deletes or
+  checkpoints SQLite databases or WAL/journal/SHM files; in PostgreSQL mode it
+  passes `--create-schema` so `simplex-chat` creates/owns its schema. The
+  scraper CLI shares only `bot-data/exports` for handoff/zombie flags, not
+  `crawler.db`, avatars or media.
 - **CLI command compatibility** — the pinned snapshots in `sources/*.lock`
   use `/_delete item <ref> <id> internal` (not legacy `_delete_chat_item`),
   `/_join #<gid>`, structured `/_send ... json` payloads and
@@ -309,11 +365,19 @@ Maintenance controls are ordinary files under `bot-data/` (mapped to
   explicit privacy policy with `OSINT_ENABLED=1` (and
   `MEMBER_INDEX_ENABLED=1`, the default secondary gate). See
   [security and privacy](../security/README.md).
-- **Manual OSINT purge**: stop the stack, back up first, then deliberately
-  delete rows. In SQLite mode, `osint_members` and `osint_index_state` live in
-  the separate `bot-data/osint_roster.db` (`OSINT_DB_PATH`) while
-  `member_presence` and `member_name_history` live in `bot-data/crawler.db`;
-  in PostgreSQL mode all four are in the `crawlerbot` database. Member
+- **Manual OSINT purge**: stop the stack, create an encrypted/protected backup
+  outside the repository (remember that backup still contains OSINT data until
+  rotated/destroyed), then deliberately delete data. In SQLite mode,
+  `osint_members` and `osint_index_state` live in the separate
+  `bot-data/osint_roster.db` (`OSINT_DB_PATH`) while `member_presence` and
+  `member_name_history` live in `bot-data/crawler.db`. Delete the relevant rows
+  or tables from each database in a transaction, checkpoint/VACUUM only after
+  stopping the stack, and remove cached member files under
+  `bot-data/avatars/member_*` plus temporary `osint-send` files under
+  `bot-data/exports`/`bot-data/avatars` (check both locations). In PostgreSQL
+  mode delete the four tables' rows from the `crawlerbot` database and remove
+  the same cached/temporary files. Backups and filesystem remnants continue to
+  retain data unless managed under your retention/destruction policy. Member
   profile names/bios are still scanned for links even when roster indexing is
   disabled; see [privacy](../security/privacy.md).
 - **Retention controls**: `DM_RETENTION_DAYS` (0 keeps DMs indefinitely),

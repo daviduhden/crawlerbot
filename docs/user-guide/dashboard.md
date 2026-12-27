@@ -22,8 +22,11 @@ inline script/style and local images/data/blob). For the HTTP contract, see the
 ## Authentication, Host allowlist and CSRF
 
 - **Loopback first:** with no password configured, only literal loopback
-  clients (`127.0.0.1`, `::1`, or `localhost`) may use the dashboard.
-  Non-loopback requests are rejected with `403`.
+  clients (`127.0.0.1`, `::1`, or `localhost`) may use the dashboard; direct
+  non-loopback requests are rejected with `403`. A local reverse proxy or
+  forwarded tunnel connects from loopback, so it is also passwordless without a
+  configured password. Configure a password before any proxy, tunnel or remote
+  exposure; the Host allowlist is not authentication.
 - **Passwords:** configure `WEBUI_PASSWORD_FILE` (preferred; unreadable file
   fails closed) or `WEBUI_PASSWORD`. A configured password is enforced for
   loopback and proxied clients too, using HTTP Basic auth. The username is
@@ -134,8 +137,9 @@ visible. Deleted groups and bot/system senders are excluded.
 
 ### OSINT Search tab
 
-Searches member profiles across groups by display name via `/api/members` when
-OSINT is enabled. Results are grouped by profile fingerprint. When
+Searches member profiles across groups by case-insensitive substring over
+display name, full name and bio via `/api/members` when OSINT/member indexing is
+enabled. Results are grouped by profile fingerprint. When
 `OSINT_ENABLED=0` (default), the tab's requests return `403` and the UI shows
 an error. Only enable member indexing where consent/privacy requirements are
 met; see [Privacy and data handling](../security/privacy.md).
@@ -171,7 +175,9 @@ solving panel in the current dashboard HTML:
   uses the hardcoded `<data dir>/captcha_answers` path and does not honor
   `CAPTCHA_ANSWER_FLAG_DIR`; captcha rows/answers/flag files also have no
   automatic retention cleanup.
-- `GET /api/captchas` lists recent captcha messages from the last 24 hours.
+- `GET /api/captchas` lists up to 100 recent captcha-related messages, including
+  messages from chats that sent a captcha in the last 24 hours and every stored
+  `is_captcha` message.
 - The localized catalog includes a `Captchas` tab label, but the current
   `index.html` does not render a separate captcha tab or interactive solver.
   Use the API endpoints directly or adapt the UI accordingly.

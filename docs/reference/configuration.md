@@ -13,19 +13,23 @@ silently disabling a control.
 Bot-side numeric and boolean helpers reject invalid tokens and out-of-range
 values the same way. The web dashboard's request/rate/body-size helpers clamp
 parseable integers into their allowed ranges and parse unknown booleans as
-disabled. `db.py` requires a DSN when PostgreSQL is selected and clamps pool
-and timeout values to conservative bounds. Some values are hardcoded code
-defaults rather than environment variables; they are identified below.
+disabled. `db.py` requires a DSN when PostgreSQL is selected; it clamps
+parseable pool/timeout integers to conservative bounds, while malformed
+non-integers fail at import. Some values are hardcoded code defaults rather
+than environment variables; they are identified below.
 
-**Compose pass-through:** `podman-compose.yml` interpolates only a subset of
-host variables (`COMPOSE_PROFILES`, `CRAWLER_DB_BACKEND`,
+**Compose pass-through and recreation:** `podman-compose.yml` interpolates only
+a subset of host variables (`COMPOSE_PROFILES`, `CRAWLER_DB_BACKEND`,
 `CRAWLER_DATABASE_URL`, `SIMPLEX_DB_BACKEND`, `SIMPLEX_CLIENT_BACKEND`,
 `SIMPLEX_SCRAPER_DATABASE_URL`, `SIMPLEX_FRONTEND_DATABASE_URL`,
 `OSINT_ENABLED`, `REVIEW_INTRO_AUTO`). Many other documented variables have
 image/code defaults and are hardcoded in Compose; setting them in the host
 shell has no effect until you add them to the relevant service `environment`
-and recreate the container. The dashboard password variables are the most
-important example: see
+and recreate the container. `manager.sh` selections `1`/`3` only start/restart
+existing containers and preserve old configuration; use explicit
+`podman-compose up -d --force-recreate --no-deps <services>` after stopping the
+attached bots as shown in [operations](../administration/operations.md). The
+dashboard password variables are the most important example: see
 [installation](../../INSTALL.md#dashboard-authentication) for the required
 mount/environment wiring.
 
@@ -135,7 +139,7 @@ Both require GHC 9.14.2 and Cabal 3.16.1.0 from the pinned GHCup metadata. See
 | `SCRAPE_ONLY_CONTACT_IDS` | unset | Comma-separated contact IDs always treated as silent external crawlers |
 | `EXPORT_RATE_LIMIT_DAYS` | `7` | Per-contact `/exportdatabase` interval in days (0–365; 0 disables the interval; also gated by `RATE_LIMITS_ENABLED`) |
 | `EXPORT_MAX_GROUPS` | `5000` | Maximum communities in the bot `/exportdatabase` file (1–100000). The dashboard `GET /api/exportdatabase` endpoint currently hardcodes a 5000 row limit and does not read this variable. |
-| `EXPORT_MAX_AGE_HOURS` | `24` | Age after which temporary export/source/OSINT-send files are intended to be pruned (1–8760). Known default-Compose limitation: cleanup runs in the scraper prune worker while frontend writes to the shared exports directory, so frontend temp files may not age out; see [privacy known gaps](../security/privacy.md#known-data-retention-gaps). |
+| `EXPORT_MAX_AGE_HOURS` | `24` | Age after which temporary export/source/OSINT-send files are intended to be pruned (1–8760). Known default-Compose limitation: cleanup runs only in the scraper prune worker, which does not mount the frontend exports path, so frontend temporary files are not pruned unless `EXPORT_DIR`/mounts and cleanup are aligned; see [privacy known gaps](../security/privacy.md#known-data-retention-gaps). |
 | `EXPORT_DIR` | `/app/shared-exports` | Export file directory; Compose frontend sets `/app/shared-exports` |
 | `AVATAR_DIR` | sibling of DB (`/app/data/avatars`) | Contact avatar storage directory |
 | `SOURCE_ARCHIVE_MAX_BYTES` | `8388608` (8 MiB) | Maximum `/source` GitHub archive download size (1048576–16777216) |
@@ -169,17 +173,21 @@ settings, `CRAWLER_DB_POOL_*`, `OSINT_ENABLED`, `OSINT_DB_PATH`,
 never accesses SimpleX credentials or CLI databases.
 
 - **Authentication:** no default password. Loopback is allowed only when no
-  password is configured; non-loopback requests are denied without a password.
-  When `WEBUI_PASSWORD_FILE` (preferred secret file; Compose mounts host files
-  rather than using Podman secret objects) or `WEBUI_PASSWORD` is set, HTTP
-  Basic authentication is required for **all** clients, including loopback and
-  reverse-proxy/tunnel connections. If `WEBUI_PASSWORD_FILE` is set but
-  unreadable or empty, authentication fails closed (no fallback to
-  `WEBUI_PASSWORD`). The application accepts both variables, but
-  `podman-compose.yml` currently leaves the environment entries commented out
-  and does not mount `secrets/webui_password` into `web-ui`; setting a shell
-  variable alone is insufficient. Follow the exact Compose edit/recreate steps
-  in [installation](../../INSTALL.md#dashboard-authentication).
+  password is configured; direct non-loopback requests are denied without a
+  password. Without a configured password, a local reverse proxy or forwarded
+  tunnel connects from loopback and is also passwordless; configure a password
+  before any proxy, tunnel or remote exposure because the Host allowlist is not
+  authentication. When `WEBUI_PASSWORD_FILE` (preferred secret file; Compose
+  mounts host files rather than using Podman secret objects) or
+  `WEBUI_PASSWORD` is set, HTTP Basic authentication is required for **all**
+  clients, including loopback and reverse-proxy/tunnel connections. If
+  `WEBUI_PASSWORD_FILE` is set but unreadable or empty, authentication fails
+  closed (no fallback to `WEBUI_PASSWORD`). The application accepts both
+  variables, but `podman-compose.yml` currently leaves the environment entries
+  commented out and does not mount `secrets/webui_password` into `web-ui`;
+  setting a shell variable alone is insufficient. Follow the exact Compose
+  edit/recreate steps in
+  [installation](../../INSTALL.md#dashboard-authentication).
 
 | Variable | Default | Description |
 |---|---|---|

@@ -22,7 +22,7 @@ First-run installer (no command-line options):
   `simplex_frontend_db_password`) as 48-hex random values in mode `0600`;
   preserves existing non-empty secret files (re-tightening mode) and never
   regenerates them. If `WEBUI_PASSWORD` is set and `secrets/webui_password`
-  does not exist yet, imports it once with mode `0600`.
+  is not yet non-empty, imports it once with mode `0600`.
 - Validates the pinned commit hashes in `sources/*.lock`, fetches upstream
   `simplex-chat` `cabal.project` over HTTPS for the pinned commit, and runs
   `scripts/ci/verify-sources.py` to confirm the SIMPLEXMQ pin compatibility.
@@ -47,20 +47,26 @@ Usage:
 ```
 
 Menu selections: `1` Start all (ensures containers and waits for Tor/CLI
-ports; respects optional PostgreSQL profile), `2` Stop all (graceful
-`podman stop` with calibrated timeouts, preserving containers/volumes), `3`
-Restart all, `4` Status (container state/healthcheck, not a functional WS
+ports; respects optional PostgreSQL profile; starts existing containers with
+their old environment), `2` Stop all (graceful `podman stop` with calibrated
+timeouts, preserving containers/volumes), `3` Restart all (preserves existing
+container configuration), `4` Status (container state; health/WS column is
+often blank due current Podman health format, and it is not a functional WS
 probe), `5` Logs (follow; choose scraper/frontend bot, CLI, CLI-frontend,
-web-ui or PostgreSQL), `6` Restart CLI scraper + bot (netns-safe), `7` Restart
-CLI frontend + bot (netns-safe), `U` Update SimpleX CLI binary (runs
-`./update-simplex.sh --build`), `R` Rebuild application images from source
-(confirmation; stop, compose build `--no-cache`, start), `V` Pinned snapshots
-vs the recorded upstream branches (runs `--show` and non-fatal `--check`), `Q`
-Quit. It never removes containers to stop them. Known limitation: `R` does not
-recreate existing containers, so rebuilt images are not deployed until
-containers are recreated explicitly. `U` can leave bots stopped if the
-underlying build/recreate fails. Stop timeouts for CLIs (20 s) are shorter
-than the entrypoint's 25 s graceful shutdown allowance.
+web-ui or PostgreSQL), `6` Restart CLI scraper + bot (netns-safe; uses Podman
+default restart timeout), `7` Restart CLI frontend + bot (netns-safe; same),
+`U` Update SimpleX CLI binary (runs `./update-simplex.sh --build`, ignoring its
+exit status and always attempting to start bots), `R` Rebuild all Compose
+service images from source (confirmation; stop, compose build `--no-cache`,
+start), `V` Pinned snapshots vs the recorded upstream branches (runs `--show`
+and non-fatal `--check`), `Q` Quit. It never removes containers to stop them.
+Known limitations: `R` does not recreate existing containers, so rebuilt images
+are not deployed until containers are recreated explicitly; `manager.sh 1/3`
+do not apply changed Compose/`.env` environment. Stop timeouts are 20 s for
+CLIs (35 s bots, 15 s web dashboard, 10 s Tor, 30 s PostgreSQL), while options
+`6`/`7`/`ws_check.sh` use the shorter Podman restart default and
+`update-simplex.sh --build` recreates CLIs without explicit stop grace, all
+shorter than the entrypoint's 25 s graceful shutdown allowance.
 
 ### `update-simplex.sh`
 
@@ -102,13 +108,16 @@ Usage:
 ### `ws_check.sh`
 
 Functional bot-to-CLI WebSocket check intended for cron (example every 5
-minutes). Runs inside each bot container (sharing the CLI netns), opens a
-WebSocket to the local CLI port and sends `/user`. If the response shows a
-zombie CLI transaction/sqlite-style failure, it restarts the CLI container and
-its bot (netns-safe pair) and verifies with a second probe; if TCP/WS is
-unreachable it alerts only. Uses `flock` on `watchdog/ws_check.lock` to avoid
-overlapping runs and a 30-minute per-stack cooldown marker; logs to
-`watchdog/ws_check.log`.
+minutes) as the same rootless Podman user with `XDG_RUNTIME_DIR`/rootless
+session environment available. Runs inside each bot container (sharing the CLI
+netns), opens a WebSocket to the local CLI port and sends `/user`. If the
+response shows a zombie CLI transaction/sqlite-style failure, it restarts the
+CLI container and its bot (netns-safe pair) and verifies with a second probe;
+if TCP/WS is unreachable it alerts only. Uses `flock` (util-linux) on
+`watchdog/ws_check.lock` when available to avoid overlapping runs and a
+30-minute per-stack cooldown marker; logs to `watchdog/ws_check.log`.
+Notification delivery failures are ignored; the script does not set `umask 077`
+and may create `watchdog/` with default permissions.
 
 Notifications are controlled by environment: `NTFY_TOPIC` (empty = log-only;
 URL-safe `A-Za-z0-9_-`, max 64 chars), `NTFY_URL` (default
@@ -116,10 +125,10 @@ URL-safe `A-Za-z0-9_-`, max 64 chars), `NTFY_URL` (default
 (passed to curl as `--proxy`, for example `socks5h://127.0.0.1:9050`).
 Without `NTFY_PROXY`, alert delivery goes directly to ntfy over the host's
 clearnet connection; use a proxy/Tor if host clearnet metadata exposure is a
-concern. HTTPS is enforced; delivery failures are logged/ignored so probing
-still completes. Known caveats: `ws_check.sh` does not tighten its `watchdog/`
-files with `umask 077`, and its CLI restart uses default Podman stop timing
-(which can preempt graceful store shutdown).
+concern. HTTPS is enforced; delivery failures are ignored so probing still
+completes. Known caveats: `ws_check.sh` does not tighten its `watchdog/` files
+with `umask 077`, and its CLI restart uses default Podman stop timing (which
+can preempt graceful store shutdown).
 
 ### `sx_watchdog.sh`
 
@@ -152,13 +161,18 @@ client backend marker matches the selected `SIMPLEX_DB_BACKEND` (SQLite default
 or PostgreSQL), waits for the Tor SOCKS port before starting `simplex-chat`
 (fail-closed; PostgreSQL TCP is also waited on in PostgreSQL mode), supervises
 and respawns `simplex-chat`, forwards SIGTERM gracefully, and checks/removes
-bot-written zombie restart flags and restarts `simplex-chat` when triggered. It never creates schemas/identities or modifies,
-deletes or checkpoints SimpleX SQLite databases/WAL/SHM/journal files; the
-legacy `CLEAN_CLI_SENT_ON_START` variable is ignored with a warning. Known
-caveats: Tor/PostgreSQL readiness checks are TCP probes (not SOCKS bootstrap
-or authenticated DB queries), Tor-loss detection requires consecutive checks
-(~20 s), and `--host-mode public` needs validation against the pinned CLI to
-ensure its WS listener remains loopback-bound/isolated.
+bot-written zombie restart flags and restarts `simplex-chat` when triggered. It
+never creates identities or directly modifies, deletes or checkpoints SimpleX
+SQLite databases/WAL/SHM/journal files; the legacy `CLEAN_CLI_SENT_ON_START`
+variable is ignored with a warning. In PostgreSQL mode it passes
+`--create-schema` so `simplex-chat` (not the shell script) creates/owns its
+schema. Known caveats: Tor/PostgreSQL
+readiness checks are TCP probes (not SOCKS bootstrap or authenticated DB
+queries), Tor-loss detection requires consecutive checks (~20 s), and
+`--host-mode public` selects preferred public SMP relay hostnames while all
+relay traffic still uses Tor SOCKS; the separately configured local CLI
+WebSocket listener bind should be validated as loopback/isolated because the
+`db` network is shared.
 
 ### `scrape_external_crawler.py`
 
@@ -177,15 +191,21 @@ contact id). It is not part of the default Compose stack.
 
 Explicit crawlerbot SQLite-to-PostgreSQL migration tool (see
 [database schema reference](database-schema.md#explicit-sqlite-to-postgresql-migration-tool)
-and [migration guide](../administration/migration.md)). Usage:
+and [migration guide](../administration/migration.md)). Compose PostgreSQL is
+internal-only at `10.89.40.2:5432`; run copy/verify from a reachable
+host/container context (with `requirements.txt` and password file available),
+never by publishing port 5432. Usage:
 
 ```sh
+BACKUP_DIR="$HOME/crawlerbot-backups/$(date -u +%Y%m%dT%H%M%SZ)"
+install -d -m 700 "$BACKUP_DIR"
 ./migrate_sqlite_to_pg.py --sqlite bot-data/crawler.db \
-    --postgres postgresql://crawlerbot@127.0.0.1:5432/crawlerbot --dry-run
+    --postgres postgresql://crawlerbot@10.89.40.2:5432/crawlerbot \
+    --dry-run --report "$BACKUP_DIR/migration-plan.json"
 
 ./migrate_sqlite_to_pg.py --sqlite bot-data/crawler.db \
-    --postgres postgresql://crawlerbot@127.0.0.1:5432/crawlerbot \
-    --batch-size 500 --report migration-report.json
+    --postgres postgresql://crawlerbot@10.89.40.2:5432/crawlerbot \
+    --batch-size 500 --report "$BACKUP_DIR/migration-report.json"
 ```
 
 Options: `--sqlite` (required, read-only; refuses paths containing
@@ -270,12 +290,13 @@ because the argument-count check runs first.
 SIMPLEX_CLIENT_BACKEND=sqlite scripts/ci/build-simplex-source.sh [OUT_DIR]
 ```
 
-`OUT_DIR` defaults to `./out-simplex`; `SIMPLEX_CLIENT_BACKEND` is `sqlite`
-(default; SQLCipher/OpenSSL client store) or `postgres` (`+client_postgres`).
-Requires/ensures exact GHC `9.14.2` and Cabal `3.16.1.0` (using an already
-active matching toolchain, otherwise provisioning GHCup 0.2.6.2; a freshly
-downloaded GHCup binary is checksum-verified while an existing matching
-GHC/Cabal/GHCup binary is trusted by version/provenance). Prepares verified
+`OUT_DIR` defaults to `$ROOT_DIR/out-simplex` in the repository root (not the
+caller's current directory); `SIMPLEX_CLIENT_BACKEND` is `sqlite` (default;
+SQLCipher/OpenSSL client store) or `postgres` (`+client_postgres`). Requires or
+ensures exact GHC `9.14.2` and Cabal `3.16.1.0`: active matching GHC/Cabal are
+checked by exact version; otherwise GHCup 0.2.6.2 is provisioned, but an
+existing `ghcup` binary is trusted without version/checksum verification and
+only a freshly downloaded GHCup binary is checksum-verified. Prepares verified
 source trees via `prepare-simplex-source.sh`, builds `simplex-chat` from source
 (never prebuilt release binaries) and builds `smp-server` with
 `+server_postgres` for upstream PostgreSQL verification, then installs

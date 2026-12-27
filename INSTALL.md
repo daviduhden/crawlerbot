@@ -17,14 +17,18 @@ runtime traffic is Tor-only.
   PostgreSQL). On SELinux hosts, verify behavior of the shared `:Z` bind
   mounts instead of disabling SELinux globally.
 - Host tools `bash`, `git`, `python3` (3.12+ recommended), `curl`, and GNU
-  coreutils for the scripts/monitoring. `setup.sh` uses `python3` and `curl`
-  to validate the pinned source manifests and fetch the upstream
-  `cabal.project` for the compatibility check; `update-simplex.sh` also needs
-  `git`.
-- Internal static networks use `10.89.0.0/16` with fixed addresses; check for
-  conflicts with host, VPN or other container networks before first start.
-  Changing these addresses requires synchronizing `podman-compose.yml`,
-  `torrc` and related environment values.
+  coreutils for the scripts/monitoring; optional monitoring tools are the
+  `sqlite3` CLI for watchdog heartbeat stats and `flock` (util-linux) for
+  `ws_check.sh` locking. `setup.sh` uses `python3` and `curl` to validate the
+  pinned source manifests and fetch the upstream `cabal.project` for the
+  compatibility check; `update-simplex.sh` also needs `git`.
+- Internal static networks use four `/24` subnets inside `10.89.0.0/16`:
+  `10.89.10.0/24` (`simplex_scraper`), `10.89.20.0/24` (`simplex_frontend`),
+  `10.89.30.0/24` (`web`) and `10.89.40.0/24` (`db`), with fixed service
+  addresses. Check for conflicts with host, VPN or other container networks
+  before first start. Changing these addresses requires synchronizing
+  `podman-compose.yml` service `ipv4_address`/`dns`/`TOR_*`/DSN values and
+  `torrc` static `SocksPort`/`DNSPort` bindings.
 - Runtime resources: roughly 2 GB RAM and a few GB of disk for a small
   instance, plus space for logs, media, exports and backups.
 - Build resources and time: the first SimpleX Chat source build is much
@@ -112,12 +116,16 @@ SIMPLEX_CLIENT_BACKEND=postgres \
 
 `SIMPLEX_CLIENT_BACKEND` is a build argument, so the SimpleX CLI images must be
 rebuilt when switching between SQLite and PostgreSQL. Keep these variables set
-for compose or manager calls that recreate containers. PostgreSQL runs
-internally on the `db` network with no published port, SCRAM-SHA-256
-authentication and separate databases/roles for crawlerbot, the scraper CLI
-and the frontend CLI. Its init scripts create roles/databases only on first
-initialization of an empty `postgres-data` volume. Existing SimpleX SQLite
-identities are not converted automatically.
+for compose or manager calls that recreate containers; `manager.sh` selections
+`1`/`3` only start/restart existing containers and preserve their old
+environment, so after changing Compose/backend settings recreate the affected
+services explicitly as described in
+[operations](docs/administration/operations.md). PostgreSQL runs internally on
+the `db` network with no published port, SCRAM-SHA-256 authentication and
+separate databases/roles for crawlerbot, the scraper CLI and the frontend CLI.
+Its init scripts create roles/databases only on first initialization of an
+empty `postgres-data` volume. Existing SimpleX SQLite identities are not
+converted automatically.
 
 See [PostgreSQL](docs/administration/postgresql.md) for architecture and
 operations and [migration](docs/administration/migration.md) for the optional
@@ -125,9 +133,13 @@ crawlerbot-data migration tool.
 
 ## Dashboard authentication
 
-The dashboard binds to `127.0.0.1:8000` on the host. Without a configured
-password, only loopback clients are allowed and non-loopback requests are
-rejected. When a password is configured, HTTP Basic authentication is required
+The dashboard port is published on `127.0.0.1:8000` on the host; inside the
+container it listens on `0.0.0.0:8000` on internal Web/DB networks only. Without
+a configured password, direct non-loopback TCP clients are rejected, but a
+local reverse proxy or forwarded SSH tunnel connects from loopback and is
+treated as passwordless; the Host allowlist is not authentication. Configure a
+password before exposing the dashboard through any proxy, tunnel or remote
+route. When a password is configured, HTTP Basic authentication is required
 for all clients, including loopback and proxy/tunnel connections, which
 prevents bypass through a local reverse proxy. `Host` headers are also
 validated against `WEBUI_ALLOWED_HOSTS` (default `127.0.0.1,localhost,::1`;

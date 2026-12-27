@@ -97,7 +97,7 @@ echo "  Next steps:"
 echo "  1. Open the dashboard locally: http://127.0.0.1:8000"
 echo "     Use Managed permanent links for the frontend address, text export or QR code"
 echo "     (API: http://127.0.0.1:8000/api/address, loopback only)."
-echo "  2. Optional: enable OSINT member search with OSINT_ENABLED=1."
+echo "  2. Optional: enable OSINT with OSINT_ENABLED=1 and recreate bots/web (see INSTALL.md)."
 echo ""
 # Optional PostgreSQL init scripts run only when its data volume is first
 # created; this script and the manager never delete identity/database data.

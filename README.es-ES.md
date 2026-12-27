@@ -20,15 +20,19 @@ Resumen en español. La documentación técnica completa está en inglés:
   texto/QR, revocación/rotación explícita y enlaces reutilizables de comunidad
   solo mediante operaciones oficiales de SimpleX y autorización del operador.
   Los enlaces de canal como Contribuidor requieren consentimiento adicional.
-- **Privacidad**: OSINT desactivado por defecto, retención acotada, exportación
-  con lista explícita de campos y sin telemetría/CDN.
+- **Privacidad**: OSINT desactivado por defecto, controles de retención con
+  limitaciones documentadas (las filas/respuestas de captcha y las
+  exportaciones temporales del frontend no se limpian automáticamente en el
+  Compose predeterminado), exportación con lista explícita de campos y sin
+  telemetría/CDN.
 - **Idiomas del bot y panel**: `en-US`, `es-ES`, `ru-RU`, `zh-Hans`
   (`/language`).
 
 Inicio: `./setup.sh`. Consulte [INSTALL.md](INSTALL.md) para requisitos,
 compilación inicial y **cómo activar correctamente la autenticación del panel**
-(el archivo Compose actual no monta la contraseña por sí solo; no exponga el
-panel sin autenticación y TLS).
+(el archivo Compose actual no monta la contraseña por sí solo; sin contraseña,
+un proxy inverso o túnel SSH local se considera loopback y también queda sin
+autenticación; no exponga el panel sin autenticación y TLS).
 
 Guías principales: [bot](docs/user-guide/bot.md),
 [panel](docs/user-guide/dashboard.md),

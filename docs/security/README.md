@@ -30,10 +30,12 @@ or backups.
   configured (`--socks-mode always`, `--smp-proxy-fallback no`).
   `--smp-proxy unprotected` is used intentionally with `--socks-mode always` so
   traffic still uses Tor SOCKS while disabling SMP proxy indirection. The
-  entrypoint rejects a runtime database backend that differs from the compiled
-  client-store marker and rejects passwords embedded in the DSN (use
-  `SIMPLEX_DB_PASSWORD_FILE`). The scraper CLI mounts only `bot-data/exports`
-  for handoff/zombie flags, not the full bot data directory.
+  entrypoint's `--host-mode public` selects preferred public SMP relay
+  hostnames; all relay connections still traverse Tor SOCKS via
+  `--socks-mode always`. The entrypoint rejects a runtime database backend that
+  differs from the compiled client-store marker and rejects passwords embedded
+  in the DSN (use `SIMPLEX_DB_PASSWORD_FILE`). The scraper CLI mounts only
+  `bot-data/exports` for handoff/zombie flags, not the full bot data directory.
 - **Pinned SimpleX compatibility and source integrity:** CLI command syntax
   matches the snapshots pinned in `sources/*.lock` (structured `/_delete item`,
   `/_join #<gid>`, `/_create user` NewUser JSON, `/_send ... json`). Unknown
@@ -46,23 +48,26 @@ or backups.
   9.14.2/Cabal 3.16.1.0 and keeps every SimpleX connection behind Tor.
   Remote-control commands are never exposed through crawlerbot's allowlisted CLI
   commands; the internal-network topology remains the final boundary.
-- **Web dashboard hardening:** the dashboard binds host loopback only, validates
-  the `Host` header against explicit allowed hostnames (`WEBUI_ALLOWED_HOSTS`,
-  default loopback) to block DNS rebinding, denies non-loopback clients without
-  a password (fail-closed), and enforces a configured password for
-  loopback/proxied clients too (with an explicit development-only opt-out). It
-  uses constant-time comparison, CSRF header/origin checks, CSP and security
-  headers, request/query/body limits (including chunked request body counting),
-  bounded in-memory rate-limit buckets, no-store headers on API/HTML responses,
-  safe avatar/captcha path resolution and no external assets. Review the CSP
-  `'unsafe-inline'` allowance, the Origin port/scheme comparison limitation,
-  and shared client-IP keys behind a local reverse proxy before relying on the
-  dashboard for hostile multi-user exposure. Disabling authentication in front
-  of a reverse proxy or exposing the dashboard without a TLS proxy/tunnel is an
-  operator deployment risk. The Compose file currently leaves dashboard
-  password environment variables commented out and does not mount
-  `secrets/webui_password`; follow [INSTALL.md](../../INSTALL.md) to wire
-  authentication explicitly.
+- **Web dashboard hardening:** the host port is published only on
+  `127.0.0.1:8000`; inside the container the dashboard listens on `0.0.0.0` on
+  internal `web`/`db` networks. It validates the `Host` header against explicit
+  allowed hostnames (`WEBUI_ALLOWED_HOSTS`, default loopback) to block DNS
+  rebinding and denies direct non-loopback TCP clients without a password.
+  A configured password is enforced for loopback/proxied clients too (with an
+  explicit development-only opt-out). **Important:** without a configured
+  password, a local reverse proxy or forwarded SSH tunnel connects from
+  loopback and is therefore treated as passwordless; configure
+  `WEBUI_PASSWORD_FILE` before exposing the dashboard through any proxy, tunnel
+  or remote route. It uses constant-time comparison, CSRF header/origin checks,
+  CSP and security headers, request/query/body limits (including chunked
+  request body counting), opportunistically pruned in-memory rate-limit buckets,
+  no-store headers on API/HTML responses, safe avatar/captcha path resolution
+  and no external assets. Review the CSP `'unsafe-inline'` allowance, the
+  Origin port/scheme comparison limitation, and shared client-IP keys behind a
+  local reverse proxy before relying on the dashboard for hostile multi-user
+  exposure. The Compose file currently leaves dashboard password environment
+  variables commented out and does not mount `secrets/webui_password`; follow
+  [INSTALL.md](../../INSTALL.md) to wire authentication explicitly.
 - **Container hardening:** containers use non-root UID/keep-id,
   `cap_drop: ALL`, no-new-privileges, read-only rootfs, tmpfs, resource limits,
   no host networking/socket or unminimized mounts. Optional PostgreSQL has no
@@ -76,8 +81,10 @@ or backups.
   has static ReDoS guards/limits, SQL is parameterized (including parameterized
   `LIKE` escaping), managed links use official SimpleX operations, exports use
   explicit allowlists, and `/source` ZIPs are bounded and reject VCS, env/secret,
-  database and key paths. Ignored contacts are not answered; member endpoints
-  are gated on OSINT opt-in.
+  database and key paths. Ignored contacts are not answered on normal DM paths
+  (automatic external-crawler/Directory pagination is a known exception
+  described in [privacy](privacy.md)); member endpoints are gated on the
+  OSINT/member-indexing opt-in (`OSINT_ENABLED` and `MEMBER_INDEX_ENABLED`).
 
 ## Limits and residual risks
 
@@ -96,16 +103,18 @@ or backups.
   listening-but-unbootstrapped Tor or unusable PostgreSQL can pass startup
   readiness, and Tor-loss detection requires consecutive checks (roughly
   20 seconds); container topology still prevents a direct clearnet route.
-- The effect of `--host-mode public` on the local SimpleX WebSocket listener
-  has not been verified against the pinned CLI; because both CLIs and the web
-  dashboard share the internal `db` network, runtime validation must confirm
-  the listener remains loopback-bound/isolated.
-- Dashboard limits are process-local and reset on restart; all clients behind a
-  local reverse proxy may share one rate-limit key. CSP permits inline
-  scripts/styles, and the Origin check does not compare scheme or normalize all
-  port forms (the `X-Requested-With` requirement mitigates ordinary form CSRF).
-  Browser/dashboard hardening still requires careful reverse-proxy and TLS
-  configuration.
+- The local SimpleX CLI WebSocket listener bind is configured separately from
+  `--host-mode`; because both CLIs and the web dashboard share the internal
+  `db` network, runtime validation should confirm the listener remains
+  loopback-bound or otherwise isolated.
+- Dashboard limits are process-local, opportunistically pruned in-memory
+  buckets, and reset on restart; all clients behind a local reverse proxy may
+  share one rate-limit key. Without a configured password, proxied/tunneled
+  clients are treated as loopback; the Host allowlist is not authentication.
+  CSP permits inline scripts/styles, and the Origin check does not compare
+  scheme or normalize all port forms (the `X-Requested-With` requirement
+  mitigates ordinary form CSRF). Browser/dashboard hardening still requires a
+  configured password, TLS, and careful reverse-proxy configuration.
 - Static analysis and metadata checks cannot prove SQLite/SQLCipher, optional
   PostgreSQL, SimpleX or container runtime behavior. Integration and smoke tests
   for both bot backends and both SimpleX client builds (`sqlite` and `postgres`)

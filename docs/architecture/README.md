@@ -18,8 +18,12 @@ the dashboard mount the shared `bot-data` directory (crawlerbot database,
 optional OSINT roster, avatars, media, exports and flags) and access the same
 crawlerbot database (default SQLite or optional PostgreSQL). SimpleX identities
 and credentials stay isolated in the CLI profiles (SQLCipher-capable SQLite
-files, or optional separate PostgreSQL databases and secret files); each CLI
-mounts only the exports subdirectory rather than the full bot data directory.
+files, or optional separate PostgreSQL databases and secret files). The web
+dashboard has no identity mounts and each CLI mounts only the exports
+subdirectory rather than the full bot data directory. Each bot mounts its
+profile's `simplex-data*` directory read-only for SQLite compatibility reads
+(never writes/checkpoints those files); direct SQLite CLI reads are disabled
+when crawlerbot uses PostgreSQL.
 
 Related guides: [PostgreSQL](../administration/postgresql.md),
 [managed invitations](../administration/invitations.md),
@@ -45,9 +49,12 @@ Related guides: [PostgreSQL](../administration/postgresql.md),
    `--smp-proxy-fallback no`; `--smp-proxy unprotected` is used intentionally
    with `--socks-mode always` so traffic still goes through Tor SOCKS while
    disabling SMP proxy indirection. The entrypoint also passes
-   `--host-mode public`; its exact listener/connection effect must be verified
-   against the pinned CLI in runtime validation, and the internal-network
-   topology remains the final boundary. There is no clearnet fallback.
+   `--host-mode public`, which selects preferred public SMP relay hostnames;
+   all relay connections still traverse Tor SOCKS via `--socks-mode always`.
+   The local CLI WebSocket listener is configured separately; because both
+   CLIs and the web dashboard share the internal `db` network, runtime
+   validation should confirm it remains loopback-bound or isolated. There is
+   no clearnet fallback.
 5. CLI identity is preserved in the SimpleX CLI's SQLCipher-capable SQLite files or optional PostgreSQL;
    transient DB or Tor failures never create a new user or regenerate an
    address. The entrypoint rejects a runtime database backend that differs from
@@ -85,8 +92,9 @@ packet/traffic checks remain necessary.
   functions; `004` managed-link actions and group publication authorization;
   `005` community types/join roles, link provenance/verification/availability,
   per-link contributor consent and non-unique query indexes (the one-active-
-  managed-link rule is enforced in application logic); `006` additional catalog
-  composite indexes. Shared SQLite compatibility DDL and the required
+  managed-link rule for communities is enforced in application logic, while
+  active permanent addresses keep a database partial-unique index); `006`
+  additional catalog composite indexes. Shared SQLite compatibility DDL and the required
   schema-column contract live in `schema_contract.py` (validated at bot init
   and PostgreSQL integration tests; web and the migration tool do not call the
   validator directly). `community_search.py`, `link_utils.py` and
@@ -118,18 +126,20 @@ unknown and are never guessed.
 Search keeps boolean semantics (`AND`, `OR`, `NOT`, parentheses with
 `NOT > AND > OR`, exact phrases, bounded regex and flags) in Python over
 bounded candidate rows (`MAX_GROUP_SCAN_ROWS`), plus
-`type:group|channel|unknown` and
-`role:member|observer|contributor|unknown` filters evaluated against
-authorized public links only. Quoted phrases are treated as atomic AND terms,
-flags are stripped only outside quotes, and nested parentheses are bounded.
+`type:group|channel|unknown` (stored normalized `community_type`) and
+`role:member|observer|contributor|unknown` (consulting authorized public links
+only). Quoted phrases are treated as atomic AND terms, flags are stripped only
+outside quotes, and nested parentheses are bounded.
 NFKD normalization plus lowercasing matches compatibility forms and case, but
 does not strip diacritics or fold all Unicode case variants (for example
 `Café` does not match `cafe`). SQLite and PostgreSQL store UTF-8 text.
 
 CJK matching is substring-based; no tokenizer or full-text dictionary is used.
 Original group names are never translated. All queries are parameterized and
-bounded; scans use `MAX_GROUP_SCAN_ROWS` before Python filtering, so very large
-catalogs can truncate results and totals. Public catalog paths exclude hidden,
+bounded; bot search/list functions scan up to `MAX_GROUP_SCAN_ROWS` before
+Python filtering, so very large catalogs can truncate results and totals
+(`/fastview` and chunked dashboard `/api/groups` paging are not globally capped
+by that constant). Public catalog paths exclude hidden,
 banned/dont_join, deleted and duplicate groups (left/leaving rows may remain
 visible), while dead-link filtering differs between keyword search and some
 browse commands. Result formatting shows community type, member/subscriber

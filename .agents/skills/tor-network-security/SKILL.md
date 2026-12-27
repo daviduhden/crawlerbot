@@ -23,12 +23,14 @@ external fetches/notifications, healthchecks or Tor configuration.
    a secret file; stop the CLI when Tor or PostgreSQL is lost. `--smp-proxy
    unprotected` is intentional: with `--socks-mode always` all traffic still
    uses Tor SOCKS, but SMP proxy indirection is disabled. The entrypoint also
-   passes `--host-mode public`; validate against the pinned CLI that this does
-   not widen the local WebSocket listener beyond loopback (both CLIs and
-   web-ui share the internal `db` network). Tor/PostgreSQL readiness checks are
-   currently TCP probes, not full SOCKS/bootstrap or authenticated DB checks,
-   and Tor-loss reaction requires consecutive checks (~20 s); do not overstate
-   readiness guarantees. Document any proxy flag change;
+   passes `--host-mode public`, which selects preferred public SMP relay
+   hostnames; all relay traffic still traverses Tor SOCKS via `--socks-mode
+   always`. The local CLI WebSocket listener is configured separately; validate
+   its bind remains loopback/isolated because both CLIs and web-ui share the
+   internal `db` network. Tor/PostgreSQL readiness checks are currently TCP
+   probes, not full SOCKS/bootstrap or authenticated DB checks, and Tor-loss
+   reaction requires consecutive checks (~20 s); do not overstate readiness
+   guarantees. Document any proxy flag change;
    `scripts/ci/check-compose.py` asserts the entrypoint flags,
    loopback/internal-only Tor binds, `ClientOnly` and absence of
    `ControlPort`/`ORPort`/`ExitRelay`.
@@ -79,8 +81,8 @@ intended internal networks.
 Actual runtime routing, Tor bootstrap, DNSPort behavior and PostgreSQL
 failover need integration validation in CI. Static assertions cannot prove no
 kernel-level leak or host-side ntfy exposure; document operational caveats.
-`--host-mode public` WebSocket binding, TCP-only readiness gates and the
-TCP-only Tor healthcheck remain unresolved validation risks.
+The separately configured local CLI WebSocket listener bind, TCP-only
+readiness gates and the TCP-only Tor healthcheck remain validation risks.
 
 ## Maintenance & Continuous Learning
 When compose networks, DNS/proxy flags, entrypoint Tor/PostgreSQL gates,

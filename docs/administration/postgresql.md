@@ -64,7 +64,12 @@ SIMPLEX_CLIENT_BACKEND=postgres \
   runtime `SIMPLEX_DB_BACKEND` must match the backend compiled into the image
   (the entrypoint fails closed on mismatch).
 - Keep these variables set for Compose or `manager.sh` operations that
-  recreate containers. Most other documented environment variables are not
+  recreate containers. `manager.sh` selections `1`/`3` preserve existing
+  container environment/config; after changing profile/backend variables or
+  Compose environment, recreate the affected services with
+  `podman-compose up -d --force-recreate --no-deps ...` (stopping attached bots
+  first as described in [operations](operations.md)) or rerun `./setup.sh` with
+  the variables exported. Most other documented environment variables are not
   interpolated in `podman-compose.yml` by default; add them to the relevant
   service environment and recreate the container to change them.
 - Existing SQLite crawlerbot data is not converted automatically; use
@@ -84,18 +89,22 @@ When `CRAWLER_DB_BACKEND=postgres`, `db.py` uses psycopg 3 and psycopg-pool
 (installed from `requirements.txt`) with:
 
 - Bounded pools (`CRAWLER_DB_POOL_MAX`, default 4, clamped 1-20), pool
-  acquisition timeout (`CRAWLER_DB_POOL_TIMEOUT_SECONDS`, default 5 s),
-  statement timeout (`CRAWLER_DB_STATEMENT_TIMEOUT_MS`, default 15000 ms), lock
-  timeout (`CRAWLER_DB_LOCK_TIMEOUT_MS`, default 5000 ms) and a 30 s
-  idle-in-transaction timeout. A DSN is required
+  acquisition timeout (`CRAWLER_DB_POOL_TIMEOUT_SECONDS`, default 5 s, clamped
+  1-60 s), statement timeout (`CRAWLER_DB_STATEMENT_TIMEOUT_MS`, default
+  15000 ms, clamped 1000-60000 ms), lock timeout
+  (`CRAWLER_DB_LOCK_TIMEOUT_MS`, default 5000 ms, clamped 500-60000 ms) and a
+  30 s idle-in-transaction timeout. A DSN is required
   (`CRAWLER_DATABASE_URL` or `DATABASE_URL`); passwords can be read from
   `CRAWLER_DB_PASSWORD_FILE` and unreadable files fail closed.
 - Autocommit connections by default (the SQLite-compatible `commit()` and
   `rollback()` methods are no-ops for single statements), parameterized
   queries, hybrid rows supporting both name and integer indexing, and SQL
   translation for legacy SQLite forms (`?` placeholders, `INSERT OR IGNORE`,
-  `INSERT OR REPLACE`, `RETURNING id` for serial tables; `executemany` omits
-  `RETURNING id`).
+  `INSERT OR REPLACE` only for `bot_state` via `ON CONFLICT(key) DO UPDATE`,
+  `RETURNING id` for serial tables consumed for `lastrowid`;
+  `executemany` omits `RETURNING id`). `COLLATE NOCASE` is a targeted
+  `LOWER(...)` rewrite; other tables using `INSERT OR REPLACE` fall back to
+  plain `INSERT` so duplicates surface.
 - `db.transaction(conn)` for multi-statement critical writes, which opens an
   explicit PostgreSQL transaction and rolls back on error while ordinary reads
   stay autocommit.
@@ -139,10 +148,10 @@ compatibility functions, and SQLite FTS5 triggers). See the schema reference at
 
 Community search preserves AND/OR/NOT, parentheses, exact phrase,
 `type:`/`role:` and bounded regex semantics with Unicode NFKD normalization
-and lowercasing (no diacritic stripping). Type/role filters only consult
-authorized public links; channel contributor links require explicit additional
-contributor consent. PostgreSQL stores original UTF-8 group names and
-descriptions. Search runs in Python over bounded rows and does not use
+and lowercasing (no diacritic stripping). `type:` filters compare stored
+normalized `community_type`; `role:` filters consult authorized public links
+only, and channel contributor links require explicit additional contributor
+consent. PostgreSQL stores original UTF-8 group names and descriptions. Search runs in Python over bounded rows and does not use
 PostgreSQL full-text dictionaries, `pg_trgm` or CJK segmentation; if full-text
 search is introduced later it must preserve substring semantics and remain
 bounded and parameterized.
@@ -174,10 +183,13 @@ Inspect the current validated snapshots with `./update-simplex.sh --show` or
 
 Use [`migrate_sqlite_to_pg.py`](../../migrate_sqlite_to_pg.py) for optional
 migration of crawlerbot's own SQLite database (dry-run first; read-only source
-URI; session advisory lock for the whole copy; idempotent
+URI; schema migrations first under `crawlerbot_migrations`, then session
+advisory lock `crawlerbot_sqlite_migration` for the whole copy; idempotent
 `ON CONFLICT DO NOTHING` except the seeded `stats` row; per-batch transactions;
 sequence advancement; count verification; optional password from
-`CRAWLER_DB_PASSWORD_FILE`; `--verify-only` is read-only).
+`CRAWLER_DB_PASSWORD_FILE`; `--verify-only` is read-only). A separate
+`bot-data/osint_roster.db` sidecar is not migrated automatically; migrate it in
+a separate tool run or re-index OSINT data.
 
 Important limits:
 

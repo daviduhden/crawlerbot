@@ -12,14 +12,22 @@ dashboard catalog (`community_search.py`, `community_model.py`,
   `MAX_QUERY_LEN = 200` characters (`security_utils.py`).
 - Search text is Unicode-normalized with **NFKD** and lowercased for
   case-insensitive matching. This also maps styled Unicode letters (for example
-  mathematical alphanumeric symbols) to their plain equivalents. It does not
-  strip diacritics or fold all Unicode case variants (`Café` does not match
-  `cafe`; `ß` is not folded to `ss`).
+  mathematical alphanumeric symbols) to their plain equivalents. NFKD
+  decomposes accents rather than stripping them: an unaccented query (`cafe`)
+  matches `Café` by substring, but an accented query (`café`) does not match
+  unaccented `Cafe`; matching is not symmetrically diacritic-insensitive, and
+  `ß` is not folded to `ss`.
 - Plain search is **substring matching** over the concatenated `name`,
   `full_name`, `description` and `short_descr` fields (the dashboard
   `/api/groups` match also includes link/link ID/last-error fields for its
   display search). There is no stemming, word-boundary requirement or fuzzy
   matching.
+- **Dashboard grammar scope:** the web `/api/groups?q=...` endpoint uses the
+  shared boolean/NFKD/substring/exact-phrase/`-regex` parser with
+  `support_flags=False`, but does **not** call `extract_search_filters()`.
+  `type:...`, `role:...` and `-hidedead` in `q` are literal query text there;
+  dashboard type/role filters are separate API parameters
+  (`community_type`, `join_role`) with permissive invalid-value fallback.
 
 ## Keywords, phrases and boolean operators
 
@@ -80,13 +88,15 @@ flags are detected with simple checks (see caveats below).
 | `-popular` | Sort by 42-hour activity then member count | Keyword search/`search_groups`; **rejected by `/all`** despite its error text; parsed but ignored by `/notify` |
 | `-name` | Sort by name (case-insensitive ascending) | Keyword search/`search_groups`; accepted by `/all`; parsed but ignored by `/notify` |
 | `-filterresults` | Hide names reported by this contact via `/report` | Keyword search, `/all`, `/next`, `/fastview`, `/hot`, `/new` (detected outside quotes in keyword search; simple occurrence checks in list commands). Not part of notification matching |
-| `groups` / `channels` words | Community type convenience tokens for list commands | `/new`, `/all`, `/next`, `/fastview`, `/hot` (not a search flag in keyword text) |
+| `groups` / `channels` words (and singular `group`/`channel`) | Community type convenience tokens for list commands | `/new`, `/all`, `/fastview`, `/hot` (not a search flag in keyword text); `/next` inherits stored type/sort state and does not parse new type words |
 
 If multiple sort flags appear, the shared parser applies them in the order
 `-members`, `-popular`, `-name`, so the last matching flag in that sequence
 wins in practice; avoid combining sort flags. `-filterresults` is not stripped
-by the shared search parser; the bot handlers remove/skip it separately. Flag
-placement inside quotes is literal text, not a flag.
+by the shared search parser; the bot handlers remove/skip it separately using
+simple occurrence checks in list commands, so it can match inside quoted text or
+substrings there. Shared parser flags (`-regex`, `-hidedead`, sort flags) respect
+quotes; flag placement inside quotes is literal text for those flags.
 
 ## Type and role filters
 
@@ -129,13 +139,14 @@ type:group role:observer openbsd
 ## Regular expressions (`-regex`)
 
 With `-regex`, terms are treated as Python regular expressions with
-`re.IGNORECASE` and matched against the NFKD-normalized haystack (the pattern
-is NFKD-normalized too). If the query has no explicit uppercase boolean
-operators or quotes, the whole query is compiled as one regex (or the exact
-phrase when one quoted phrase is used); with boolean operators/quotes, each
-term is compiled separately and the boolean expression is evaluated. An
+`re.IGNORECASE` and matched against the NFKD-normalized, lowercased haystack
+(the pattern is NFKD-normalized too). If the query has no explicit uppercase
+boolean operators or quotes, the whole query is compiled as one regex (or the
+exact phrase when one quoted phrase is used); with boolean operators/quotes,
+each term is compiled separately and the boolean expression is evaluated. An
 invalid or unsafe regex matches nothing and never raises a user-visible error
-during search. `/notify` validates every regex term at subscription time and
+during search; a query containing only `-regex` falls back to `.*` and matches
+all visible rows. `/notify` validates every regex term at subscription time and
 returns the specific invalid term error.
 
 Safety bounds (`security_utils.py`):
@@ -143,8 +154,9 @@ Safety bounds (`security_utils.py`):
 - Maximum pattern length **128 characters** (`MAX_REGEX_LEN`).
 - Maximum **16 regex terms** per query (`MAX_REGEX_TERMS`).
 - Maximum **8 quantifiers** (`*`, `+`, `?`, `{m,n}`) (`MAX_REGEX_QUANTIFIERS`);
-  lazy `?` following a quantifier is not counted as a new quantifier; bounded
-  repeats allow 1–3 digit bounds.
+  lazy `?` following `*`, `+` or `?` is not counted, while `?` following a
+  bounded `{m,n}` repeat currently counts toward the limit; bounded repeats
+  allow 1–3 digit bounds.
 - Not allowed: empty patterns, trailing backslash, **backreferences**
   (`\1`, `\g`, `\k`), **lookarounds** (`(?=`, `(?!`, `(?<=`, `(?<`),
   atomic groups `(?>`, conditionals `(?(` and named backreferences `(?P=`,
@@ -165,9 +177,12 @@ Safety bounds (`security_utils.py`):
 - Maximum boolean tokens: **256**; over that, boolean evaluation returns no
   match.
 - Maximum visible rows scanned from SQL: **`MAX_GROUP_SCAN_ROWS`** (default
-  **20,000**, configurable 100–200,000). Search/list functions fetch at most
-  this many rows before Python-side filter/matching, so catalogs larger than
-  the scan window are only partially searched/browsed.
+  **20,000**, configurable 100–200,000) applies to bot `search_groups`,
+  `get_all_groups` and `get_recent_groups`: they fetch at most this many rows
+  before Python-side filter/matching, so catalogs larger than the scan window
+  are only partially searched/browsed. `/fastview` has no LIMIT, and dashboard
+  `/api/groups` uses bounded per-query chunks up to `offset + limit` matches
+  without a global `MAX_GROUP_SCAN_ROWS` cap, so it can scan the whole table.
 - Result caps: `search_groups` returns at most `min(requested_limit, 50)`
   results (default `SEARCH_RESULTS_MAX=10` if no limit is passed; chat keyword
   search requests `DM_PAGE_SIZE` default 50). `/groups`/`/channels` explicitly
@@ -211,7 +226,9 @@ Public catalog queries (`search_groups`, `get_all_groups`, `get_recent_groups`,
   `member_count` descending.
 - `members`: `member_count` descending.
 - `name`: case-insensitive name ascending (`COLLATE NOCASE` in SQLite;
-  approximated with `LOWER` in PostgreSQL translation).
+  approximated with `LOWER` in PostgreSQL translation). `/fastview` uses a
+  separate SQLite binary `ORDER BY g.name ASC` order, so its listing can differ
+  from `-name` sort.
 
 ## Command-specific caveats
 
@@ -223,9 +240,11 @@ Public catalog queries (`search_groups`, `get_all_groups`, `get_recent_groups`,
   handled by `/groups`/`/channels` and is treated as query text.
 - **`/new`** accepts only optional `groups|channels` and `-filterresults`;
   sort is always `recent`, and it does not establish `/next` pagination.
-- **`/all`** accepts only `groups|channels`, `-members` or `-name`, and
-  `-filterresults`; `-popular` is advertised in the localized invalid-sort
-  error but rejected by the parser. Sort/type choices persist for `/next`.
+- **`/all`** accepts `groups|channels` (and singular aliases), `-members` or
+  `-name`, and `-filterresults`; `-popular` is advertised in the localized
+  invalid-sort error but rejected by the parser. Sort/type choices persist per
+  contact across later `/all` calls and `/next`; a later bare `/all` inherits
+  stored `hot`/other sort and type preferences (no `-recent` reset).
 - **`/hot`** always uses `hot` sort (42-hour window) and ignores unrecognized
   arguments; its labels say 48 hours.
 - **Keyword search** does not apply the all-links-dead filter used by `/all`,
@@ -233,9 +252,9 @@ Public catalog queries (`search_groups`, `get_all_groups`, `get_recent_groups`,
   Very large catalogs are truncated by `MAX_GROUP_SCAN_ROWS` before Python
   filtering, so totals and reachable rows can be incomplete; sort modes other
   than recent lack complete tie-breakers.
-- **`/fastview`** sorts by name ascending, ignores unknown arguments, has no
-  pagination/scan limit, is not gated by `HEAVY_DM_COMMANDS_ENABLED`, and can
-  include communities whose links are all permanently dead.
+- **`/fastview`** sorts by SQLite binary name order, ignores unknown arguments,
+  has no pagination/scan limit, is not gated by `HEAVY_DM_COMMANDS_ENABLED`,
+  and can include communities whose links are all permanently dead.
 - **`/notify`** parses and validates search syntax including `-regex` and
   type/role filters, but notification matching ignores `-hidedead` and sort
   flags and requires an authorized public link consistent with the filters.
@@ -258,6 +277,8 @@ privacy -popular              # keyword search sorted by 42h activity
 privacy -name                 # keyword search sorted by name
 ```
 
-In the chat bot, plain keyword text invokes this search; on the dashboard the
-same query grammar (without the command/list flags) is used by the Groups tab
-search box through `/api/groups?q=...`.
+In the chat bot, plain keyword text invokes this search. On the dashboard the
+Groups tab search box calls `/api/groups?q=...`, which uses the boolean/NFKD/
+substring/exact-phrase/`-regex` parser without `type:`/`role:` filter extraction
+or list-command flags; type and role are separate API parameters, and invalid
+values there fall back permissively rather than producing "no matches".

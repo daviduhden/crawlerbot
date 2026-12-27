@@ -36,8 +36,10 @@ Send a plain keyword message (not starting with `/`) to search names, full
 names, short descriptions and descriptions.
 
 - Matching is case-insensitive and Unicode-normalized (NFKD plus lowercasing,
-  so styled Unicode letters match plain ASCII). It does not strip diacritics
-  (`Café` does not match `cafe`) or perform language-aware stemming. Plain
+  so styled Unicode letters match plain ASCII). NFKD decomposes accents rather
+  than stripping them: an unaccented query (`cafe`) matches `Café` by substring,
+  but an accented query (`café`) does not match unaccented `Cafe`; matching is
+  not symmetrically diacritic-insensitive or language-aware stemming. Plain
   keywords use substring matching; adjacent unquoted words are treated as one
   phrase.
 - Boolean operators are **uppercase only**: `AND`, `OR`, `NOT`, with
@@ -70,9 +72,12 @@ names, short descriptions and descriptions.
   communities, sorted by first discovery. It accepts optional `groups` or
   `channels` and `-filterresults`, but **does not establish `/next`
   pagination**.
-- `/all` shows a page of visible communities. Default sort is recent (first
-  discovery). It accepts `groups`/`channels` and `-members` or `-name` sort
-  options; these choices persist across `/next`. It also accepts
+- `/all` shows a page of visible communities. Default when no preference is
+  stored is recent (first discovery). It accepts `groups`/`channels` (and
+  singular `group`/`channel`) and `-members` or `-name` sort options; these
+  choices persist per contact across later `/all` pages/calls and restarts.
+  A later bare `/all` inherits the stored sort/type (including `hot` stored by
+  `/hot`), and there is no `/all -recent` reset. It also accepts
   `-filterresults`. `-popular` is **not** accepted by `/all` even though the
   localized error text advertises it.
 - `/next` shows the next page after `/all` (and, as implemented, after `/hot`).
@@ -106,20 +111,27 @@ names, short descriptions and descriptions.
 
 - Send a bare group or channel invite link, or use `/add <link>`. The bot
   extracts and validates group/channel links, queues new links for the scraper
-  to join, and replies with the contribution count for your contact.
+  to join, and replies with the contribution count for your contact. The
+  leaderboard opt-in tip is appended only to the explicit `/add` reply, not to
+  bare-link submissions. If the pending queue is full or a link is rejected,
+  the reply can still say "already indexed"/"known" because those cases share
+  the same return value as a known link.
 - Personal contact links (`/a#`) are not group links. Sending only a personal
   contact link in a DM gets a clear explanation instead of being treated as a
   keyword search.
 - `/searchlink <link>` searches for an already-known community by exact link.
-  If found and visible, it reports status/type/member count and up to 15
+  If found and visible, it reports the name under a hardcoded `Group:` label
+  (even for channels/unknown communities), status and raw member count (`0`
+  when unknown; it does not display the community type), plus up to 15
   authorized public links with join roles. If the link is not known, it queues
   the link as a new submission; invalid input gets a usage or no-valid-link
-  error.
-- Input bounds: up to 50 links per message, 4,096 characters per link and
-  65,536 characters of scanned input (longer input is truncated before
-  extraction). New pending joins are refused when the active queue has reached
-  `MAX_PENDING_LINKS` (default 5,000 active `pending`/`processing`/`requested`/
-  `connecting` rows).
+  error. Rejections/full queue can share the "known pending" reply.
+- Input bounds: incoming message text is truncated to `MAX_TEXT_LEN` (4,096
+  characters) before command parsing and link extraction; the shared parser
+  additionally caps 50 links per message and 4,096 characters per link (its
+  65,536-character internal cap is not reachable through chat). New pending
+  joins are refused when the active queue has reached `MAX_PENDING_LINKS`
+  (default 5,000 active `pending`/`processing`/`requested`/`connecting` rows).
 - Newly discovered links are recorded with provenance `discovered`,
   unpublished, with unknown role. They are never auto-published. Re-sending an
   already-known link/token family does not automatically re-queue a join;
@@ -141,8 +153,11 @@ names, short descriptions and descriptions.
 - Notifications are event-driven when a new visible community is discovered or
   a profile update changes match status. A community must have an active,
   operator-authorized public link consistent with the query/type/role filters
-  to notify. Each contact is notified at most once per community cluster
-  (forever), and ignored/hidden/closed contacts are skipped.
+  to notify. Each contact is notified at most once per community cluster while
+  the `notify_sent` row exists; rows older than 90 days are pruned by retention,
+  after which a later matching event can notify that cluster again. Ignored,
+  hidden or closed contacts are skipped (see ignored-contact pagination caveat
+  below).
 - `-hidedead` and sort flags such as `-members`/`-popular`/`-name` are parsed
   but **ignored** by notification matching; only the query text and
   type/role filters are applied. `-filterresults` personal reports are not
@@ -191,7 +206,10 @@ and query member identities. Member roster retention defaults to 90 days
 - `/osint <username>` searches member presence and the optional OSINT roster for
   an **exact, case-sensitive** base name (a trailing `_N` disambiguation suffix
   is stripped) and groups results into profiles by base name, bio and
-  profile-picture content hash/no-picture marker.
+  profile-picture content hash/no-picture marker. Known caveat: roster-only rows
+  are prefiltered by exact lowercased `name_base` or exact `display_name`, so
+  mixed-case or suffixed roster-only names can be missed even though
+  `member_presence` handles base-name matching.
 - Results show profile blocks with bio, picture availability (the picture is
   sent as an image when available) and groups the member appeared in; groups
   are deduplicated by name and hidden/banned/deleted groups are excluded.
@@ -236,9 +254,15 @@ in group chats are not processed.
   pre-dispatch check for the heavy/expensive command set allows 250 messages
   per 300-second window for normal users and 150 for contacts heuristically
   detected as incognito (display name matching `^[A-Z][a-z]+[A-Z][a-z]+$`
-  with no profile image). That incognito heuristic applies only at
-  pre-dispatch. The per-send limiter in `send_message` always uses the normal
-  250-message window for direct-message targets.
+  with no profile image). Pre-dispatch and the per-send limiter in
+  `send_message()` share the same per-contact counter/budget; each
+  `send_message()` call records one outbound message, and the incognito
+  heuristic applies only at pre-dispatch while the per-send limiter always uses
+  the normal 250-message window for direct-message targets. If a command emits
+  many replies and hits the cap mid-stream, further `send_message()` output is
+  silently dropped; the rate-limit notice is sent only by the pre-dispatch path
+  for guarded commands (non-guarded commands such as keyword search get no
+  notice).
 - The guarded command set is `/all`, `/new`, `/next`, `/hot`, `/groups`,
   `/channels`, `/search`, `/searchlink`, `/osint`, `/reportlisting`, `/rank`,
   `/fastview`, `/source`. `/search` is listed but **not implemented**; it falls
@@ -246,11 +270,18 @@ in group chats are not processed.
   and uses its own cooldown.
 - Contacts marked `rate_limit_exempt` by the operator bypass the per-user
   limit. Rate-limited commands send one notice (then stay silent during the
-  same window) and stop processing.
-- All outbound SimpleX sends are serialized with a global minimum interval of
-  0.85 seconds (`SEND_MESSAGE_MIN_INTERVAL`) to keep the CLI receiver healthy,
-  and outgoing text is chunked into at most 1,800-character messages. The bot
-  waits for client confirmation before archiving a bot message.
+  same window) and stop processing. Notification delivery, broadcast/outbox
+  sends and captcha answers bypass the per-send limiter.
+- All **text** sends made through `send_message()` are serialized with a
+  global minimum interval of 0.85 seconds (`SEND_MESSAGE_MIN_INTERVAL`) to keep
+  the CLI receiver healthy, and outgoing text is chunked into at most
+  1,800-character messages. File/image sends (`/exportdatabase`, `/source`,
+  `/osint` PFP images) use a separate path and do not use this throttle. The bot
+  waits for client confirmation before archiving a normal bot message, but
+  file-send helper timeout (30 seconds) is treated as queued/success, so export/
+  source cooldowns can be recorded without confirmed delivery; `/source`
+  cooldown is in-memory and resets on restart, while `/exportdatabase` cooldown
+  is persisted.
 - `HEAVY_DM_COMMANDS_ENABLED=0` disables `/all`, `/new`, `/next` and `/hot`
   with explanatory replies. It does not disable `/fastview`, keyword search,
   `/groups`, `/channels`, `/searchlink` or `/osint`.

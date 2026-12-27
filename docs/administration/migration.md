@@ -17,20 +17,35 @@ the PostgreSQL driver or connecting to PostgreSQL, but it **still requires a
 
 ### Workflow
 
-1. **Stop writes or use a consistent backup.** Stop the scraper/frontend/web
-   services or copy `bot-data/crawler.db` while they are stopped. Back up the
-   original SQLite file, `secrets/` and (when OSINT was enabled) the sibling
-   `bot-data/osint_roster.db`; the migration tool does not automatically read
-   or migrate the separate roster file.
+1. **Stop writes and create a protected backup outside the repository.** Stop
+   the scraper/frontend/web dashboard services or copy `bot-data/crawler.db`
+   while they are stopped. Create an owner-only backup directory outside Git
+   history and back up the original SQLite file, matching sidecar files,
+   `secrets/` and (when OSINT was enabled) the sibling
+   `bot-data/osint_roster.db`. The migration tool does not automatically read
+   the separate roster file; either run it separately for OSINT data
+   (`--sqlite bot-data/osint_roster.db ...`, because it includes
+   `osint_members`/`osint_index_state` in `MIGRATE_TABLES`) or plan to
+   re-index/rebuild OSINT data in PostgreSQL (otherwise those tables start
+   empty).
+
+   ```bash
+   umask 077
+   BACKUP_DIR="$HOME/crawlerbot-backups/$(date -u +%Y%m%dT%H%M%SZ)"
+   install -d -m 700 "$BACKUP_DIR"
+   ```
+
+   Do not store backup archives or migration reports in the repository root;
+   they can contain identity keys or personal data.
 
 2. **Run a dry run first.**
 
    ```bash
    ./migrate_sqlite_to_pg.py \
      --sqlite bot-data/crawler.db \
-     --postgres postgresql://crawlerbot@127.0.0.1:5432/crawlerbot \
+     --postgres postgresql://crawlerbot@10.89.40.2:5432/crawlerbot \
      --dry-run \
-     --report /tmp/migration-plan.json
+     --report "$BACKUP_DIR/migration-plan.json"
    ```
 
    Inspect the reported source tables, column names and row counts. The dry
@@ -38,27 +53,37 @@ the PostgreSQL driver or connecting to PostgreSQL, but it **still requires a
    be skipped on the target. The `--postgres` value is still syntactically
    required even though it is not contacted.
 
-3. **Apply to an empty or new PostgreSQL `crawlerbot` database.** Use the
-   `crawlerbot` role and database, not the PostgreSQL superuser:
+3. **Apply to an empty or new PostgreSQL `crawlerbot` database from a
+   reachable environment.** Use the `crawlerbot` role and database, not the
+   PostgreSQL superuser. Compose PostgreSQL is internal-only at
+   `10.89.40.2:5432` (no published port), so the host `127.0.0.1` example cannot
+   reach it. Run the tool where `psycopg`/`psycopg-pool` from
+   `requirements.txt` are installed and the internal `db` network is reachable:
+   for example, a temporary Python container attached to the Compose `db`
+   network with the repository/source and password secret mounted read-only and
+   the backup directory mounted writable:
 
    ```bash
    export CRAWLER_DB_PASSWORD_FILE="$PWD/secrets/crawlerbot_db_password"
-   ./migrate_sqlite_to_pg.py \
-     --sqlite bot-data/crawler.db \
-     --postgres postgresql://crawlerbot@127.0.0.1:5432/crawlerbot \
+   # Inside a temporary Python container attached to the Compose db network:
+   python3 migrate_sqlite_to_pg.py \
+     --sqlite /work/bot-data/crawler.db \
+     --postgres postgresql://crawlerbot@10.89.40.2:5432/crawlerbot \
      --batch-size 500 \
-     --report migration-report.json
+     --report /backups/migration-report.json
    ```
 
-   The password is read from `CRAWLER_DB_PASSWORD_FILE` when set, keeping it
-   out of command arguments. The target DSN must be reachable from where the
-   tool runs; PostgreSQL in Compose is internal-only, so run the tool from a
-   host/container environment that can reach the `db` network, or arrange an
-   appropriate internal route. Do not publish the PostgreSQL port publicly.
+   Mount `$PWD` at `/work` read-only, `$BACKUP_DIR` at `/backups` writable, and
+   the secret file read-only (with the same `CRAWLER_DB_PASSWORD_FILE` path
+   visible inside). Host execution also needs the Python dependencies and an
+   internal network route. Never publish port 5432 publicly. The password is
+   read from `CRAWLER_DB_PASSWORD_FILE` when set, keeping it out of command
+   arguments.
 
-   The copy mode applies schema migrations under the advisory lock, then:
+   Copy mode first applies schema migrations under
+   `crawlerbot_migrations`, then:
 
-   - Holds a session advisory lock (`crawlerbot_sqlite_migration`) for the
+   - Acquires a session advisory lock (`crawlerbot_sqlite_migration`) for the
      whole copy so concurrent runs do not overlap.
    - Maps only columns common to source and target, records
      `columns_skipped`, coerces values for PostgreSQL text target columns and
@@ -82,11 +107,15 @@ the PostgreSQL driver or connecting to PostgreSQL, but it **still requires a
    apply migrations or modify the target schema:
 
    ```bash
+   export CRAWLER_DB_PASSWORD_FILE="$PWD/secrets/crawlerbot_db_password"
    ./migrate_sqlite_to_pg.py \
      --sqlite bot-data/crawler.db \
-     --postgres postgresql://crawlerbot@127.0.0.1:5432/crawlerbot \
+     --postgres postgresql://crawlerbot@10.89.40.2:5432/crawlerbot \
      --verify-only
    ```
+
+   Keep `CRAWLER_DB_PASSWORD_FILE` exported and run from the same reachable
+   container/network context as copy mode.
 
    Verification fails only when a target count is lower than the source count;
    row contents and checksums are not compared. `--verify-only` still requires a
@@ -94,16 +123,23 @@ the PostgreSQL driver or connecting to PostgreSQL, but it **still requires a
    and can error if a target table is missing; successful rows may retain
    planned status in the report. Always review the report; counts are not a
    content or type-compatibility proof. An unreadable `CRAWLER_DB_PASSWORD_FILE`
-   in copy mode can fail before the tool's structured report path is reached,
-   and a `--postgres` DSN supplied on the command line can contain a password;
-   prefer the password file and review errors.
+   fails before structured reporting in both modes: copy mode fails inside
+   pool/migration setup (`sqlite3.OperationalError`), while `--verify-only`
+   returns status 2 without a JSON report. A `--postgres` DSN supplied on the
+   command line can contain a password; prefer the password file and review
+   errors.
 
 5. **Switch and validate.** Keep the original SQLite backup until PostgreSQL
-   operation is validated. Start the optional PostgreSQL stack with
-   `COMPOSE_PROFILES=postgres` and `CRAWLER_DB_BACKEND=postgres` (plus
-   `SIMPLEX_DB_BACKEND=postgres` / `SIMPLEX_CLIENT_BACKEND=postgres` only for
-   new PostgreSQL-backed SimpleX profiles; this tool does not migrate SimpleX
-   identities). See [PostgreSQL](postgresql.md) and the
+   operation is validated. Start or recreate the optional PostgreSQL-backed
+   services with `COMPOSE_PROFILES=postgres` and
+   `CRAWLER_DB_BACKEND=postgres` (plus `SIMPLEX_DB_BACKEND=postgres` /
+   `SIMPLEX_CLIENT_BACKEND=postgres` only for new PostgreSQL-backed SimpleX
+   profiles; this tool does not migrate SimpleX identities). Changing these
+   variables does not affect existing containers via `manager.sh 1`/`3`: rerun
+   `./setup.sh` with the variables exported or stop attached bots and
+   force-recreate the affected services with Compose as shown in
+   [operations](operations.md), then verify logs/health. See
+   [PostgreSQL](postgresql.md) and the
    [configuration reference](../reference/configuration.md).
 
 ## SimpleX Chat/SimpleXMQ internal databases

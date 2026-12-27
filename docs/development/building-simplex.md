@@ -36,20 +36,24 @@ Patch audit/regeneration procedure:
 1. List active patches with `find patches -name '*.patch' -print | sort`; read
    each patch and its README entry (purpose, files, internal dependencies,
    removal condition, risk, privacy impact). The authoritative patch list and
-   SHA-256 digests are the `patches` arrays in `sources/<name>.lock`.
+   SHA-256 digests are the `patches` arrays in `sources/<name>.lock`. The patch
+   directory may contain only `README.md` and `*.patch`, and patches must modify
+   tracked files only (no untracked files may remain after application).
 2. Mark obsolete/integrated/redundant patches for removal; delete only the
    patch file after confirming no code/build step references it, remove its
    entry from the `sources/<name>.lock` `patches` array, update the README, and
    run `python3 scripts/ci/simplex_sources.py validate` plus static validation.
-3. To regenerate a still-necessary patch, prepare a clean upstream tree in a
-   fresh temporary directory at the exact lock commit (for example by running
-   `scripts/ci/prepare-simplex-source.sh` against a temp target), make the
-   minimal intended edit there, and emit a unified diff with relative paths
+3. To regenerate a still-necessary patch, first remove the old patch file and
+   its lock `patches` entry (otherwise strict preparation insists the patch
+   directory matches the lock and applies the old patch to the fresh tree), or
+   obtain a clean upstream tree in a fresh temporary directory with a direct
+   `git clone`/checkout at the exact lock commit. Make the minimal intended edit
+   there and emit a unified diff with relative paths
    (`git diff --no-ext-diff --binary > patches/<name>/NNNN-purpose.patch`).
-4. Remove old patch files before regenerating; do not edit line numbers/hunks
-   mechanically. Update the `patches` array in `sources/<name>.lock` with each
-   new filename and SHA-256 digest, then verify by running the strict
-   preparation script and full-integrity verification, for example:
+4. Do not edit line numbers/hunks mechanically. Update the `patches` array in
+   `sources/<name>.lock` with each new filename and SHA-256 digest, then verify
+   by running the strict preparation script and full-integrity verification, for
+   example:
 
    ```bash
    bash scripts/ci/prepare-simplex-source.sh simplex-chat \
@@ -71,12 +75,13 @@ does automatically apply any existing lock-declared patches strictly during
 source preparation and fails closed if they no longer apply; it never
 auto-regenerates patches or changes their functional meaning.
 
-**Current patch-build wiring limitation:** the build scripts and Dockerfile
-prepare a patched `simplexmq` tree and do build `smp-server` from it, but the
-`simplex-chat` Cabal build resolves its own upstream
-`source-repository-package` pin and does not currently consume the prepared
-`simplexmq` tree. Do not introduce `simplexmq` patches expecting them to affect
-the SimpleX CLI client image until that build wiring is fixed.
+**Current patch-build wiring limitation:** `scripts/ci/build-simplex-source.sh`
+builds `smp-server` from the prepared patched `simplexmq` tree;
+`Dockerfile.simplex-cli` only prepares/verifies `simplexmq` metadata and builds
+`simplex-chat`, whose Cabal build resolves its own upstream
+`source-repository-package` pin and does not consume the prepared `simplexmq`
+tree. Do not introduce `simplexmq` patches expecting them to affect the SimpleX
+CLI client image until that build wiring is fixed.
 
 `scripts/ci/simplex_sources.py` provides shared manifest validation
 (`validate`; syntax/dependency/patch-list checks only, it does not inspect
@@ -98,10 +103,11 @@ and SHA-256 digests of the fetched `cabal.project`/`.cabal` files.
 toolchain, prepares both clean trees, verifies integrity, builds into a fresh
 staging directory, emits `SHA256SUMS` and installs outputs plus actual commit
 markers. It prefers already active exact GHC 9.14.2/Cabal 3.16.1.0 binaries and
-otherwise provisions those versions using GHCup; a freshly downloaded GHCup
-binary is checksum-verified, while a pre-existing GHCup binary or active
-matching GHC/Cabal found on PATH/prefix is trusted by version/provenance and
-should be verified by the builder. It also builds `simplexmq`'s `smp-server`
+otherwise provisions those versions using GHCup. Active GHC/Cabal binaries are
+checked by exact numeric version; an existing `ghcup` binary found in the
+prefix/PATH is trusted without version or checksum verification, and only a
+freshly downloaded GHCup binary is checksum-verified. Builders should verify
+toolchain provenance or use CI/Docker. It also builds `simplexmq`'s `smp-server`
 with `+server_postgres` to verify upstream support; crawlerbot does not deploy
 SMP/XFTP servers.
 
@@ -109,9 +115,9 @@ SMP/XFTP servers.
 
 `Dockerfile.simplex-cli` is a multi-stage Ubuntu 26.04 build:
 
-1. Install pinned GHCup 0.2.6.2 (SHA-256 verified; build-arg overrides of
-   toolchain/checksum/metadata pins are rejected), GHC 9.14.2 and Cabal
-   3.16.1.0 from the pinned GHCup metadata commit
+1. Install pinned GHCup 0.2.6.2 (downloaded binary SHA-256 verified per
+   architecture; version/metadata-URL build-arg overrides are rejected), GHC
+   9.14.2 and Cabal 3.16.1.0 from the pinned GHCup metadata commit
    `a87e777ade5764a1edffa5626b1a60b9ea63edef` (the metadata commit URL is
    pinned; its file is not separately checksum-verified).
 2. Copy lock manifests, `patches/` and the shared preparation/verification
@@ -138,22 +144,30 @@ name; each job downloads that exact artifact after checkout so `quality`,
 `simplex-integration`, `simplex-integration-postgres` and `containers` validate
 the same candidate pair. `build-simplex` installs GHC 9.14.2/Cabal 3.16.1.0
 from the pinned metadata commit, runs `scripts/ci/build-simplex-source.sh`,
-verifies checksums/versions/commits/backend, and uploads short-lived artifacts
-with `if-no-files-found: error`. Cache keys include lock manifests, patches and
-the build/preparation/verification scripts; the Cabal cache is restored before
-toolchain installation. `simplex-integration` and
-`simplex-integration-postgres` verify `SHA256SUMS` and run isolated smoke tests
-against a dummy localhost SMP address only, using the runner-local PostgreSQL
-service with ephemeral test-only credentials for the PostgreSQL leg.
+verifies `SHA256SUMS`, commit markers and compiled backend (it prints the
+version rather than asserting it equals the lock version), and uploads
+short-lived artifacts with `if-no-files-found: error`. Cache keys include lock manifests, patches and the
+build/preparation/verification scripts (but not the workflow file or
+`Dockerfile.simplex-cli`, so changes to workflow-level toolchain pins may not
+invalidate the cache); the Cabal cache is restored before toolchain
+installation. `simplex-integration` and `simplex-integration-postgres` verify
+`SHA256SUMS` and run isolated smoke tests against a dummy localhost SMP address
+only, using the runner-local PostgreSQL service with synthetic test-only
+credentials on the ephemeral runner for the PostgreSQL leg.
 
 `.github/workflows/update-simplex.yml` runs weekly on `schedule` and on
 `workflow_dispatch` (optional full 40-hex commit inputs). Its `resolve` job
-resolves both upstream heads once, derives simplexmq from simplex-chat's
-`cabal.project`, records SHA-256 fingerprints and uploads candidate manifests.
+resolves the simplex-chat upstream head once, derives the compatible
+simplexmq commit from simplex-chat's `cabal.project` (or validates an explicit
+mq commit against that pin), records SHA-256 fingerprints and uploads candidate
+manifests.
 `prepare-sources` validates strict clean preparation and integrity metadata;
 `validate` calls the reusable `ci` workflow with the same artifact; only the
 separate `publish` job has job-scoped `contents: write` and writes both lock
-files after every validation succeeds and the base locks are unchanged. Failed
+files only when running on `refs/heads/main`, resolution `changed == true`,
+all validation jobs succeeded, base locks are unchanged, and local/remote
+`main` still matches the triggered SHA. It commits directly to `main` as the
+fixed owner identity and pushes with `GITHUB_TOKEN` without force. Failed
 validation preserves the previous validated pair. All job actions are pinned to
 full commit SHAs, checkouts disable credential persistence, and all
 non-publish jobs in the update/CI matrix are read-only (the separate manual
@@ -179,11 +193,12 @@ Use `./update-simplex.sh --show/--check/--update/--build` locally:
   validated without a CI run. Concurrent local updates are not serialized, and
   a crash between the two file replacements can leave mismatched locks; restore
   both backups and validate.
-- `--build` stops both bots, builds and force-recreates only the CLI containers
-  (`--no-deps`), waits for ports, then restarts the bots while preserving
-  SQLite/PostgreSQL/identity data. If CLI image creation or recreation fails
-  after the bots are stopped, the script exits and can leave the bots stopped
-  until they are restarted manually. The command uses the ambient environment;
+- `--build` builds the CLI images from current pinned locks, stops both bots,
+  force-recreates only the CLI containers (`--no-deps`), waits for ports, then
+  restarts the bots while preserving SQLite/PostgreSQL/identity data. A build
+  failure leaves bots running; if CLI recreation fails after the bots are
+  stopped, the script exits and can leave the bots stopped until they are
+  restarted manually. The command uses the ambient environment;
   for optional PostgreSQL deployments export `SIMPLEX_CLIENT_BACKEND=postgres`
   and the PostgreSQL profile/backend variables before rebuilding or the image
   backend marker can fail closed at startup. Rollback restores manifests from

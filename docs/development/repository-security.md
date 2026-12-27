@@ -28,7 +28,9 @@ The following settings are maintained in the repository's GitHub settings and
 were observed through the GitHub API during a repository security audit.
 Re-verify them with the read-only commands below rather than assuming this
 snapshot is current, and change remote settings only with explicit
-repository-owner authorization:
+repository-owner authorization. Note that `scripts/ci/check-github-security.py`
+validates local workflow/YAML/policy/ignore files only; it cannot verify these
+remote settings.
 
 - Dependabot alerts, Dependabot security updates, the dependency graph/SBOM,
   secret scanning, push protection and private vulnerability reporting are
@@ -145,6 +147,18 @@ Use these commands to inspect remote security settings without modifying them:
 
 ```bash
 gh api repos/daviduhden/crawlerbot --jq '.security_and_analysis'
-gh api repos/daviduhden/crawlerbot/actions/permissions
-gh api repos/daviduhden/crawlerbot/rulesets
+gh api repos/daviduhden/crawlerbot/private-vulnerability-reporting
+gh api repos/daviduhden/crawlerbot/vulnerability-alerts
+gh api repos/daviduhden/crawlerbot/automated-security-fixes
+gh api repos/daviduhden/crawlerbot/code-scanning/default-setup
+gh api repos/daviduhden/crawlerbot/actions/permissions --jq '{enabled, allowed_actions, sha_pinning_required}'
+gh api repos/daviduhden/crawlerbot/actions/permissions/workflow
+gh api repos/daviduhden/crawlerbot/dependency-graph/sbom
+gh api repos/daviduhden/crawlerbot/rulesets --jq '.[] | {id, name, enforcement}'
+gh api repos/daviduhden/crawlerbot/rulesets/<ruleset-id>
 ```
+
+Use the ruleset ID returned above to inspect its rules and bypass actors.
+Verify PVR, Dependabot, dependency graph/SBOM, secret scanning/push protection,
+SHA-pinning, CodeQL default setup and workflow approval settings in the same
+read-only way before changing or relying on them.

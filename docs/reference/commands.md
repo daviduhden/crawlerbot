@@ -76,18 +76,19 @@ syntax/command overview.
 ### `/language [locale]`
 
 - No argument: shows the current locale and available locales.
+- With no argument: shows the current locale and available catalogs.
 - With an argument: resolves the locale case-insensitively, accepting
   underscores and common aliases (`en`, `es`, `ru`, `zh`, `zh-cn`,
   `zh-hans`); supported catalogs are `en-US`, `es-ES`, `ru-RU`, `zh-Hans`.
 - Stores the normalized locale on the contact row (`contacts.language`) and
-  replies in the new language. Unknown/empty input returns the usage message.
-  English is the fallback for missing/unreadable catalogs.
+  replies in the new language. An unrecognized non-empty argument returns the
+  usage message. English is the fallback for missing/unreadable catalogs.
 
 ### `/requestlink`
 
 Returns the frontend bot's short permanent address if stored, otherwise the
 full address, otherwise "Bot address is not available yet." It is registered in
-the SimpleX bot command menu; `/help` does not list it in every catalog.
+the SimpleX bot command menu and listed by `/help` in all four bundled catalogs.
 
 ### `/add <link>` and bare links
 
@@ -101,15 +102,19 @@ the SimpleX bot command menu; `/help` does not list it in every catalog.
   `/add` yields the generic invalid/missing-link reply.
 - Reply for each link: "Link received! Joining soon..." for new links or "Link
   already indexed!" for known links, followed by the contact's total
-  contributions count (excluding failed/error/channel-ignored statuses). If the
-  contact has not opted in to the leaderboard, an opt-in tip is appended.
+  contributions count (excluding failed/error/channel-ignored statuses). The
+  leaderboard opt-in tip is appended only to explicit `/add` replies, not bare
+  links. Queue-cap refusal and other `save_submitted_link` rejections currently
+  share the "known" reply because they return the same false value.
 - Invalid/missing input returns `Invalid or missing link. Usage: /add
   simplex:...` (same message for missing argument and rejected/non-group
   links).
-- Parsing/link bounds: up to 50 links per message, 4,096 characters per link,
-  65,536 characters of input scanned (input is truncated to that bound for
-  parsing). Link tokens are validated/canonicalized; only joinable SimpleX
-  group (`/g#`) and channel (`/c#`/public-group) links are accepted.
+- Parsing/link bounds: incoming message text is truncated to `MAX_TEXT_LEN`
+  (4,096 characters) before command/link parsing; the shared parser caps 50
+  links per message and 4,096 characters per link (its 65,536-character
+  internal cap is not reachable through chat). Link tokens are
+  validated/canonicalized; only joinable SimpleX group (`/g#`) and channel
+  (`/c#`/public-group) links are accepted.
 - Queue behavior: a new link becomes a `pending` row and records a discovered
   `managed_links` entry (provenance `discovered`, unpublished, unknown role).
   Active queue cap is `MAX_PENDING_LINKS` (default 5,000 rows in
@@ -128,10 +133,11 @@ the SimpleX bot command menu; `/help` does not list it in every catalog.
 - If found, follows `duplicate_of_group_id` hops to the canonical row. If the
   canonical row is hidden, banned or deleted/deleted-by-creator/dont_join, it
   replies that the link exists in the DB but the group record is missing/
-  unavailable. Otherwise it reports the community type/name, status and member
-  count, and up to 15 authorized public links with join roles (short links
-  preferred). If no public links are authorized it says no alternative links
-  are known.
+  unavailable. Otherwise it reports the name under a hardcoded `Group:` label
+  (even for channels/unknown communities), status and raw member count (`0`
+  when unknown; it does not display community type), and up to 15 authorized
+  public links with join roles (short links preferred). If no public links are
+  authorized it says no alternative links are known.
 - If not found, queues the link as a new submission with submitter
   `searchlink:<id>` and replies that it was saved or is already known/pending.
 
@@ -159,9 +165,10 @@ the SimpleX bot command menu; `/help` does not list it in every catalog.
   with the shared search parser, returning up to
   `min(DM_PAGE_SIZE, SEARCH_RESULTS_MAX)` results (defaults: 50 and 10, so
   **10** results by default).
-- If results exist, sends a localized header (count, query, shown count), each
-  result card, and a "more results" hint if `total > shown`. Otherwise sends a
-  no-groups message.
+- If results exist, sends a localized header with total match count and query
+  (the handler's `shown` value is unused; locale templates currently lack a
+  separator before the query), each result card, and a "more results" hint if
+  `total > shown`. Otherwise sends a no-groups message.
 - `-hidedead`, sort flags (`-members`, `-popular`, `-name`), type/role
   filters, boolean syntax and `-regex` work through the search parser.
   `-filterresults` is **not** stripped or applied by `/groups`/`/channels`
@@ -191,7 +198,9 @@ the SimpleX bot command menu; `/help` does not list it in every catalog.
 - Arguments accepted: `-filterresults`, `-members` or `-name` (persisted sort
   preference per contact in `bot_state`), and `groups`/`group` or
   `channels`/`channel` (persisted type preference). Any other token triggers
-  `invalid_sort_argument`. Default sort is `recent` (first discovery).
+  `invalid_sort_argument`. Default when no preference is stored is `recent`
+  (first discovery); later bare `/all` calls inherit stored sort/type
+  (including `hot` stored by `/hot`), and there is no `-recent` reset.
   **`-popular` is rejected**, even though the localized error text advertises
   `[-popular|-members|-name]`.
 - Resets/stores the pagination offset and sends a page of `DM_PAGE_SIZE`
@@ -240,9 +249,10 @@ the SimpleX bot command menu; `/help` does not list it in every catalog.
 - Resets/stores pagination offset and sends a page of `DM_PAGE_SIZE` (default
   50) with a header and `/next`/end prompts. With `-filterresults` applies the
   contact's report blacklist.
-- **Label mismatch:** the localized header, empty message, menu label and
-  localized help mention 48 hours, but the SQL activity window is 42 hours
-  (`datetime('now','-42 hours')`).
+- **Label mismatch:** the localized header, empty-result message and one
+  profile-preferences command label mention 48 hours, while the SQL activity
+  window is 42 hours (`datetime('now','-42 hours')`). Localized `/help` does
+  not mention 48 hours.
 
 ### `/notify`
 
@@ -270,11 +280,13 @@ command) are stripped from the argument before parsing.
   community discovery or profile updates that newly match; the community must
   have at least one active, operator-authorized public link consistent with
   the query's type/role filters (private/revoked/unauthorized contributor links
-  do not count). A contact is notified at most once per community cluster
-  ever (`notify_sent`, keyed by the cluster's first-discovery `MIN(id)`), and
-  at most `NOTIFY_MAX_PER_CONTACT_PER_HOUR` (default 20) notifications per
-  rolling hour based on `notify_outbox` rows created in the last hour. Ignored,
-  hidden or closed contacts are skipped.
+  do not count). A contact is notified at most once per community cluster while
+  the `notify_sent` row exists (keyed by the cluster's first-discovery
+  `MIN(id)`); `notify_sent` rows older than 90 days are pruned, after which a
+  later matching event can notify again. At most
+  `NOTIFY_MAX_PER_CONTACT_PER_HOUR` (default 20) notifications per rolling hour
+  are sent based on `notify_outbox` rows created in the last hour. Ignored,
+  hidden or closed contacts are skipped (normal ignore/notification paths).
 - **Ignored flags:** `-hidedead` and sort flags (`-members`, `-popular`,
   `-name`) are parsed by the shared parser but not applied to notification
   matching; `-filterresults` personal reports are not applied either.
@@ -316,7 +328,9 @@ command) are stripped from the argument before parsing.
   count and groups (deduplicated by group name, newest seen first); available
   profile pictures are sent as images before the text block. Results are sorted
   by group count descending then primary name. If no profile matches, returns
-  the no-profile message. Known parity gap: dashboard `/api/members` uses
+  the no-profile message. Known caveats: roster-only rows are prefiltered by
+  exact lowercased `name_base` or exact `display_name`, so mixed-case/suffixed
+  roster-only names can be missed; dashboard `/api/members` uses
   case-insensitive substring matching over display name/full name/bio, so bot
   and dashboard results can differ.
 
@@ -333,11 +347,12 @@ command) are stripped from the argument before parsing.
   `links` (only active, operator-authorized public links, with `url`,
   `community_type`, `join_role`). Private invitations, aliases, DMs, contacts,
   member data, internal IDs and SimpleX data are excluded.
-- Cooldown: when `RATE_LIMITS_ENABLED` is on (default), each contact may export
-  once per `EXPORT_RATE_LIMIT_DAYS` (default 7 days). The cooldown is recorded
-  only after the file send is confirmed. `/exportdatabase` is not in the
-  pre-dispatch rate-limited command set. Failures return an export-failed
-  reply.
+- Cooldown: when `RATE_LIMITS_ENABLED=1` and `EXPORT_RATE_LIMIT_DAYS>0`
+  (default 7 days), each contact may export once per window. The cooldown is
+  recorded when the file-send helper reports success, including its 30-second
+  timeout-assumed-success path, so it can be recorded without confirmed
+  delivery. `/exportdatabase` is not in the pre-dispatch rate-limited command
+  set. Failures return an export-failed reply.
 
 ### `/source`
 
@@ -351,9 +366,11 @@ command) are stripped from the argument before parsing.
   8 MiB, range 1–16 MiB), cache for `SOURCE_ARCHIVE_CACHE_SECONDS` (default
   3,600 s), and per-contact cooldown `SOURCE_COOLDOWN_SECONDS` (default
   3,600 s, enforced whenever > 0 regardless of `RATE_LIMITS_ENABLED`). A
-  successful send starts the cooldown; download/validation/send failures reply
-  with a failure message and do not start it. `/source` is also in the
-  pre-dispatch rate-limited command set.
+  successful send (including the 30-second timeout-assumed-success path)
+  starts the cooldown; download/validation/send failures reply with a failure
+  message and do not start it. The `/source` cooldown map is in-memory and
+  resets on restart. `/source` is also in the pre-dispatch rate-limited command
+  set.
 
 ### `/reportlisting` and `/report`
 
@@ -397,27 +414,33 @@ processed.
   `^[A-Z][a-z]+[A-Z][a-z]+$` and `image_file` is empty). On block, the bot
   sends one localized notice per window and silently ignores subsequent
   blocked commands until reset.
-- **Per-send limiter:** `send_message()` independently applies the normal
-  250/300-second limit to direct-message sends (`@<id>` targets); it does not
-  use the 150 incognito value. It records each outgoing bot message per
-  contact. The maintenance notice, rate-limit notice and personal-contact
-  warning paths can bypass this limiter.
+- **Shared per-contact counter:** pre-dispatch and the per-send limiter share
+  the same per-contact sliding window. `send_message()` applies the normal
+  250/300-second limit to direct-message sends (`@<id>` targets), records each
+  outgoing bot message per contact, and does not use the 150 incognito value.
+  Hitting the cap mid-command silently drops further replies; the notice is
+  sent only by the pre-dispatch path for guarded commands (non-guarded commands
+  such as keyword search get no notice). Maintenance notices, rate-limit
+  notices, personal-contact warnings, notification delivery, broadcast/outbox
+  sends and captcha answers can bypass the per-send limiter.
 - **Exempt contacts:** contacts with `rate_limit_exempt=1` (dashboard toggle)
   bypass per-user checks.
-- **Global outbound throttle:** all outbound SimpleX sends are serialized with
-  a minimum interval of `SEND_MESSAGE_MIN_INTERVAL` (default **0.85 s**), and
-  text is chunked to **1,800 characters** per message (simple `send_message`
-  chunks; commands like `/all`, `/fastview`, `/osint` also send individual
-  cards with short sleeps). A message is archived as sent only after the
-  SimpleX client confirms (`CRNewChatItems`/non-error); errors/timeouts are not
-  archived.
+- **Global text-send throttle:** text sends made through `send_message()` are
+  serialized with a minimum interval of `SEND_MESSAGE_MIN_INTERVAL` (default
+  **0.85 s**), and text is chunked to **1,800 characters** per message (simple
+  `send_message` chunks; commands like `/all`, `/fastview`, `/osint` also send
+  individual cards with short sleeps). File/image sends use a separate path and
+  do not use this throttle. A normal bot message is archived as sent only after
+  the SimpleX client confirms (`CRNewChatItems`/non-error); file-send helper
+  timeouts (30 seconds) are treated as queued/success.
 
 ## Notifications summary
 
 - Storage tables: `notify_subscriptions` (unique per contact+query),
   `notify_sent` (contact+cluster idempotency), `notify_outbox` (pending
-  deliveries; delivered by the frontend notification worker). Old
-  sent/dead outbox rows are pruned after 7 days.
+  deliveries; delivered by the frontend notification worker). Old sent/dead
+  outbox rows are pruned after 7 days and `notify_sent` rows after 90 days
+  (after which a later matching event can notify a cluster again).
 - Defaults: 10 saved searches/contact, 20 notifications/contact/hour, query
   length 200, regex terms max 16. Event-driven matching requires visibility and
   an active, operator-authorized public link consistent with the community
@@ -432,9 +455,10 @@ dashboard/API actions, not bot commands: leaving/banning/hiding communities,
 rejoining, clearing messages, sending replies/broadcasts, ignoring contacts,
 rate-limit exemptions, DM maintenance mode, managed permanent address/group
 link creation/rotation/revocation, publication authorization and contributor
-consent, captcha answers/skips, read-state sync, exports download and
-diagnostics. See [Using the web dashboard](../user-guide/dashboard.md) and the
-[web API reference](web-api.md).
+consent, captcha answers/skips, read-state sync, dashboard public export
+download (`/api/exportdatabase`) and diagnostics. `/exportdatabase` in chat is
+the public bot command. See [Using the web dashboard](../user-guide/dashboard.md)
+and the [web API reference](web-api.md).
 
 ## Known implementation caveats
 
@@ -445,8 +469,9 @@ diagnostics. See [Using the web dashboard](../user-guide/dashboard.md) and the
    error says `Usage: /all [-filterresults] [-popular|-members|-name]`, but the
    parser only accepts `-members` and `-name` (plus `groups`/`channels`);
    `-popular` is available as a keyword search sort flag.
-3. **`/hot` says 48h but uses 42h:** localized header/empty text, menu label
-   and help say 48 hours; SQL and result cards use 42 hours.
+3. **`/hot` says 48h but uses 42h:** localized header, empty-result text and
+   one legacy profile-preferences command label say 48 hours; SQL and result
+   cards use 42 hours. Localized `/help` does not mention 48 hours.
 4. **`/new` does not establish `/next` pagination:** it neither sets nor
    advances the stored offset; dispatch resets offsets for non-`/next`/`/all`
    commands, and `/next` then asks to start with `/all`, `/new` or `/hot`.
@@ -472,8 +497,8 @@ diagnostics. See [Using the web dashboard](../user-guide/dashboard.md) and the
     `/source`'s cooldown is independent of that switch.
 11. **Incognito detection is heuristic and pre-dispatch only**, and the
     per-send limiter always applies the normal 250-message window.
-12. **`/requestlink` is implemented and registered** even though it is not in
-    the minimal command list in some docs/help descriptions.
+12. **`/requestlink` is implemented and registered** and listed by `/help` in
+    all four bundled catalogs.
 13. **Ignored-contact auto-pagination edge:** the ignore check runs after some
     external-crawler pagination branches, so an ignored contact matching those
     patterns may still receive an automated outbound command.
@@ -488,3 +513,9 @@ diagnostics. See [Using the web dashboard](../user-guide/dashboard.md) and the
 16. **Scheme-less short links and some parser/cleaner edge cases are broken**
     (for example scheme-less domain links and `simplex/` normalization);
     validate links with tests or fix code before relying on those forms.
+17. **Locale text drift:** bundled catalogs omit `type:unknown`/`role:unknown`
+    in `/help` and `/notify` syntax, `source_failed` mentions only download
+    failure, `/groups`/`/channels` headers lack a separator before the query,
+    and notification syntax still says "once per matching community" although
+    dedupe rows expire after 90 days. Keep these caveats in mind until catalogs
+    are updated together.

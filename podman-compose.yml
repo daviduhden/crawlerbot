@@ -490,10 +490,12 @@ services:
       - WEBUI_PORT=8000
       - OSINT_ENABLED=${OSINT_ENABLED:-0}
       # Optional dashboard password (HTTP Basic auth). When configured it is
-      # required for loopback and proxied clients too; without a password only
-      # loopback requests are allowed and non-loopback is rejected (fail-closed).
-      # Prefer a secret file; using WEBUI_PASSWORD_FILE also requires adding a
-      # read-only volume mount for /run/secrets/webui_password in web-ui.
+      # required for loopback and proxied clients too. Without a password only
+      # direct loopback TCP clients are allowed; a local reverse proxy or tunnel
+      # connects from loopback and is therefore also passwordless, so configure
+      # a password before any proxy/tunnel/remote exposure. Prefer a secret
+      # file; using WEBUI_PASSWORD_FILE also requires adding a read-only volume
+      # mount for /run/secrets/webui_password in web-ui.
       # - WEBUI_PASSWORD_FILE=/run/secrets/webui_password
       # - WEBUI_PASSWORD=change-me
     pids_limit: 128
