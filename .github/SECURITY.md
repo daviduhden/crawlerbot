@@ -18,9 +18,9 @@ Use GitHub Private Vulnerability Reporting (enabled for this repository):
 
 <https://github.com/daviduhden/crawlerbot/security/advisories/new>
 
-You can also open the repository's **Security and quality** tab and select
-**Report a vulnerability**. This creates a private security advisory draft and
-notifies the maintainer.
+You can also open the repository's **Security** tab and select **Report a
+vulnerability**. This creates a private security advisory draft and notifies
+the maintainer.
 
 Do not open public issues, discussions, pull requests, or comments containing
 vulnerability details. Do not include real operator secrets, databases, private
@@ -45,7 +45,10 @@ are deployment concerns, but report unsafe defaults or documentation that
 encourage them.
 
 For the project's threat model, guarantees, and residual risks, see
-[docs/SECURITY.md](../docs/SECURITY.md).
+[docs/security/README.md](../docs/security/README.md). The legacy
+`docs/SECURITY.md` path is kept as a redirect to this policy and the security
+overview. For maintainer-facing GitHub security configuration details, see
+[docs/development/repository-security.md](../docs/development/repository-security.md).
 
 ## Coordinated disclosure and security advisories
 
@@ -59,7 +62,7 @@ A fix should be prepared and validated before publication. The maintainer
 publishes the advisory once a fix is available, recording affected and patched
 versions or commit SHAs. Because the project has no tagged releases, advisories
 refer to the current `main` branch and the fixing commit SHA. GitHub can request
-a CVE identifier through the advisory when appropriate.
+a CVE identifier through the advisory when appropriate and authorized.
 
 Published advisories are listed at:
 
@@ -68,18 +71,18 @@ Published advisories are listed at:
 ### Maintainer procedure
 
 1. Triage the private report in GitHub Security Advisories; do not move details
-   into public issues, comments, logs, documentation, or commits.
+   into public issues, comments, logs, documentation or commits.
 2. Use a draft security advisory and, when needed, its temporary private fork or
    a private branch to prepare the remediation. Do not include sensitive
    reproduction data in public workflow inputs or logs.
-3. Validate the fix with relevant local static checks and explicitly authorized
-   manual CI runs. Do not weaken CI checks or bypass repository security rules.
-4. Record the affected commit/version, patched commit/version, severity, CWE, and
+3. Validate the fix with relevant local static checks and manually dispatched
+   CI runs. Do not weaken CI checks or bypass repository security rules.
+4. Record the affected commit/version, patched commit/version, severity, CWE and
    impact in the advisory. Credit the reporter if they accept credit.
 5. Publish the advisory only with explicit repository-owner authorization.
    Request a CVE through GitHub only when justified and explicitly authorized.
 6. After publication, merge or publish the fix and keep commit messages,
-   advisories, and release notes (when releases are introduced) consistent.
+   advisories and release notes (when releases are introduced) consistent.
 
 Do not publish security advisories or request CVE identifiers without explicit
 authorization from the repository owner.
@@ -99,3 +102,7 @@ authorization from the repository owner.
   publishes locks only from its separate least-privilege job.
 - Do not suppress or ignore dependency or static-analysis findings without a
   documented technical justification.
+
+For maintainer-facing repository security settings, workflow policy and
+verification commands, see
+[docs/development/repository-security.md](../docs/development/repository-security.md).

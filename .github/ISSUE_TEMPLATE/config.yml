@@ -6,5 +6,5 @@ contact_links:
     url: https://github.com/daviduhden/crawlerbot/security/advisories/new
     about: Privately report a vulnerability through GitHub Security Advisories. Do not open public issues for security reports.
   - name: Security threat model and hardening notes
-    url: https://github.com/daviduhden/crawlerbot/blob/main/docs/SECURITY.md
+    url: https://github.com/daviduhden/crawlerbot/blob/main/docs/security/README.md
     about: Review crawlerbot's threat model, guarantees, and limitations before reporting.
