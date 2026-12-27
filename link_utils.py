@@ -145,6 +145,10 @@ def canonicalize_link_for_storage(raw: str) -> str:
     link = (raw or "")[:MAX_LINK_LEN]
     if not link:
         return ""
+    # Reject control characters in the original input before whitespace
+    # normalization could silently strip newlines/tabs and accept a mangled link.
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in link):
+        return ""
     link = clean_link(link)
     if not link or len(link) > MAX_LINK_LEN:
         return ""

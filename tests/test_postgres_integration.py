@@ -329,7 +329,8 @@ class PostgresIntegrationTests(unittest.TestCase):
                     total_submitted INTEGER DEFAULT 0, started_at TEXT, bot_address TEXT,
                     bot_address_short TEXT, last_ping TEXT
                 );
-                INSERT INTO stats (id, total_searches) VALUES (1, 0);
+                INSERT INTO stats (id, total_searches, total_submitted, bot_address)
+                VALUES (1, 7, 3, 'synthetic-address');
                 """
             )
             src.execute(
@@ -402,7 +403,19 @@ class PostgresIntegrationTests(unittest.TestCase):
                     ).fetchone()[0],
                     1,
                 )
+                stats_row = conn.execute(
+                    "SELECT total_searches, total_submitted, bot_address "
+                    "FROM stats WHERE id=1"
+                ).fetchone()
+                self.assertEqual(int(stats_row["total_searches"]), 7)
+                self.assertEqual(int(stats_row["total_submitted"]), 3)
+                self.assertEqual(stats_row["bot_address"], "synthetic-address")
                 conn.execute("DELETE FROM groups WHERE group_id=990002")
+                conn.execute(
+                    "UPDATE stats SET total_searches=0, total_submitted=0, "
+                    "bot_address='', bot_address_short='', started_at=NULL, "
+                    "last_ping=NULL WHERE id=1"
+                )
                 conn.commit()
             finally:
                 conn.close()

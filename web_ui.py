@@ -55,6 +55,7 @@ from pydantic import BaseModel, Field, field_validator
 from starlette.responses import Response
 
 import community_model
+import community_search
 import db as db_layer
 import i18n
 import managed_links
@@ -70,7 +71,6 @@ from security_utils import (
     clamp,
     escape_sql_like,
     safe_compare,
-    safe_regex_search,
 )
 from simplex_link_parser import extract_simplex_links as _extract_simplex_links
 from simplex_link_parser import validate_group_link as _validate_group_link
@@ -788,7 +788,7 @@ def get_stats():
                 return 0
 
         stats["total_groups"] = _c(
-            "SELECT COUNT(*) FROM groups WHERE status NOT IN ('deleted','deleted_by_creator') AND duplicate_of_group_id IS NULL AND COALESCE(hidden,0)=0"
+            "SELECT COUNT(*) FROM groups WHERE status NOT IN ('deleted','deleted_by_creator','dont_join') AND duplicate_of_group_id IS NULL AND COALESCE(hidden,0)=0 AND COALESCE(banned,0)=0"
         )
         stats["total_groups_raw"] = _c(
             "SELECT COUNT(*) FROM groups WHERE status != 'deleted'"
@@ -971,7 +971,9 @@ def get_analytics(days: int = Query(default=30, ge=1, le=90)):
             """
             SELECT substr(discovered_at, 1, 10) as join_date, COUNT(*) as count
             FROM groups
-            WHERE status != 'deleted' AND duplicate_of_group_id IS NULL
+            WHERE status NOT IN ('deleted','deleted_by_creator','dont_join')
+              AND duplicate_of_group_id IS NULL AND COALESCE(hidden,0)=0
+              AND COALESCE(banned,0)=0
               AND datetime(discovered_at) >= datetime('now', ?)
             GROUP BY substr(discovered_at, 1, 10)
             ORDER BY join_date ASC
@@ -993,7 +995,8 @@ def get_analytics(days: int = Query(default=30, ge=1, le=90)):
         top_members = conn.execute("""
             SELECT name, member_count
             FROM groups
-            WHERE status = 'joined' AND duplicate_of_group_id IS NULL AND name != '' AND member_count > 0
+            WHERE status = 'joined' AND duplicate_of_group_id IS NULL AND name != ''
+              AND member_count > 0 AND COALESCE(hidden,0)=0 AND COALESCE(banned,0)=0
             ORDER BY member_count DESC
             LIMIT 10
         """).fetchall()
@@ -1003,6 +1006,7 @@ def get_analytics(days: int = Query(default=30, ge=1, le=90)):
             FROM groups g
             JOIN group_activity a ON g.group_id = a.group_id
             WHERE g.status = 'joined' AND g.duplicate_of_group_id IS NULL AND g.name != ''
+              AND COALESCE(g.hidden,0)=0 AND COALESCE(g.banned,0)=0
               AND a.ts >= datetime('now', '-42 hours')
             GROUP BY g.group_id, g.name
             ORDER BY msg_42h DESC
@@ -1023,46 +1027,32 @@ def get_analytics(days: int = Query(default=30, ge=1, le=90)):
 def _parse_group_query(q: str):
     """Parse the group search query into ``(text, exact, use_regex)``.
 
-    Supports an optional ``-regex`` token and quoted ``"..."`` exact phrases;
-    input is URL-decoded and bounded by ``MAX_QUERY_LEN``.
+    FastAPI already URL-decodes query parameters; do not decode a second time
+    (that turned literal ``C++`` into ``C  ``). Shared parser flags/phrases are
+    applied outside quoted strings and bounded by ``MAX_QUERY_LEN``.
     """
-    raw_q = urllib.parse.unquote_plus(q or "")[:MAX_QUERY_LEN].strip()
-    exact = None
-    use_regex = False
-    if re.search(r"(^|\s)-+regex(\s|$)", raw_q, flags=re.IGNORECASE):
-        use_regex = True
-        raw_q = re.sub(r"(^|\s)-+regex(\s|$)", " ", raw_q, flags=re.IGNORECASE).strip()
-    if len(raw_q) >= 2 and raw_q.startswith('"') and raw_q.endswith('"'):
-        exact = raw_q[1:-1].strip()
-        raw_q = ""
-    else:
-        m = re.search(r'"([^"]+)"', raw_q)
-        if m:
-            exact = m.group(1).strip()
-            raw_q = re.sub(r'"[^"]+"', " ", raw_q).strip()
+    raw_q, exact, use_regex, _sort, _hide = community_search.parse_search_query(
+        q or "", support_flags=False
+    )
     return raw_q, exact, use_regex
 
 
 def _group_match(row, raw_q: str, exact: str | None, use_regex: bool) -> bool:
-    """Case-insensitive substring/regex match over group metadata and link fields."""
-    hay = " ".join(
-        [
-            str(row.get("name") or ""),
-            str(row.get("description") or ""),
-            str(row.get("short_descr") or ""),
-            str(row.get("full_name") or ""),
-            str(row.get("link") or ""),
-            str(row.get("group_link_id") or ""),
-            str(row.get("link_last_error") or ""),
-        ]
-    )
-    if use_regex:
-        return safe_regex_search(exact or raw_q or ".*", hay, re.IGNORECASE)
-    if exact:
-        return exact.lower() in hay.lower()
-    if raw_q:
-        return raw_q.lower() in hay.lower()
-    return True
+    """Search group metadata and link fields with shared Unicode/boolean rules."""
+    search_row = {
+        "name": row.get("name"),
+        "full_name": row.get("full_name"),
+        "description": row.get("description"),
+        "short_descr": " ".join(
+            [
+                str(row.get("short_descr") or ""),
+                str(row.get("link") or ""),
+                str(row.get("group_link_id") or ""),
+                str(row.get("link_last_error") or ""),
+            ]
+        ),
+    }
+    return community_search.row_matches_search(search_row, raw_q, exact, use_regex)
 
 
 @app.get("/api/groups")
@@ -1169,8 +1159,10 @@ def get_groups(
     # filter: active (default) hides hidden/deleted; banned/dont_join; hidden;
     # all; deleted_by_creator; captcha (pending directory-review captcha groups).
     banned_clause = ""
-    if filter in ("banned", "dont_join"):
+    if filter == "banned":
         banned_clause = "AND COALESCE(g.banned,0)=1"
+    elif filter == "dont_join":
+        banned_clause = "AND (g.status='dont_join' OR COALESCE(g.banned,0)=1)"
     elif filter == "hidden":
         banned_clause = "AND COALESCE(g.hidden,0)=1"
     elif filter == "deleted_by_creator":
@@ -1185,9 +1177,10 @@ def get_groups(
         # Do NOT show left (needs rejoin) nor joined (captcha already solved).
         banned_clause = "AND COALESCE(g.has_directory_captcha,0)=1 AND g.status IN ('pending_review','pending_approval')"
     else:  # active - exclude deleted_by_creator too (not just 'deleted')
-        # NOTE: dont-join (banned) does NOT hide the group from the default view.
-        # Only hidden does. banned=1 prevents the bot from joining but the group stays visible.
-        banned_clause = "AND COALESCE(g.hidden,0)=0 AND g.status NOT IN ('deleted','deleted_by_creator')"
+        # Default public view hides hidden, banned/dont_join, deleted and
+        # deleted_by_creator rows; operators can inspect them via explicit
+        # filter=banned/dont_join/hidden/deleted_by_creator.
+        banned_clause = "AND COALESCE(g.hidden,0)=0 AND COALESCE(g.banned,0)=0 AND g.status NOT IN ('deleted','deleted_by_creator','dont_join')"
     filter_status_clause = (
         "g.status = 'deleted_by_creator' AND g.duplicate_of_group_id IS NULL"
         if filter == "deleted_by_creator"
@@ -3712,7 +3705,7 @@ def get_group_members(gid: int, limit: int = Query(default=300, ge=1, le=1000)):
             WHERE COALESCE(g.duplicate_of_group_id, mp.group_id) = ?
               AND COALESCE(g.hidden,0)=0
               AND COALESCE(g.banned,0)=0
-              AND COALESCE(g.status,'') NOT IN ('deleted','deleted_by_creator')
+              AND COALESCE(g.status,'') NOT IN ('deleted','deleted_by_creator','dont_join')
             ORDER BY (CASE WHEN COALESCE(mp.image_file,'') != '' THEN 0 ELSE 1 END),
                      datetime(mp.last_seen) DESC,
                      mp.id DESC
@@ -3753,7 +3746,8 @@ def export_database():
                    member_count, COALESCE(member_count_known,0) AS member_count_known,
                    discovered_at, last_updated
             FROM groups
-            WHERE status != 'deleted' AND status != 'deleted_by_creator'
+            WHERE status NOT IN ('deleted','deleted_by_creator','dont_join')
+              AND COALESCE(banned,0)=0
               AND duplicate_of_group_id IS NULL AND COALESCE(hidden,0)=0
             ORDER BY name COLLATE NOCASE ASC, group_id ASC
             LIMIT 5000
@@ -3834,8 +3828,12 @@ def recent_commands(limit: int = Query(default=100, ge=1, le=500)):
             "LEFT JOIN contacts c ON c.contact_id = m.contact_id "
             "WHERE m.contact_id IS NOT NULL "
             "  AND m.sender != 'Bot' "
-            "  AND (m.text LIKE '/osint%' OR m.text LIKE '/exportdatabase%') "
-            "ORDER BY m.id DESC LIMIT ?",
+            + (
+                "  AND (lower(m.text) LIKE '/osint%' OR lower(m.text) LIKE '/exportdatabase%') "
+                if _osint_enabled()
+                else "  AND lower(m.text) LIKE '/exportdatabase%' "
+            )
+            + "ORDER BY m.id DESC LIMIT ?",
             (limit,),
         ).fetchall()
         out = []
@@ -3908,7 +3906,7 @@ def member_history(member_id: str, limit: int = Query(default=50, ge=1, le=200))
               AND group_id NOT IN (
                   SELECT group_id FROM groups
                   WHERE COALESCE(hidden,0)=1 OR COALESCE(banned,0)=1
-                     OR status IN ('deleted','deleted_by_creator')
+                     OR status IN ('deleted','deleted_by_creator','dont_join')
               )
             ORDER BY changed_at DESC
             LIMIT ?
@@ -3971,7 +3969,7 @@ def search_members(
             WHERE (lower(COALESCE(mp.display_name,'')) LIKE ? ESCAPE '\\'
                    OR lower(COALESCE(mp.full_name,'')) LIKE ? ESCAPE '\\'
                    OR lower(COALESCE(mp.bio,'')) LIKE ? ESCAPE '\\')
-              AND COALESCE(cg.status, g.status, '') != 'deleted'
+              AND COALESCE(cg.status, g.status, '') NOT IN ('deleted','deleted_by_creator','dont_join')
               AND COALESCE(cg.hidden, g.hidden, 0) = 0
               AND COALESCE(cg.banned, g.banned, 0) = 0
             ORDER BY datetime(mp.last_seen) DESC, mp.id DESC
@@ -4059,7 +4057,7 @@ def search_members(
                 int(r["group_id"])
                 for r in conn.execute(
                     "SELECT group_id FROM groups WHERE COALESCE(hidden,0)=1 "
-                    "OR COALESCE(banned,0)=1 OR status IN ('deleted','deleted_by_creator')"
+                    "OR COALESCE(banned,0)=1 OR status IN ('deleted','deleted_by_creator','dont_join')"
                 ).fetchall()
             }
             if blocked_gids:
@@ -4226,14 +4224,20 @@ def get_media_file(filename: str):
         "bmp": "image/bmp",
     }.get(ext, "image/jpeg")
     _data_root = Path(DB_PATH).parent
-    _media_roots = (
+    _media_roots_list = [
         _data_root / "media-host",
-        Path(AVATAR_DIR) / "osint-send",
         _data_root / "captcha_captures",
         Path("/app/data/media-host"),
-        Path("/app/data/avatars/osint-send"),
         Path("/app/data/captcha_captures"),
-    )
+    ]
+    if _osint_enabled():
+        _media_roots_list.extend(
+            [
+                Path(AVATAR_DIR) / "osint-send",
+                Path("/app/data/avatars/osint-send"),
+            ]
+        )
+    _media_roots = tuple(_media_roots_list)
     _seen_roots: set[str] = set()
     for root in _media_roots:
         if str(root) in _seen_roots:
@@ -4352,13 +4356,15 @@ def graph_data():
                      LIMIT 1) AS sl_status
             FROM groups g
             WHERE g.name IS NOT NULL AND g.name != ''
-              AND g.status NOT IN ('deleted','deleted_by_creator')
+              AND g.status NOT IN ('deleted','deleted_by_creator','dont_join')
+              AND COALESCE(g.hidden,0)=0 AND COALESCE(g.banned,0)=0
               AND g.group_link_id IS NOT NULL AND g.group_link_id != ''
               AND g.group_id = (
                   SELECT g2.group_id FROM groups g2
                   WHERE g2.group_link_id = g.group_link_id
                     AND g2.name IS NOT NULL AND g2.name != ''
-                    AND g2.status NOT IN ('deleted','deleted_by_creator')
+                    AND g2.status NOT IN ('deleted','deleted_by_creator','dont_join')
+                    AND COALESCE(g2.hidden,0)=0 AND COALESCE(g2.banned,0)=0
                   ORDER BY CASE WHEN g2.status='joined' THEN 0 ELSE 1 END,
                            g2.group_id ASC
                   LIMIT 1
@@ -4433,17 +4439,17 @@ def toggle_contact_ignore(contact_id: int):
     """Toggle a contact's ignored flag; returns 404 if not found."""
     conn = _connect()
     try:
-        row = conn.execute(
-            "SELECT ignored FROM contacts WHERE contact_id = ?", (contact_id,)
-        ).fetchone()
-        if not row:
-            raise HTTPException(status_code=404, detail="contact not found")
-        new_ignored = 0 if row["ignored"] == 1 else 1
         with db_layer.transaction(conn):
-            conn.execute(
-                "UPDATE contacts SET ignored = ? WHERE contact_id = ?",
-                (new_ignored, contact_id),
+            cur = conn.execute(
+                "UPDATE contacts SET ignored = CASE WHEN COALESCE(ignored,0)=1 THEN 0 ELSE 1 END WHERE contact_id = ?",
+                (contact_id,),
             )
+            if not cur.rowcount:
+                raise HTTPException(status_code=404, detail="contact not found")
+            row = conn.execute(
+                "SELECT ignored FROM contacts WHERE contact_id = ?", (contact_id,)
+            ).fetchone()
+            new_ignored = int(row["ignored"] or 0)
         return {"status": "ok", "ignored": new_ignored}
     finally:
         conn.close()
@@ -4459,17 +4465,18 @@ def toggle_rate_limit_exempt(contact_id: int):
     """
     conn = _connect()
     try:
-        row = conn.execute(
-            "SELECT rate_limit_exempt FROM contacts WHERE contact_id = ?", (contact_id,)
-        ).fetchone()
-        if not row:
-            raise HTTPException(status_code=404, detail="contact not found")
-        new_val = 0 if (row["rate_limit_exempt"] or 0) == 1 else 1
         with db_layer.transaction(conn):
-            conn.execute(
-                "UPDATE contacts SET rate_limit_exempt = ? WHERE contact_id = ?",
-                (new_val, contact_id),
+            cur = conn.execute(
+                "UPDATE contacts SET rate_limit_exempt = CASE WHEN COALESCE(rate_limit_exempt,0)=1 THEN 0 ELSE 1 END WHERE contact_id = ?",
+                (contact_id,),
             )
+            if not cur.rowcount:
+                raise HTTPException(status_code=404, detail="contact not found")
+            row = conn.execute(
+                "SELECT rate_limit_exempt FROM contacts WHERE contact_id = ?",
+                (contact_id,),
+            ).fetchone()
+            new_val = int(row["rate_limit_exempt"] or 0)
         return {"status": "ok", "rate_limit_exempt": new_val}
     finally:
         conn.close()
@@ -4797,7 +4804,7 @@ def queue_links(
         params.append(status)
     if search:
         where_parts.append(
-            "(link LIKE ? ESCAPE '\\' OR last_error LIKE ? ESCAPE '\\' OR submitted_by LIKE ? ESCAPE '\\')"
+            "(lower(link) LIKE lower(?) ESCAPE '\\' OR lower(last_error) LIKE lower(?) ESCAPE '\\' OR lower(submitted_by) LIKE lower(?) ESCAPE '\\')"
         )
         s_search = f"%{escape_sql_like((search or '')[:200])}%"
         params.extend([s_search, s_search, s_search])

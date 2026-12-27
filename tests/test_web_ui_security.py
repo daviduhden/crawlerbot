@@ -30,6 +30,27 @@ class WebUiSecurityTests(unittest.TestCase):
         self.assertFalse(web_ui._group_match(row, "", r"(a+)+$", True))
         self.assertTrue(web_ui._group_match(row, "aaa", None, False))
 
+    def test_group_query_does_not_double_decode(self):
+        """Query values arrive decoded from FastAPI and keep literal plus signs."""
+        self.assertEqual(web_ui._parse_group_query("C++"), ("C++", None, False))
+        self.assertEqual(
+            web_ui._parse_group_query('"exact phrase"'), ("", "exact phrase", False)
+        )
+        # Web query parser only consumes -regex; other flags stay literal text.
+        self.assertEqual(
+            web_ui._parse_group_query("-name foo"), ("-name foo", None, False)
+        )
+        row = {
+            "name": "Demo",
+            "description": "",
+            "short_descr": "",
+            "full_name": "",
+            "link": "",
+            "group_link_id": "",
+            "link_last_error": "SMP AUTH failed",
+        }
+        self.assertTrue(web_ui._group_match(row, "auth", None, False))
+
     def test_loopback_detection(self):
         """Loopback checks recognize IPv4/IPv6/mapped forms and reject LAN IPs."""
         self.assertTrue(web_ui._is_loopback("127.0.0.1"))

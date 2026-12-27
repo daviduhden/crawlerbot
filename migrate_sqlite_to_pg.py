@@ -4,7 +4,8 @@
 The source SQLite file is opened read-only and is never modified or deleted.
 Only tables in MIGRATE_TABLES that exist in the source are considered; only
 columns common to source and target are copied (skipped columns are reported).
-Target writes are idempotent (ON CONFLICT DO NOTHING), batched, and verified.
+Target writes are idempotent (ON CONFLICT DO NOTHING, except the seeded stats
+row which is updated from source values), batched, and verified.
 This tool intentionally does NOT migrate SimpleX Chat/SimpleXMQ SQLite files:
 no official SQLite->PostgreSQL identity migration exists upstream in the pinned
 snapshots, and converting internal cryptographic stores risks losing the bot
@@ -17,7 +18,9 @@ Known limitations:
   source database for a consistent snapshot; a session-level advisory lock is
   held for the whole copy and released in finally.
 - Existing rows with conflicting keys are skipped by ON CONFLICT DO NOTHING
-  and are not overwritten.
+  and are not overwritten, except the seeded stats row which preserves source
+  values. Target column types/nullability are reported and text targets coerce
+  values; count verification is not a content/checksum proof.
 - --dry-run still requires a --postgres argument syntactically but does not
   connect to or modify the target.
 
@@ -89,6 +92,26 @@ def _safe_identifier(name: str) -> str:
     if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", str(name or "")):
         raise ValueError(f"unsafe SQL identifier in migration: {name!r}")
     return str(name)
+
+
+_TEXT_TARGET_TYPES = {
+    "text",
+    "character varying",
+    "character",
+    "varchar",
+    "char",
+    "name",
+    "citext",
+}
+
+
+def _coerce_value(value: Any, data_type: str) -> Any:
+    """Convert SQLite values to safe PostgreSQL parameter types."""
+    if value is None:
+        return None
+    if str(data_type or "").lower() in _TEXT_TARGET_TYPES:
+        return str(value)
+    return value
 
 
 def sqlite_columns(conn: sqlite3.Connection, table: str) -> list[dict[str, Any]]:
@@ -254,7 +277,7 @@ def main() -> int:
             pg_kwargs["password"] = (
                 Path(password_file).read_text(encoding="utf-8", errors="strict").strip()
             )
-        except OSError as exc:
+        except (OSError, UnicodeError) as exc:
             print(
                 f"ERROR: cannot read CRAWLER_DB_PASSWORD_FILE: {exc}",
                 file=sys.stderr,
@@ -276,23 +299,35 @@ def main() -> int:
             # Check every mapping before committing the first data batch.
             # Pre-existing target rows could otherwise hide an omitted table.
             mappings: dict[str, list[str]] = {}
+            target_types: dict[str, dict[str, str]] = {}
             for table, info in report["tables"].items():
                 with pg.cursor() as cur:
                     cur.execute(
-                        "SELECT column_name FROM information_schema.columns "
+                        "SELECT column_name, data_type, is_nullable "
+                        "FROM information_schema.columns "
                         "WHERE table_schema='public' AND table_name=%s",
                         (table,),
                     )
-                    target_cols = {r["column_name"] for r in cur.fetchall()}
+                    target_cols = {
+                        r["column_name"]: {
+                            "data_type": r["data_type"],
+                            "is_nullable": r["is_nullable"],
+                        }
+                        for r in cur.fetchall()
+                    }
                 src_cols = [_safe_identifier(c) for c in info["source_columns"]]
                 common = [c for c in src_cols if c in target_cols]
                 skipped = [c for c in src_cols if c not in target_cols]
                 info["columns_skipped"] = skipped
+                info["target_columns"] = {c: target_cols[c] for c in common}
                 if not common:
                     info["status"] = "no_common_columns"
                     report["errors"].append(f"{table}: no common columns")
                 else:
                     mappings[table] = common
+                    target_types[table] = {
+                        c: str(target_cols[c].get("data_type") or "") for c in common
+                    }
 
             if report["errors"]:
                 report["status"] = "incompatible_schema"
@@ -307,12 +342,33 @@ def main() -> int:
                 info = report["tables"][table]
                 quoted_cols = ", ".join(f'"{c}"' for c in common)
                 placeholders = ", ".join(["%s"] * len(common))
+                if table == "stats" and "id" in common:
+                    # 001 seeds stats id=1; preserve the SQLite counters and
+                    # metadata instead of skipping the source row.
+                    updates = ", ".join(
+                        f'"{c}"=excluded."{c}"' for c in common if c != "id"
+                    )
+                    conflict = (
+                        f"ON CONFLICT (id) DO UPDATE SET {updates}"
+                        if updates
+                        else "ON CONFLICT DO NOTHING"
+                    )
+                else:
+                    conflict = "ON CONFLICT DO NOTHING"
                 upsert = (
                     f'INSERT INTO "{table}" ({quoted_cols}) VALUES ({placeholders}) '
-                    "ON CONFLICT DO NOTHING"
+                    + conflict
                 )
                 migrated = 0
-                order_col = "id" if "id" in common else common[0]
+                column_meta = sqlite_columns(src, table)
+                pk_cols = [
+                    c["name"]
+                    for c in sorted(column_meta, key=lambda x: x["pk_order"])
+                    if c["pk_order"] > 0 and c["name"] in common
+                ]
+                order_cols = pk_cols or (["id"] if "id" in common else common)
+                order_sql = ", ".join(f'"{c}"' for c in order_cols)
+                table_types = target_types.get(table, {})
                 offset = 0
                 # LIMIT/OFFSET pagination with per-batch commit: a stable source
                 # ordering is required and concurrent source writes can shift
@@ -320,23 +376,37 @@ def main() -> int:
                 while True:
                     batch = src.execute(
                         f'SELECT {", ".join(chr(34) + c + chr(34) for c in common)} FROM "{table}" '
-                        f'ORDER BY "{order_col}" LIMIT ? OFFSET ?',
+                        f"ORDER BY {order_sql} LIMIT ? OFFSET ?",
                         (args.batch_size, offset),
                     ).fetchall()
                     if not batch:
                         break
-                    rows = [tuple(r[c] for c in common) for r in batch]
+                    rows = [
+                        tuple(
+                            _coerce_value(r[c], table_types.get(c, "")) for c in common
+                        )
+                        for r in batch
+                    ]
                     try:
                         with pg.cursor() as cur:
                             cur.executemany(upsert, rows)
                             migrated += max(0, cur.rowcount or 0)
                         pg.commit()
-                    except Exception as exc:
+                    except psycopg.Error as exc:
                         pg.rollback()
+                        info["status"] = "copy_failed"
+                        info["migrated_rows"] = migrated
                         report["errors"].append(
                             f"{table}: batch at offset {offset} failed: {exc}"
                         )
-                        raise
+                        report["status"] = "copy_failed"
+                        print(json.dumps(report, indent=2), flush=True)
+                        if args.report:
+                            Path(args.report).write_text(
+                                json.dumps(report, indent=2) + "\n",
+                                encoding="utf-8",
+                            )
+                        return 1
                     offset += len(batch)
                 info["migrated_rows"] = migrated
                 info["status"] = "copied"
@@ -362,7 +432,7 @@ def main() -> int:
                     cur.execute(f'SELECT COALESCE(MAX(id), 0) AS mx FROM "{table}"')
                     mx = int(cur.fetchone()["mx"] or 0)
                     if mx > 0:
-                        cur.execute("SELECT setval(%s, %s, true)", (seq, mx))
+                        cur.execute("SELECT setval(%s::regclass, %s, true)", (seq, mx))
             pg.commit()
 
         # Verification: row counts in target must be at least source rows

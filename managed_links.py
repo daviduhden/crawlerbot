@@ -48,6 +48,16 @@ ADDRESS_ACTION_NAMES = (
     "revoke_address",
 )
 
+
+def _lock_group_for_update(conn: Any, group_id: int | None) -> None:
+    """Serialize PostgreSQL read-modify-write transactions for one community."""
+    if group_id is None or getattr(db_layer, "BACKEND", "") != "postgres":
+        return
+    conn.execute(
+        "SELECT group_id FROM groups WHERE group_id=? FOR UPDATE", (int(group_id),)
+    ).fetchone()
+
+
 NEW_GROUP_ACTION_NAMES = ("set_group_link_role", "rotate_group_link")
 
 
@@ -256,8 +266,10 @@ def record_discovered_link(
     try:
         validated = parser.validate_group_link(link)
     except (TypeError, ValueError):
-        validated = ""
-    link = validated or link
+        return None
+    if not validated:
+        return None
+    link = validated
     kind = parser.classify_link_kind(link)
     ctype = cm.link_kind_to_community_type(kind)
     link_id = "h:" + hashlib.sha256(link.encode()).hexdigest()[:24]
@@ -290,9 +302,20 @@ def record_discovered_link(
                 if evidence_clean and not d.get("public_evidence")
                 else (d.get("public_evidence") or "")
             )
+            existing_metadata: dict[str, Any] = {}
+            raw_metadata = d.get("metadata") or ""
+            if raw_metadata:
+                try:
+                    parsed_metadata = json.loads(raw_metadata)
+                    if isinstance(parsed_metadata, dict):
+                        existing_metadata = parsed_metadata
+                except (TypeError, ValueError):
+                    existing_metadata = {"previous": str(raw_metadata)[:500]}
+            if source_clean:
+                existing_metadata["source"] = source_clean
             new_metadata = (
-                json.dumps({"source": source_clean})
-                if source_clean
+                json.dumps(existing_metadata, sort_keys=True)
+                if existing_metadata
                 else (d.get("metadata") or "")
             )
             conn.execute(
@@ -371,11 +394,21 @@ def set_group_publication_authorization(
             "updated_at=datetime('now')",
             (component, int(group_id), 1 if authorized else 0, 1 if authorized else 0),
         )
-        conn.execute(
-            "UPDATE managed_links SET publication_authorized=? "
-            "WHERE link_type='group' AND component=? AND group_id=?",
-            (1 if authorized else 0, component, int(group_id)),
-        )
+        if authorized:
+            conn.execute(
+                "UPDATE managed_links SET publication_authorized=1 "
+                "WHERE link_type='group' AND component=? AND group_id=? "
+                "AND state='active' AND COALESCE(is_managed,0)=1 "
+                "AND COALESCE(provenance,'managed')='managed'",
+                (component, int(group_id)),
+            )
+        else:
+            conn.execute(
+                "UPDATE managed_links SET publication_authorized=0, "
+                "contributor_publication_authorized=0 "
+                "WHERE link_type='group' AND component=? AND group_id=?",
+                (component, int(group_id)),
+            )
 
 
 def set_link_publication_authorization(
@@ -463,6 +496,7 @@ def record_group_link(
                 f"link role {join_role or 'unknown'} does not match requested {expected}"
             )
     with db_layer.transaction(conn):
+        _lock_group_for_update(conn, group_id)
         existing = get_active_group_link(conn, component, group_id)
         if existing:
             if existing.get("link_id") == link_id:
@@ -518,7 +552,8 @@ def record_group_link(
         if allow_replace and existing:
             conn.execute(
                 "UPDATE managed_links SET state='revoked', revoked_at=datetime('now'), "
-                "availability_state='revoked', verification_state='revoked' "
+                "availability_state='revoked', verification_state='revoked', "
+                "publication_authorized=0, contributor_publication_authorized=0 "
                 "WHERE link_type='group' AND component=? AND group_id=? "
                 "AND state='active' AND COALESCE(provenance,'managed')='managed'",
                 (component, int(group_id)),
@@ -624,13 +659,15 @@ def set_group_link_role(
         and contributor_publication_authorized
         else 0
     )
-    old_ctype = cm.normalize_community_type(existing.get("community_type"))
-    old_role = cm.normalize_join_role(existing.get("join_role"), old_ctype)
-    role_changed = (old_ctype != ctype) or (old_role != join_role)
-    publication_flag = (
-        0 if role_changed else int(existing.get("publication_authorized") or 0)
-    )
     with db_layer.transaction(conn):
+        _lock_group_for_update(conn, group_id)
+        existing = get_active_group_link(conn, component, group_id) or existing
+        old_ctype = cm.normalize_community_type(existing.get("community_type"))
+        old_role = cm.normalize_join_role(existing.get("join_role"), old_ctype)
+        role_changed = (old_ctype != ctype) or (old_role != join_role)
+        publication_flag = (
+            0 if role_changed else int(existing.get("publication_authorized") or 0)
+        )
         conn.execute(
             "UPDATE managed_links SET accept_member_role=?, community_type=?, "
             "join_role=?, publication_authorized=?, verification_state='verified', "
@@ -659,7 +696,8 @@ def mark_group_link_revoked(
         cur = conn.execute(
             "UPDATE managed_links SET state='revoked', revoked_at=datetime('now'), "
             "last_checked_at=datetime('now'), availability_state='revoked', "
-            "verification_state='revoked', metadata=? "
+            "verification_state='revoked', publication_authorized=0, "
+            "contributor_publication_authorized=0, metadata=? "
             "WHERE link_type='group' AND component=? AND group_id=? AND state='active'",
             (json.dumps({"revoked_reason": reason}), component, int(group_id)),
         )
@@ -783,6 +821,7 @@ def enqueue_action(
             ):
                 contrib_value = 1
     with db_layer.transaction(conn):
+        _lock_group_for_update(conn, group_id)
         existing = conn.execute(
             "SELECT id FROM managed_link_actions WHERE component=? AND action=? "
             "AND COALESCE(group_id, 0)=COALESCE(?, 0) "
@@ -962,8 +1001,10 @@ def sync_link_group_id(conn: Any, link: str, group_id: int) -> None:
     try:
         validated = parser.validate_group_link(link)
     except (TypeError, ValueError):
-        validated = ""
-    link = validated or link
+        return
+    if not validated:
+        return
+    link = validated
     link_id = "h:" + hashlib.sha256(link.encode()).hexdigest()[:24]
     with db_layer.transaction(conn):
         conn.execute(

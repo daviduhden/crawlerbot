@@ -189,7 +189,12 @@ async def scrape(
                 items = [resp]
             elif rtype in ("chatCmdError", "chatError"):
                 print(
-                    json.dumps({"event": "cli_error", "resp": str(resp)[:1000]}),
+                    json.dumps(
+                        {
+                            "event": "cli_error",
+                            "resp": bot.redact_sensitive_text(str(resp), 300),
+                        }
+                    ),
                     flush=True,
                 )
                 continue
@@ -222,7 +227,7 @@ async def scrape(
                                 json.dumps(
                                     {
                                         "event": "save_error",
-                                        "error": str(e)[:500],
+                                        "error": bot.redact_sensitive_text(str(e), 300),
                                         "link_sha256": _hashlib.sha256(
                                             link.encode()
                                         ).hexdigest()[:10],

@@ -24,9 +24,26 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
+
 # Backend selection and connection settings are resolved once at import time.
 # SQLite is the default; an unknown backend or a missing PostgreSQL DSN for
 # the optional PostgreSQL backend fails closed.
+def _cleanup_error_types() -> tuple[type[BaseException], ...]:
+    """Return exception types safe to suppress during pool/cursor cleanup."""
+    types: list[type[BaseException]] = [OSError, RuntimeError, sqlite3.Error]
+    for module_name, attr in (("psycopg", "Error"), ("psycopg_pool", "PoolError")):
+        try:
+            module = __import__(module_name)
+        except ImportError:
+            continue
+        error_type = getattr(module, attr, None)
+        if isinstance(error_type, type) and issubclass(error_type, BaseException):
+            types.append(error_type)
+    return tuple(types)
+
+
+_CLEANUP_ERRORS = _cleanup_error_types()
+
 BACKEND = (os.getenv("CRAWLER_DB_BACKEND", "sqlite") or "sqlite").strip().lower()
 if BACKEND not in ("postgres", "sqlite"):
     raise ValueError("CRAWLER_DB_BACKEND must be 'sqlite' or 'postgres'")
@@ -39,13 +56,18 @@ PASSWORD_FILE = (os.getenv("CRAWLER_DB_PASSWORD_FILE") or "").strip()
 # Pool/timeout values are clamped to conservative bounds so malformed but
 # parseable environment values cannot disable resource limits.
 POOL_MAX = max(1, min(20, int(os.getenv("CRAWLER_DB_POOL_MAX", "4") or "4")))
-STATEMENT_TIMEOUT_MS = max(
-    1000, int(os.getenv("CRAWLER_DB_STATEMENT_TIMEOUT_MS", "15000") or "15000")
+STATEMENT_TIMEOUT_MS = min(
+    60000,
+    max(1000, int(os.getenv("CRAWLER_DB_STATEMENT_TIMEOUT_MS", "15000") or "15000")),
 )
-LOCK_TIMEOUT_MS = max(
-    500, int(os.getenv("CRAWLER_DB_LOCK_TIMEOUT_MS", "5000") or "5000")
+LOCK_TIMEOUT_MS = min(
+    60000,
+    max(500, int(os.getenv("CRAWLER_DB_LOCK_TIMEOUT_MS", "5000") or "5000")),
 )
-POOL_TIMEOUT_S = max(1, int(os.getenv("CRAWLER_DB_POOL_TIMEOUT_SECONDS", "5") or "5"))
+POOL_TIMEOUT_S = min(
+    60,
+    max(1, int(os.getenv("CRAWLER_DB_POOL_TIMEOUT_SECONDS", "5") or "5")),
+)
 MIGRATIONS_DIR = Path(__file__).with_name("migrations") / "postgres"
 
 if BACKEND == "postgres" and not DATABASE_URL:
@@ -140,6 +162,9 @@ class _DummyCursor:
 
     def __iter__(self):
         return iter(())
+
+    def close(self) -> None:
+        return None
 
 
 def _is_ignorable_pg_ddl(sql: str) -> bool:
@@ -425,7 +450,7 @@ class PGCursor:
     def close(self) -> None:
         try:
             self._cursor.close()
-        except (OSError, RuntimeError, sqlite3.Error):
+        except _CLEANUP_ERRORS:
             pass
 
 
@@ -477,7 +502,7 @@ class PGConnection:
         # Best-effort safety net for a missed close: return the pooled
         # connection instead of leaking a pool slot. Explicit close remains
         # the normal path.
-        with contextlib.suppress(OSError, RuntimeError, sqlite3.Error):
+        with contextlib.suppress(_CLEANUP_ERRORS):
             self.close()
 
     @property
@@ -487,14 +512,15 @@ class PGConnection:
     def _map_error(self, exc: Exception) -> sqlite3.Error:
         """Map driver errors to the coarse sqlite3 exception hierarchy.
 
-        Only unique violations become IntegrityError; everything else becomes
-        OperationalError because existing call sites catch sqlite3.Error
-        subclasses. The original exception is retained via ``raise ... from``.
+        All psycopg integrity violations map to IntegrityError; everything else
+        becomes OperationalError because existing call sites catch
+        sqlite3.Error subclasses. The original exception is retained via
+        ``raise ... from``.
         """
         try:
             import psycopg
 
-            if isinstance(exc, psycopg.errors.UniqueViolation):
+            if isinstance(exc, psycopg.errors.IntegrityError):
                 return sqlite3.IntegrityError(str(exc))
         except (ImportError, TypeError, AttributeError):
             pass
@@ -587,11 +613,11 @@ class PGConnection:
         self._closed = True
         try:
             self._pool.putconn(self._conn)
-        except (OSError, RuntimeError, sqlite3.Error):
+        except _CLEANUP_ERRORS:
             # If returning to the pool fails, dispose of the connection.
             try:
                 self._conn.close()
-            except (OSError, RuntimeError, sqlite3.Error):
+            except _CLEANUP_ERRORS:
                 pass
 
 
@@ -783,18 +809,22 @@ def ensure_migrations() -> None:
         finally:
             try:
                 pool.putconn(conn)
-            except (OSError, RuntimeError, sqlite3.Error):
-                pass
+            except _CLEANUP_ERRORS:
+                try:
+                    conn.close()
+                except _CLEANUP_ERRORS:
+                    pass
         _MIGRATIONS_DONE = True
 
 
 def close_pool() -> None:
     """Close the process pool and clear the migration-applied memo."""
     global _POOL, _MIGRATIONS_DONE
-    if _POOL is not None:
-        try:
-            _POOL.close()
-        except (OSError, RuntimeError, sqlite3.Error):
-            pass
+    pool = _POOL
     _POOL = None
     _MIGRATIONS_DONE = False
+    if pool is not None:
+        try:
+            pool.close()
+        except _CLEANUP_ERRORS:
+            pass

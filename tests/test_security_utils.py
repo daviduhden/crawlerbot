@@ -9,7 +9,9 @@ from config import ConfigError, load_security_config, validate_ws_url
 class SecurityUtilsTests(unittest.TestCase):
     def test_catastrophic_regex_rejected(self):
         """Nested quantifiers/alternation/backrefs are denied by safe search."""
-        for pat in [r"(a+)+$", r"(a|aa)+$", r"(.*)*$", r"(?:x+)+y", r"(a)\\1"]:
+        for pat in [r"(a+)+$", r"(a|aa)+$", r"(.*)*$", r"(?:x+)+y", r"(a)\1"]:
+            with self.assertRaises(su.UnsafeRegexError, msg=pat):
+                su.compile_safe_regex(pat)
             self.assertFalse(su.safe_regex_search(pat, "a" * 2000 + "!"), pat)
 
     def test_simple_regex_allowed(self):

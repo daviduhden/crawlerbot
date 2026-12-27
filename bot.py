@@ -33,6 +33,9 @@ import db as db_layer
 import i18n
 import managed_links
 import schema_contract
+from community_search import (
+    _remove_flag_outside_quotes as _remove_search_flag_outside_quotes,
+)
 from community_search import boolean_terms as _boolean_terms
 from community_search import normalize_search_text as _normalize_search_text
 from community_search import (
@@ -496,7 +499,8 @@ def _is_explicit_no_group_link(resp: Any) -> bool:
 
 
 _URL_REDACT_RE = re.compile(
-    r'(?:https?://|simplex:/|postgres(?:ql)?://)[^\s"\'<>]+', re.IGNORECASE
+    r'(?:https?://|simplex:/|smp://|postgres(?:ql)?://)[^\s"\'<>]+',
+    re.IGNORECASE,
 )
 
 
@@ -688,11 +692,7 @@ def make_simplex_image_preview(
             # Last resort: return smallest version
             return "data:image/jpg;base64," + _b64.b64encode(jpeg).decode("ascii")
     except Exception as e:
-        log.warning(
-            "make_simplex_image_preview failed for %s: %s",
-            os.path.basename(file_path),
-            type(e).__name__,
-        )
+        log.warning("make_simplex_image_preview failed: %s", type(e).__name__)
         return ""
 
 
@@ -716,7 +716,7 @@ def save_member_avatar(member_id, image_data_uri: str) -> tuple[str, str]:
     "same picture across different groups" — `image_file` is unique per
     member_id (SHA1 of member_id) so cannot be used for cross-group matching.
     """
-    if not OSINT_ENABLED:
+    if not MEMBER_INDEX_ENABLED:
         return "", ""
     if not image_data_uri or not isinstance(image_data_uri, str):
         return "", ""
@@ -1607,12 +1607,42 @@ def _simplex_protocol_public_group_id(
     Never invent values. When absent, the caller must use _profile_dedup_id().
     """
     gi = gi or {}
+    if not profile:
+        profile = gi.get("groupProfile") or {}
     profile = profile or {}
     gk = gi.get("groupKeys") or {}
     if not isinstance(gk, dict):
         gk = {}
-    raw = gk.get("publicGroupId") or profile.get("publicGroupId") or ""
+    public_group = profile.get("publicGroup") or {}
+    if not isinstance(public_group, dict):
+        public_group = {}
+    raw = (
+        public_group.get("publicGroupId")
+        or gk.get("publicGroupId")
+        or profile.get("publicGroupId")
+        or ""
+    )
     return (raw or "").strip() if isinstance(raw, str) else ""
+
+
+def _group_primary_link(gi: dict | None, profile: dict | None = None) -> str:
+    """Return the first usable group join link from CLI GroupInfo/profile shapes."""
+    gi = gi or {}
+    profile = profile or {}
+    public_group = profile.get("publicGroup") or {}
+    if not isinstance(public_group, dict):
+        public_group = {}
+    for candidate in (
+        gi.get("viaGroupLinkUri"),
+        public_group.get("groupLink"),
+        gi.get("groupLink"),
+        profile.get("groupLink"),
+    ):
+        if isinstance(candidate, dict):
+            candidate = candidate.get("connShortLink") or candidate.get("connFullLink")
+        if isinstance(candidate, str) and candidate.strip():
+            return candidate.strip()
+    return ""
 
 
 def _group_community_type_arg(gi: dict | None) -> str:
@@ -2369,8 +2399,8 @@ def store_my_member_id(group_id, my_member_id):
         conn = _connect()
         try:
             conn.execute(
-                "UPDATE groups SET my_member_id=? WHERE group_id=? AND (my_member_id IS NULL OR my_member_id=0)",
-                (str(int(my_member_id)), int(group_id)),
+                "UPDATE groups SET my_member_id=? WHERE group_id=? AND (my_member_id IS NULL OR TRIM(my_member_id) IN ('', '0'))",
+                (str(my_member_id).strip(), int(group_id)),
             )
             conn.commit()
         finally:
@@ -2457,11 +2487,26 @@ def upsert_group(
             # In that case:
             # 1. Reset duplicate_of_group_id=NULL (the new group is not a duplicate of the old canonical)
             # 2. Treat the groupId as NEW (existing = None for the dedup logic)
+            _legacy_id_upgrade = bool(
+                existing
+                and clean_public_group_id
+                and (
+                    (
+                        str(existing["public_group_id"]).startswith("profile:")
+                        and not clean_public_group_id.startswith("profile:")
+                    )
+                    or (
+                        not str(existing["public_group_id"]).startswith("profile:")
+                        and clean_public_group_id.startswith("profile:")
+                    )
+                )
+            )
             if (
                 existing
                 and existing["public_group_id"]
                 and clean_public_group_id
                 and existing["public_group_id"] != clean_public_group_id
+                and not _legacy_id_upgrade
             ):
                 # NOTE: the periodic refresh reports, for left rows,
                 # a DEGRADED profile from a zombie (displayName only, empty description):
@@ -2802,10 +2847,10 @@ def upsert_group(
                                   ELSE groups.link END,
                         member_count=CASE WHEN excluded.member_count_known = 1 THEN excluded.member_count WHEN excluded.member_count > 0 THEN excluded.member_count ELSE groups.member_count END,
                         membership_status=excluded.membership_status,
-                        public_group_id=CASE WHEN excluded.public_group_id != '' THEN excluded.public_group_id ELSE groups.public_group_id END,
+                        public_group_id=CASE WHEN excluded.public_group_id = '' THEN groups.public_group_id WHEN COALESCE(groups.public_group_id,'') = '' THEN excluded.public_group_id WHEN groups.public_group_id LIKE 'profile:%' THEN excluded.public_group_id WHEN excluded.public_group_id LIKE 'profile:%' THEN groups.public_group_id ELSE excluded.public_group_id END,
                         group_link_id=CASE WHEN excluded.group_link_id != '' THEN excluded.group_link_id ELSE groups.group_link_id END,
                         duplicate_of_group_id=CASE WHEN groups.duplicate_of_group_id IS NOT NULL THEN groups.duplicate_of_group_id ELSE excluded.duplicate_of_group_id END,
-                        status=CASE WHEN groups.status IN ('deleted', 'deleted_by_creator') AND excluded.status IN ('left','leaving','deleted','deleted_by_creator') THEN groups.status WHEN groups.status IN ('deleted', 'deleted_by_creator') THEN excluded.status WHEN groups.status='leaving' AND excluded.status NOT IN ('left','deleted','deleted_by_creator') THEN groups.status WHEN groups.status='left' AND groups.duplicate_of_group_id IS NOT NULL AND excluded.status IN ('pending_review','pending_approval') THEN groups.status ELSE excluded.status END,
+                        status=CASE WHEN COALESCE(groups.banned,0)=1 OR groups.status='dont_join' THEN 'dont_join' WHEN groups.status IN ('deleted', 'deleted_by_creator') AND excluded.status IN ('left','leaving','deleted','deleted_by_creator') THEN groups.status WHEN groups.status IN ('deleted', 'deleted_by_creator') THEN excluded.status WHEN groups.status='leaving' AND excluded.status NOT IN ('left','deleted','deleted_by_creator') THEN groups.status WHEN groups.status='left' AND groups.duplicate_of_group_id IS NOT NULL AND excluded.status IN ('pending_review','pending_approval') THEN groups.status ELSE excluded.status END,
                         image_file=CASE WHEN excluded.image_file != '' THEN excluded.image_file ELSE groups.image_file END,
                         member_role=CASE WHEN excluded.member_role != '' THEN excluded.member_role ELSE groups.member_role END,
                         community_type=CASE WHEN excluded.community_type != '' THEN excluded.community_type ELSE groups.community_type END,
@@ -2842,7 +2887,7 @@ def upsert_group(
                         description=excluded.description, short_descr=excluded.short_descr,
                         member_count=CASE WHEN excluded.member_count_known = 1 THEN excluded.member_count WHEN excluded.member_count > 0 THEN excluded.member_count ELSE groups.member_count END,
                         membership_status=excluded.membership_status,
-                        public_group_id=CASE WHEN excluded.public_group_id != '' THEN excluded.public_group_id ELSE groups.public_group_id END,
+                        public_group_id=CASE WHEN excluded.public_group_id = '' THEN groups.public_group_id WHEN COALESCE(groups.public_group_id,'') = '' THEN excluded.public_group_id WHEN groups.public_group_id LIKE 'profile:%' THEN excluded.public_group_id WHEN excluded.public_group_id LIKE 'profile:%' THEN groups.public_group_id ELSE excluded.public_group_id END,
                         group_link_id=CASE WHEN excluded.group_link_id != '' THEN excluded.group_link_id ELSE groups.group_link_id END,
                         duplicate_of_group_id=CASE WHEN groups.duplicate_of_group_id IS NOT NULL THEN groups.duplicate_of_group_id ELSE excluded.duplicate_of_group_id END,
                         image_file=CASE WHEN excluded.image_file != '' THEN excluded.image_file ELSE groups.image_file END,
@@ -2850,7 +2895,7 @@ def upsert_group(
                         community_type=CASE WHEN excluded.community_type != '' THEN excluded.community_type ELSE groups.community_type END,
                         is_channel=CASE WHEN excluded.community_type = 'channel' THEN 1 WHEN excluded.community_type = 'group' THEN 0 ELSE groups.is_channel END,
                         member_count_known=CASE WHEN excluded.member_count_known = 1 THEN 1 ELSE groups.member_count_known END,
-                        status=CASE WHEN groups.status IN ('deleted', 'deleted_by_creator') AND excluded.status IN ('left','leaving','deleted','deleted_by_creator') THEN groups.status WHEN groups.status IN ('deleted', 'deleted_by_creator') THEN excluded.status WHEN groups.status='leaving' AND excluded.status NOT IN ('left','deleted','deleted_by_creator') THEN groups.status WHEN groups.status='left' AND groups.duplicate_of_group_id IS NOT NULL AND excluded.status IN ('pending_review','pending_approval') THEN groups.status ELSE excluded.status END,
+                        status=CASE WHEN COALESCE(groups.banned,0)=1 OR groups.status='dont_join' THEN 'dont_join' WHEN groups.status IN ('deleted', 'deleted_by_creator') AND excluded.status IN ('left','leaving','deleted','deleted_by_creator') THEN groups.status WHEN groups.status IN ('deleted', 'deleted_by_creator') THEN excluded.status WHEN groups.status='leaving' AND excluded.status NOT IN ('left','deleted','deleted_by_creator') THEN groups.status WHEN groups.status='left' AND groups.duplicate_of_group_id IS NOT NULL AND excluded.status IN ('pending_review','pending_approval') THEN groups.status ELSE excluded.status END,
                         last_updated=datetime('now')
                 """,
                     (
@@ -3315,7 +3360,7 @@ def upsert_member_presence(
     image_file="",
     image_hash="",
 ):
-    if not OSINT_ENABLED:
+    if not MEMBER_INDEX_ENABLED:
         return
     if not group_id or not member_id:
         return
@@ -3419,6 +3464,14 @@ def upsert_member_presence(
         conn.close()
 
 
+def _normalize_chat_item_id(value):
+    """Normalize SimpleX item ids to the TEXT representation used by both DBs."""
+    if value is None:
+        return None
+    normalized = str(value).strip()
+    return normalized or None
+
+
 def log_message(
     group_id,
     contact_id,
@@ -3436,6 +3489,7 @@ def log_message(
     scope; this prevents cross-chat overwrites. New DMs also unhide the contact,
     and group messages append a group_activity row.
     """
+    chat_item_id = _normalize_chat_item_id(chat_item_id)
     conn = _connect()
 
     if chat_item_id is not None:
@@ -3531,6 +3585,7 @@ def log_outgoing_bot_message_from_ref(
     Handles both DM (@contact_id) and group (#group_id) refs.
     Duplicate guard handles the case where a sent event is also received.
     """
+    chat_item_id = _normalize_chat_item_id(chat_item_id)
     try:
         ref = (chat_ref or "").strip()
         clean = sanitize(text)
@@ -3813,10 +3868,10 @@ def save_submitted_link(link: str, submitted_by: str = "") -> bool:
             fam = conn.execute(
                 """
                 SELECT id, status, group_id, link FROM submitted_links
-                WHERE link LIKE ?
+                WHERE link LIKE ? ESCAPE '\\'
                 ORDER BY id DESC LIMIT 20
                 """,
-                (f"%{_tok}%",),
+                (f"%{escape_sql_like(_tok)}%",),
             ).fetchall()
             if fam:
                 # Any prior row for this token → known. Alias only, never auto-requeue.
@@ -3839,8 +3894,8 @@ def save_submitted_link(link: str, submitted_by: str = "") -> bool:
                             pass
                 # Also match via group_alias_links on token
                 ar = conn.execute(
-                    "SELECT group_id FROM group_alias_links WHERE link LIKE ? LIMIT 1",
-                    (f"%{_tok}%",),
+                    "SELECT group_id FROM group_alias_links WHERE link LIKE ? ESCAPE '\\' LIMIT 1",
+                    (f"%{escape_sql_like(_tok)}%",),
                 ).fetchone()
                 if ar and ar["group_id"]:
                     try:
@@ -3936,25 +3991,25 @@ def save_submitted_link(link: str, submitted_by: str = "") -> bool:
             conn.commit()
             return False
 
-        pending_count = conn.execute(
-            "SELECT COUNT(*) FROM submitted_links WHERE status IN ('pending','processing','requested','connecting')"
-        ).fetchone()[0]
-        if pending_count >= MAX_PENDING_LINKS:
-            log.warning(
-                "save_submitted_link: queue limit %d reached; refusing new link",
-                MAX_PENDING_LINKS,
+        with db_layer.transaction(conn):
+            pending_count = conn.execute(
+                "SELECT COUNT(*) FROM submitted_links WHERE status IN ('pending','processing','requested','connecting')"
+            ).fetchone()[0]
+            if pending_count >= MAX_PENDING_LINKS:
+                log.warning(
+                    "save_submitted_link: queue limit %d reached; refusing new link",
+                    MAX_PENDING_LINKS,
+                )
+                return False
+            cur = conn.execute(
+                "INSERT OR IGNORE INTO submitted_links (link, submitted_by, status, group_link_id) VALUES (?, ?, 'pending', ?)",
+                (clean, sanitize(submitted_by), glid or None),
             )
-            return False
-        cur = conn.execute(
-            "INSERT OR IGNORE INTO submitted_links (link, submitted_by, status, group_link_id) VALUES (?, ?, 'pending', ?)",
-            (clean, sanitize(submitted_by), glid or None),
-        )
-        if cur.rowcount > 0:
-            conn.execute(
-                "UPDATE stats SET total_submitted = total_submitted + 1 WHERE id = 1"
-            )
-            conn.commit()
-            return True
+            if cur.rowcount > 0:
+                conn.execute(
+                    "UPDATE stats SET total_submitted = total_submitted + 1 WHERE id = 1"
+                )
+                return True
 
         # Existing submitted link: do NOT reset queued/requested/failed links just because
         # a normal user pasted them again. That caused "already indexed" confusion and
@@ -4052,7 +4107,8 @@ def build_public_export_file(contact_id: int | None = None) -> str:
                    member_count, COALESCE(member_count_known,0) AS member_count_known,
                    discovered_at, last_updated
             FROM groups
-            WHERE status != 'deleted' AND status != 'deleted_by_creator'
+            WHERE status NOT IN ('deleted','deleted_by_creator','dont_join')
+              AND COALESCE(banned,0)=0
               AND duplicate_of_group_id IS NULL AND COALESCE(hidden,0)=0
             ORDER BY name COLLATE NOCASE ASC, group_id ASC
             LIMIT ?
@@ -4328,7 +4384,7 @@ def reconcile_leaving_from_simplex_db_sync() -> int:
             if ms in ("connected", "accepted", "announced", "complete", "creator"):
                 # Bot is a full member — mark as joined/connected
                 cur = conn.execute(
-                    "UPDATE groups SET status='joined', membership_status=?, has_directory_captcha=0, last_updated=datetime('now') WHERE group_id=? AND status NOT IN ('joined','deleted','deleted_by_creator')",
+                    "UPDATE groups SET status='joined', membership_status=?, has_directory_captcha=0, last_updated=datetime('now') WHERE group_id=? AND COALESCE(banned,0)=0 AND status NOT IN ('joined','deleted','deleted_by_creator','dont_join')",
                     (ms, gid),
                 )
             elif ms in ("pending_review", "pending_approval"):
@@ -4338,7 +4394,7 @@ def reconcile_leaving_from_simplex_db_sync() -> int:
                 # executed it yet. The reconcile must NOT overwrite 'leaving' with
                 # 'pending', otherwise the /_leave is never executed.
                 cur = conn.execute(
-                    "UPDATE groups SET status=?, membership_status=?, last_updated=datetime('now') WHERE group_id=? AND status NOT IN ('leaving','left','deleted','deleted_by_creator') AND (status != ? OR membership_status != ?)",
+                    "UPDATE groups SET status=?, membership_status=?, last_updated=datetime('now') WHERE group_id=? AND COALESCE(banned,0)=0 AND status NOT IN ('leaving','left','deleted','deleted_by_creator','dont_join') AND (status != ? OR membership_status != ?)",
                     (ms, ms, gid, ms, ms),
                 )
                 # NOTE (verified against the Haskell source): if the group is
@@ -4365,7 +4421,7 @@ def reconcile_leaving_from_simplex_db_sync() -> int:
             else:
                 # left, removed, deleted, rejected — bot has left
                 cur = conn.execute(
-                    "UPDATE groups SET status='left', membership_status=?, last_updated=datetime('now') WHERE group_id=? AND status NOT IN ('left','deleted','deleted_by_creator')",
+                    "UPDATE groups SET status='left', membership_status=?, last_updated=datetime('now') WHERE group_id=? AND COALESCE(banned,0)=0 AND status NOT IN ('left','deleted','deleted_by_creator','dont_join')",
                     (ms, gid),
                 )
                 # Mark /_leave and /_delete commands as executed
@@ -4610,7 +4666,8 @@ def _notify_group_visible_conn(conn, group_id: int):
     search_groups: canonical, not deleted, not hidden)."""
     return conn.execute(
         """SELECT g.* FROM groups g WHERE g.group_id=?
-           AND g.status NOT IN ('deleted','deleted_by_creator')
+           AND g.status NOT IN ('deleted','deleted_by_creator','dont_join')
+           AND COALESCE(g.banned,0)=0
            AND g.duplicate_of_group_id IS NULL
            AND COALESCE(g.hidden,0)=0""",
         (group_id,),
@@ -4667,29 +4724,30 @@ def notify_group_event(group_id: int, is_new: bool, old_row=None):
                 sub["query"], new_d, None if is_new else old_row, conn
             ):
                 continue
-            recent = conn.execute(
-                "SELECT COUNT(*) FROM notify_outbox WHERE contact_id=?"
-                " AND datetime(created_at) >= datetime('now','-1 hour')",
-                (cid,),
-            ).fetchone()[0]
-            if recent >= NOTIFY_MAX_PER_CONTACT_PER_HOUR:
-                continue
-            cur = conn.execute(
-                "INSERT OR IGNORE INTO notify_sent (contact_id, cluster_key) VALUES (?, ?)",
-                (cid, cluster_key),
-            )
-            if cur.rowcount != 1:
-                continue
             _lang = i18n.normalize_locale(sub["language"])
             _hdr = i18n.t(
                 _lang,
                 "bot.notify_new_header" if is_new else "bot.notify_update_header",
                 query=sub["query"],
             )
-            conn.execute(
-                "INSERT INTO notify_outbox (contact_id, text) VALUES (?, ?)",
-                (cid, _hdr + "\n\n" + _notify_format_entry(new_d, _lang)),
-            )
+            with db_layer.transaction(conn):
+                recent = conn.execute(
+                    "SELECT COUNT(*) FROM notify_outbox WHERE contact_id=?"
+                    " AND datetime(created_at) >= datetime('now','-1 hour')",
+                    (cid,),
+                ).fetchone()[0]
+                if recent >= NOTIFY_MAX_PER_CONTACT_PER_HOUR:
+                    continue
+                cur = conn.execute(
+                    "INSERT OR IGNORE INTO notify_sent (contact_id, cluster_key) VALUES (?, ?)",
+                    (cid, cluster_key),
+                )
+                if cur.rowcount != 1:
+                    continue
+                conn.execute(
+                    "INSERT INTO notify_outbox (contact_id, text) VALUES (?, ?)",
+                    (cid, _hdr + "\n\n" + _notify_format_entry(new_d, _lang)),
+                )
         conn.commit()
     except Exception as e:
         log.warning("notify_group_event failed for group #%s: %s", group_id, e)
@@ -5064,6 +5122,14 @@ def _group_has_only_dead_links(group_id, group_link_id, conn) -> bool:
     return all(_is_permanently_dead_link(s, e) for _, s, e in links_to_check)
 
 
+_PUBLIC_GROUP_SQL = (
+    "g.status NOT IN ('deleted','deleted_by_creator','dont_join') "
+    "AND COALESCE(g.banned,0)=0 "
+    "AND g.duplicate_of_group_id IS NULL "
+    "AND COALESCE(g.hidden,0)=0"
+)
+
+
 def search_groups(
     query: str,
     sort: str = "recent",
@@ -5110,9 +5176,7 @@ def search_groups(
         f"""
         SELECT g.*, {_MSG42H_SUBQ} AS msg_42h
         FROM groups g
-        WHERE g.status != 'deleted' AND g.status != 'deleted_by_creator'
-          AND g.duplicate_of_group_id IS NULL
-          AND COALESCE(g.hidden,0)=0
+        WHERE {_PUBLIC_GROUP_SQL}
           {hide_dead_clause}
           {type_clause}
         ORDER BY {order_by}
@@ -5259,9 +5323,7 @@ def get_all_groups(
         f"""
         SELECT g.*, {_MSG42H_SUBQ} AS msg_42h
         FROM groups g
-        WHERE g.status != 'deleted' AND g.status != 'deleted_by_creator'
-          AND g.duplicate_of_group_id IS NULL
-          AND COALESCE(g.hidden,0)=0
+        WHERE {_PUBLIC_GROUP_SQL}
           {hide_dead_clause}
         ORDER BY {order_by}
         LIMIT ?
@@ -5316,9 +5378,7 @@ def get_recent_groups(
         f"""
         SELECT g.*, {_MSG42H_SUBQ} AS msg_42h
         FROM groups g
-        WHERE g.status != 'deleted' AND g.status != 'deleted_by_creator'
-          AND g.duplicate_of_group_id IS NULL
-          AND COALESCE(g.hidden,0)=0
+        WHERE {_PUBLIC_GROUP_SQL}
           {hide_dead_clause}
         ORDER BY {order_by}
         LIMIT ?
@@ -6447,32 +6507,30 @@ class CrawlerBot:
 
         # Set profile details for BOTH roles (but different configurations)
         try:
-            import base64
-
             if self.role == "scraper":
                 profile_obj = {
                     "displayName": "crawlerbot",
                     "fullName": "",
                     "peerType": "bot",
-                    "image": "",
                     "shortDescr": "",
                 }
             else:
                 bot_img_path = _find_bot_profile_image()
-                b64_img = ""
+                preview_img = ""
                 if bot_img_path:
-                    _raw_img = await asyncio.to_thread(
-                        _read_file_bytes, bot_img_path, 2_000_000
+                    preview_img = await asyncio.to_thread(
+                        make_simplex_image_preview, bot_img_path, 160, 12400
                     )
-                    if _raw_img:
-                        b64_img = base64.b64encode(_raw_img).decode()
+                    if len(preview_img) > 12500:
+                        preview_img = ""
 
                 profile_obj = {
                     "displayName": "crawlerbot",
                     "fullName": "",
                     "peerType": "bot",
-                    "image": f"data:image/jpg;base64,{b64_img}" if b64_img else "",
                 }
+                if preview_img:
+                    profile_obj["image"] = preview_img
                 bio_link = link_short if link_short else link
                 profile_obj["shortDescr"] = f"search engine for groups: {bio_link}"
 
@@ -6504,7 +6562,7 @@ class CrawlerBot:
                             "label": "Show most active groups (48h)",
                         },
                         {
-                            "type": "user",
+                            "type": "command",
                             "keyword": "searchlink",
                             "label": "Find group by link",
                         },
@@ -6676,18 +6734,8 @@ class CrawlerBot:
                     membership = gi.get("membership", {}) or {}
                     if not isinstance(membership, dict):
                         membership = {}
-                    gkeys = gi.get("groupKeys", {}) or {}
-                    if not isinstance(gkeys, dict):
-                        gkeys = {}
-                    public_group_id = (
-                        gkeys.get("publicGroupId") or profile.get("publicGroupId") or ""
-                    )
-                    link = (
-                        gi.get("viaGroupLinkUri")
-                        or gi.get("groupLink")
-                        or profile.get("groupLink", "")
-                        or ""
-                    )
+                    public_group_id = _simplex_protocol_public_group_id(gi, profile)
+                    link = _group_primary_link(gi, profile)
                     # Run upsert_group in a thread to avoid blocking the
                     # asyncio event loop. This prevents the frontend bot from
                     # being starved of DB access while the scraper indexes.
@@ -6979,7 +7027,7 @@ class CrawlerBot:
                 cid = row["contact_id"]
                 sender = row["display_name"] or "unknown"
                 text = sanitize(row["item_text"] or "")
-                cli_iid = row["chat_item_id"]
+                cli_iid = _normalize_chat_item_id(row["chat_item_id"])
                 if not text or not cid:
                     continue
                 # NOTE: skip SimpleX system messages
@@ -7315,11 +7363,7 @@ class CrawlerBot:
                 )
             conn.commit()
             conn.close()
-            log.info(
-                "Inserted image message row in DB: ref=%s file=%s",
-                chat_ref,
-                os.path.basename(file_path),
-            )
+            log.info("Inserted image message row in DB: ref=%s", chat_ref)
         except Exception as e:
             log.warning("_mark_last_bot_message_with_file failed: %s", e)
 
@@ -7352,8 +7396,7 @@ class CrawlerBot:
             data_uri = make_simplex_image_preview(file_path)
             if not data_uri or len(data_uri) > 14 * 1024:
                 log.warning(
-                    "image send: no usable preview for %s (len=%d); trying generic file fallback",
-                    file_path,
+                    "image send: no usable preview (len=%d); trying generic file fallback",
                     len(data_uri or ""),
                 )
                 return await self._send_file_to_chat(
@@ -7398,12 +7441,9 @@ class CrawlerBot:
                 f"/_send {chat_ref} json {json.dumps(composed, separators=(',', ':'))}"
             )
             log.info(
-                "image send unique fileSource: ref=%s orig=%s send_file=%s preview_len=%d caption=%r",
+                "image send unique fileSource: ref=%s preview_len=%d",
                 chat_ref,
-                os.path.basename(file_path),
-                os.path.basename(send_path),
                 len(data_uri),
-                (caption or "")[:60],
             )
             cid = await send_cmd(self.ws, cmd)
             resp = await self._wait_response(cid, timeout=30)
@@ -7419,9 +7459,8 @@ class CrawlerBot:
             if resp is None:
                 # File/image sends can time out while still being queued by CLI.
                 log.warning(
-                    "image send unique fileSource: ref=%s timed out; assuming queued. path=%s",
+                    "image send unique fileSource: ref=%s timed out; assuming queued",
                     chat_ref,
-                    os.path.basename(send_path),
                 )
                 try:
                     self._mark_last_bot_message_with_file(chat_ref, display_path)
@@ -7447,8 +7486,7 @@ class CrawlerBot:
             )
         except Exception as e:
             log.warning(
-                "image send: exception for %s: %s; trying generic file fallback",
-                os.path.basename(file_path),
+                "image send: exception (%s); trying generic file fallback",
                 type(e).__name__,
             )
             try:
@@ -7479,13 +7517,7 @@ class CrawlerBot:
         composed = [{"fileSource": {"filePath": file_path}, "msgContent": msg_content}]
         cmd = f"/_send {chat_ref} json {json.dumps(composed, separators=(',', ':'))}"
         method = "api_fileSource"
-        log.info(
-            "file send: method=%s ref=%s path=%s caption=%r",
-            method,
-            chat_ref,
-            os.path.basename(file_path),
-            (caption or "")[:60],
-        )
+        log.info("file send: method=%s ref=%s", method, chat_ref)
         cid = await send_cmd(self.ws, cmd)
         # 30s (was 12): SimpleX v6.5 is slow to deliver the corrId for fileSource
         # under load (e.g. an /osint reply that sends a burst of PFPs). With 12s
@@ -7499,10 +7531,9 @@ class CrawlerBot:
             # file offers. Treat as queued once the command was accepted by the websocket.
             log.warning(
                 "file send: method=%s ref=%s timed out (30s) waiting corrId; "
-                "assuming queued to avoid duplicate sends. path=%s",
+                "assuming queued to avoid duplicate sends",
                 method,
                 chat_ref,
-                file_path,
             )
             return True, method + "_timeout_assumed", None
         log.warning(
@@ -7528,7 +7559,7 @@ class CrawlerBot:
                 finally:
                     conn.close()
                 if row and re.match(
-                    r"^[A-Za-z0-9_. -]{1,80}$", row["display_name"] or ""
+                    r"^[A-Za-z0-9_.-]{1,80}$", row["display_name"] or ""
                 ):
                     display_name = row["display_name"]
             except Exception:
@@ -7537,10 +7568,9 @@ class CrawlerBot:
             method = "cli_file_by_display_name"
             cmd = f"/f @{display_name} {file_path}"
             log.info(
-                "/exportdatabase trying file send method=%s ref=%s path=%s",
+                "/exportdatabase trying file send method=%s ref=%s",
                 method,
                 chat_ref,
-                os.path.basename(file_path),
             )
             cid = await send_cmd(self.ws, cmd)
             resp = await self._wait_response(cid, timeout=45)
@@ -8233,6 +8263,11 @@ class CrawlerBot:
         etype = resp.get("type")
         if not etype:
             return
+        if etype == "chatItemUpdated":
+            update = resp.get("chatItemUpdate")
+            if isinstance(update, dict):
+                resp = update
+                msg = {**msg, "resp": resp}
 
         # --- Role-based Event Filtering ---
         if self.role == "scraper":
@@ -8462,7 +8497,7 @@ class CrawlerBot:
                         new_status = "left"
                         new_ms = "removed" if etype == "deletedMemberUser" else "left"
                         conn.execute(
-                            "UPDATE groups SET status=?, membership_status=?, last_updated=datetime('now') WHERE group_id=?",
+                            "UPDATE groups SET status=?, membership_status=?, last_updated=datetime('now') WHERE group_id=? AND COALESCE(banned,0)=0 AND status != 'dont_join'",
                             (new_status, new_ms, gid),
                         )
                         # NOTE: do NOT mark the link as 'failed'.
@@ -8540,7 +8575,7 @@ class CrawlerBot:
                     try:
                         conn = _connect()
                         conn.execute(
-                            "UPDATE groups SET status='joined', membership_status=?, last_updated=datetime('now') WHERE group_id=?",
+                            "UPDATE groups SET status='joined', membership_status=?, last_updated=datetime('now') WHERE group_id=? AND COALESCE(banned,0)=0 AND status != 'dont_join'",
                             (ms, gid),
                         )
                         row = conn.execute(
@@ -8779,7 +8814,7 @@ class CrawlerBot:
                 try:
                     conn_count = _connect()
                     group_count = conn_count.execute(
-                        "SELECT COUNT(*) FROM groups WHERE status NOT IN ('deleted','deleted_by_creator') AND duplicate_of_group_id IS NULL AND COALESCE(hidden,0)=0"
+                        f"SELECT COUNT(*) FROM groups g WHERE {_PUBLIC_GROUP_SQL}"
                     ).fetchone()[0]
                     conn_count.close()
                 except Exception as count_err:
@@ -8979,7 +9014,7 @@ class CrawlerBot:
                                     pass
                             raise
                         dst = str(dst_path)
-                        log.info("Media saved to host Documents: %s", basename)
+                        log.info("Media saved to host Documents")
 
                         chat_item_id = ci.get(
                             "chatItemId",
@@ -9075,23 +9110,31 @@ class CrawlerBot:
                         file_size = int(file_size)
                     except (TypeError, ValueError):
                         file_size = 0
-                    if file_id and file_size > MAX_INCOMING_FILE_BYTES:
+                    if isinstance(file_id, bool) or not isinstance(file_id, (int, str)):
                         log.warning(
-                            "rcvFileDescrReady: rejecting oversized incoming file (%d bytes)",
+                            "rcvFileDescrReady: missing or invalid fileId in payload"
+                        )
+                        return
+                    file_id = str(file_id)
+                    if not re.fullmatch(r"[0-9]{1,32}", file_id) or int(file_id) <= 0:
+                        log.warning(
+                            "rcvFileDescrReady: invalid numeric fileId in payload"
+                        )
+                        return
+                    if file_size <= 0 or file_size > MAX_INCOMING_FILE_BYTES:
+                        log.warning(
+                            "rcvFileDescrReady: rejecting file with missing/invalid "
+                            "or oversized size (%s bytes)",
                             file_size,
                         )
                         return
-                    if file_id:
-                        log.info(
-                            "rcvFileDescrReady: auto-accepting file transfer: fileId=%s size=%d",
-                            file_id,
-                            file_size,
-                        )
-                        await send_cmd(
-                            self.ws, f"/freceive {file_id}", hold_until_wait=False
-                        )
-                    else:
-                        log.warning("rcvFileDescrReady: no fileId found in payload")
+                    log.info(
+                        "rcvFileDescrReady: auto-accepting file transfer (%d bytes)",
+                        file_size,
+                    )
+                    await send_cmd(
+                        self.ws, f"/freceive {file_id}", hold_until_wait=False
+                    )
                 except Exception as e:
                     log.error("rcvFileDescrReady auto-accept error: %s", e)
 
@@ -9154,7 +9197,7 @@ class CrawlerBot:
                         else ""
                     ),
                 )
-                link = gi.get("viaGroupLinkUri") or ""
+                link = _group_primary_link(gi, profile)
 
                 # Check if group already exists
                 conn = _connect()
@@ -9216,15 +9259,7 @@ class CrawlerBot:
                 ):
                     link = ""
 
-                public_group_id = (
-                    (
-                        (gi.get("groupKeys", {}) or {}).get("publicGroupId")
-                        or profile.get("publicGroupId")
-                        or ""
-                    )
-                    if isinstance(gi.get("groupKeys", {}), dict)
-                    else (profile.get("publicGroupId") or "")
-                )
+                public_group_id = _simplex_protocol_public_group_id(gi, profile)
                 _grp_img = (
                     save_group_avatar(gid, profile.get("image", ""))
                     if profile.get("image")
@@ -9518,19 +9553,9 @@ class CrawlerBot:
                         else ""
                     ),
                 )
-                link = gi.get("viaGroupLinkUri") or ""
+                link = _group_primary_link(gi, profile)
                 membership = _membership_upd
-                _gkeys_upd = gi.get("groupKeys", {}) or {}
-                _gkeys_pgid = (
-                    _gkeys_upd.get("publicGroupId", "")
-                    if isinstance(_gkeys_upd, dict)
-                    else ""
-                )
-                public_group_id = (
-                    (_gkeys_pgid if isinstance(_gkeys_pgid, str) else "")
-                    or profile.get("publicGroupId")
-                    or ""
-                )
+                public_group_id = _simplex_protocol_public_group_id(gi, profile)
                 _grp_img = (
                     save_group_avatar(gid, profile.get("image", ""))
                     if profile.get("image")
@@ -9607,16 +9632,7 @@ class CrawlerBot:
                     membership = gi.get("membership", {}) or {}
                     if not isinstance(membership, dict):
                         membership = {}
-                    _gkeys_gl = gi.get("groupKeys", {}) or {}
-                    public_group_id = (
-                        (
-                            _gkeys_gl.get("publicGroupId", "")
-                            if isinstance(_gkeys_gl, dict)
-                            else ""
-                        )
-                        or profile.get("publicGroupId")
-                        or ""
-                    )
+                    public_group_id = _simplex_protocol_public_group_id(gi, profile)
                     membership_status = membership.get(
                         "memberStatus", ""
                     ) or membership.get("status", "")
@@ -9631,7 +9647,7 @@ class CrawlerBot:
                         profile.get("displayName", ""),
                         profile.get("fullName", ""),
                         profile.get("description", ""),
-                        gi.get("viaGroupLinkUri") or "",
+                        _group_primary_link(gi, profile),
                         member_count,
                         profile.get("shortDescr", ""),
                         membership_status,
@@ -9641,8 +9657,10 @@ class CrawlerBot:
                         _ctype_gl,
                         _mc_known_gl,
                     )
-                    if gi.get("viaGroupLinkUri"):
-                        mark_link_joined(gi.get("viaGroupLinkUri"), gid, "connected")
+                    if _group_primary_link(gi, profile):
+                        mark_link_joined(
+                            _group_primary_link(gi, profile), gid, "connected"
+                        )
                     # Extract bot's incognito name from membership (backfill for existing groups)
                     _mp_gl = membership.get("memberProfile") or {}
                     _bot_inc_gl = _mp_gl.get("displayName") or ""
@@ -9732,7 +9750,7 @@ class CrawlerBot:
             # NOTE: also update the roster DB when a member
             # changes profile, so the member search finds the updated name.
             try:
-                if not OSINT_ENABLED:
+                if not MEMBER_INDEX_ENABLED:
                     raise RuntimeError("osint disabled")
                 _base_dn = _base_member_name(m_name)
                 _cn_gn = _connect()
@@ -9755,7 +9773,7 @@ class CrawlerBot:
                         INSERT INTO osint_members (member_id, group_id, display_group_id, group_name, group_status,
                             display_name, name_base, full_name, bio, image_file, image_hash,
                             last_seen, last_status, source)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime("now"), ?, "live_update")
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'), ?, 'live_update')
                         ON CONFLICT(member_id, group_id) DO UPDATE SET
                             display_name=excluded.display_name,
                             name_base=excluded.name_base,
@@ -9807,12 +9825,13 @@ class CrawlerBot:
                             if emoji in (tu, td) and ci.get("type") == "direct":
                                 cid = ci.get("contact", {}).get("contactId")
                                 if cid:
-                                    riid = cr.get("chatItem", {}).get(
-                                        "chatItemId"
-                                    ) or cr.get("chatItem", {}).get("id")
-                                    mt = None
-                                    chat_item_data = cr.get("chatItem", {})
-                                    meta = chat_item_data.get("meta", {})
+                                    chat_item_data = cr.get("chatItem", {}) or {}
+                                    meta = chat_item_data.get("meta", {}) or {}
+                                    riid = _normalize_chat_item_id(
+                                        meta.get("itemId")
+                                        or chat_item_data.get("chatItemId")
+                                        or chat_item_data.get("id")
+                                    )
                                     mt = meta.get("itemText", "")
                                     if not mt:
                                         conn_r = _connect()
@@ -9820,7 +9839,7 @@ class CrawlerBot:
                                             if riid:
                                                 bm = conn_r.execute(
                                                     "SELECT text FROM messages WHERE contact_id=? AND sender='Bot' AND chat_item_id=? ORDER BY id DESC LIMIT 1",
-                                                    (cid, str(riid)),
+                                                    (cid, riid),
                                                 ).fetchone()
                                                 if bm:
                                                     mt = bm["text"]
@@ -9900,7 +9919,11 @@ class CrawlerBot:
             member = resp.get(
                 "toMember", resp.get("member", resp.get("groupMember", {}))
             )
-            m_profile = member.get("memberProfile", member.get("profile", {}))
+            if not isinstance(member, dict):
+                member = {}
+            m_profile = member.get("memberProfile", member.get("profile", {})) or {}
+            if not isinstance(m_profile, dict):
+                m_profile = {}
             bio = m_profile.get("description", "") or m_profile.get("shortDescr", "")
             m_name = m_profile.get("displayName", "")
             full = m_profile.get("fullName", "")
@@ -9985,7 +10008,7 @@ class CrawlerBot:
                     _conn_upd = _connect()
                     # Update only if the data differs from what is in the DB
                     _existing = _conn_upd.execute(
-                        "SELECT name, short_descr, description, full_name FROM groups WHERE group_id=?",
+                        "SELECT name, short_descr, description, full_name, public_group_id FROM groups WHERE group_id=?",
                         (_gid,),
                     ).fetchone()
                     if _existing:
@@ -10017,11 +10040,23 @@ class CrawlerBot:
                             _new_profile_key = _profile_dedup_key(
                                 _new_name, _new_full, _new_desc, _new_short
                             )
-                            _new_pgid = (
+                            _existing_pgid = str(_existing["public_group_id"] or "")
+                            _protocol_pgid = _simplex_protocol_public_group_id(
+                                _gi, _profile
+                            )
+                            _profile_pgid = (
                                 f"profile:{_new_profile_key}"
                                 if _new_profile_key
                                 else ""
                             )
+                            if _protocol_pgid:
+                                _new_pgid = _protocol_pgid
+                            elif _existing_pgid and not _existing_pgid.startswith(
+                                "profile:"
+                            ):
+                                _new_pgid = _existing_pgid
+                            else:
+                                _new_pgid = _profile_pgid
                             if _new_pgid:
                                 _conn_upd.execute(
                                     "UPDATE groups SET public_group_id=? WHERE group_id=?",
@@ -10196,20 +10231,42 @@ class CrawlerBot:
                 mp = member.get("groupMember", {}) or {}
                 if not isinstance(mp, dict):
                     mp = {}
+                member_profile = mp.get("memberProfile", {}) or {}
+                if not isinstance(member_profile, dict):
+                    member_profile = {}
                 sender = str(
-                    mp.get("localDisplayName", mp.get("displayName", "member"))
+                    mp.get("localDisplayName")
+                    or member_profile.get("displayName")
+                    or mp.get("displayName", "member")
                     or "member"
                 )
+                full_name_val = str(
+                    member_profile.get("fullName") or mp.get("fullName", "") or ""
+                )
+                bio_parts = []
+                for _candidate in (
+                    member_profile.get("shortDescr"),
+                    member_profile.get("description"),
+                    mp.get("shortDescr"),
+                    mp.get("description"),
+                ):
+                    if (
+                        isinstance(_candidate, str)
+                        and _candidate.strip()
+                        and _candidate.strip() not in bio_parts
+                    ):
+                        bio_parts.append(_candidate.strip())
+                bio_val = " ".join(bio_parts)
                 upsert_member_presence(
                     group_id,
                     mp.get("memberId") or mp.get("groupMemberId"),
                     sender,
-                    mp.get("fullName", ""),
-                    mp.get("shortDescr", "") or mp.get("description", ""),
+                    full_name_val,
+                    bio_val,
                     mp.get("memberStatus", "") or mp.get("status", ""),
                 )
                 # Read bio/full name to find group links
-                profile_text = f"{sender} {mp.get('fullName', '')} {mp.get('shortDescr', '')} {mp.get('description', '')}"
+                profile_text = f"{sender} {full_name_val} {bio_val}"
                 bio_links = extract_simplex_links(profile_text)
                 for link in bio_links:
                     if save_submitted_link(link, f"bio_scan:{group_id}"):
@@ -10243,7 +10300,7 @@ class CrawlerBot:
         m_type = msg_content.get("type", "")
         text = sanitize(msg_content.get("text", ""))
 
-        chat_item_id = (
+        chat_item_id = _normalize_chat_item_id(
             chat_item.get("chatItemId")
             or chat_item.get("id")
             or chat_item.get("meta", {}).get("itemId")
@@ -10710,7 +10767,7 @@ class CrawlerBot:
                 if cmd_name == "/help":
                     conn = _connect()
                     group_count = conn.execute(
-                        "SELECT COUNT(*) FROM groups WHERE status!='deleted' AND status!='deleted_by_creator' AND duplicate_of_group_id IS NULL AND COALESCE(hidden,0)=0"
+                        f"SELECT COUNT(*) FROM groups g WHERE {_PUBLIC_GROUP_SQL}"
                     ).fetchone()[0]
                     conn.close()
                     await send_message(
@@ -10794,7 +10851,9 @@ class CrawlerBot:
                                 "/source file send failed contact=%s method=%s resp=%s",
                                 contact_id,
                                 method,
-                                json.dumps(file_resp, default=str)[:500]
+                                redact_sensitive_text(
+                                    json.dumps(file_resp, default=str), 300
+                                )
                                 if file_resp
                                 else "none",
                             )
@@ -10852,7 +10911,9 @@ class CrawlerBot:
                                 "/exportdatabase file send failed contact=%s method=%s resp=%s",
                                 contact_id,
                                 method,
-                                json.dumps(file_resp, default=str)[:800]
+                                redact_sensitive_text(
+                                    json.dumps(file_resp, default=str), 300
+                                )
                                 if file_resp
                                 else "none",
                             )
@@ -10973,7 +11034,13 @@ class CrawlerBot:
                         )
                         return
                     # new subscription
-                    query = sanitize(clean_arg, 200)
+                    raw_query = _notify_clean_arg(clean_arg)
+                    if len(raw_query) > MAX_QUERY_LEN:
+                        await send_message(
+                            self.ws, chat_ref, i18n.t(user_lang, "bot.notify_too_long")
+                        )
+                        return
+                    query = sanitize(raw_query, MAX_QUERY_LEN)
                     safe_q, exact, use_regex, _srt, _hd, _nfilters = (
                         _parse_community_search_query(query)
                     )
@@ -10997,36 +11064,35 @@ class CrawlerBot:
                                 ),
                             )
                             return
-                    if len(query) > MAX_QUERY_LEN:
-                        await send_message(
-                            self.ws, chat_ref, i18n.t(user_lang, "bot.notify_too_long")
-                        )
-                        return
                     conn = _connect()
                     try:
-                        existing_subs = conn.execute(
-                            "SELECT COUNT(*) FROM notify_subscriptions WHERE contact_id=?",
-                            (contact_id,),
-                        ).fetchone()[0]
-                        already = conn.execute(
-                            "SELECT 1 FROM notify_subscriptions WHERE contact_id=? AND query=?",
-                            (contact_id, query),
-                        ).fetchone()
-                        if not already and existing_subs >= NOTIFY_MAX_SUBSCRIPTIONS:
-                            await send_message(
-                                self.ws,
-                                chat_ref,
-                                i18n.t(
-                                    user_lang,
-                                    "bot.notify_max_saved",
-                                    max=NOTIFY_MAX_SUBSCRIPTIONS,
-                                ),
+                        with db_layer.transaction(conn):
+                            existing_subs = conn.execute(
+                                "SELECT COUNT(*) FROM notify_subscriptions WHERE contact_id=?",
+                                (contact_id,),
+                            ).fetchone()[0]
+                            already = conn.execute(
+                                "SELECT 1 FROM notify_subscriptions WHERE contact_id=? AND query=?",
+                                (contact_id, query),
+                            ).fetchone()
+                            if (
+                                not already
+                                and existing_subs >= NOTIFY_MAX_SUBSCRIPTIONS
+                            ):
+                                await send_message(
+                                    self.ws,
+                                    chat_ref,
+                                    i18n.t(
+                                        user_lang,
+                                        "bot.notify_max_saved",
+                                        max=NOTIFY_MAX_SUBSCRIPTIONS,
+                                    ),
+                                )
+                                return
+                            cur = conn.execute(
+                                "INSERT OR IGNORE INTO notify_subscriptions (contact_id, query) VALUES (?, ?)",
+                                (contact_id, query),
                             )
-                            return
-                        cur = conn.execute(
-                            "INSERT OR IGNORE INTO notify_subscriptions (contact_id, query) VALUES (?, ?)",
-                            (contact_id, query),
-                        )
                         conn.commit()
                         if cur.rowcount == 1:
                             await send_message(
@@ -11278,7 +11344,7 @@ class CrawlerBot:
                     elif "channels" in _fast_parts or "channel" in _fast_parts:
                         _fast_type = community.COMMUNITY_CHANNEL
                     rows = conn.execute(
-                        "SELECT g.group_id, g.name, g.status, g.group_link_id, COALESCE(g.community_type,'unknown') AS community_type, COALESCE(g.hidden,0) AS hidden, (SELECT COUNT(*) FROM group_votes WHERE group_id=g.group_id AND vote='like') AS likes, (SELECT COUNT(*) FROM group_votes WHERE group_id=g.group_id AND vote='dislike') AS dislikes FROM groups g WHERE g.status NOT IN ('deleted','deleted_by_creator') AND g.duplicate_of_group_id IS NULL AND COALESCE(g.hidden,0)=0 ORDER BY g.name ASC"
+                        f"SELECT g.group_id, g.name, g.status, g.group_link_id, COALESCE(g.community_type,'unknown') AS community_type, COALESCE(g.hidden,0) AS hidden, COALESCE(g.banned,0) AS banned, (SELECT COUNT(*) FROM group_votes WHERE group_id=g.group_id AND vote='like') AS likes, (SELECT COUNT(*) FROM group_votes WHERE group_id=g.group_id AND vote='dislike') AS dislikes FROM groups g WHERE {_PUBLIC_GROUP_SQL} ORDER BY g.name ASC"
                     ).fetchall()
                     conn.close()
 
@@ -11366,7 +11432,7 @@ class CrawlerBot:
                     conn = _connect()
                     # Select non-deleted canonical groups
                     rows = conn.execute(
-                        "SELECT name, status FROM groups WHERE status!='deleted' AND status!='deleted_by_creator' AND duplicate_of_group_id IS NULL ORDER BY name ASC LIMIT 1000"
+                        f"SELECT name, status FROM groups g WHERE {_PUBLIC_GROUP_SQL} ORDER BY g.name ASC LIMIT 1000"
                     ).fetchall()
                     conn.close()
                     if rows:
@@ -11623,14 +11689,31 @@ class CrawlerBot:
                             "SELECT group_id, name, full_name, status, member_count, "
                             "COALESCE(member_count_known,0) AS member_count_known, "
                             "COALESCE(community_type,'unknown') AS community_type, "
-                            "duplicate_of_group_id FROM groups WHERE group_id=?"
+                            "duplicate_of_group_id, COALESCE(hidden,0) AS hidden, "
+                            "COALESCE(banned,0) AS banned FROM groups WHERE group_id=?"
                         )
                         canon_row = conn.execute(
                             _sel_group, (found_group_id,)
                         ).fetchone()
-                        if canon_row and canon_row["duplicate_of_group_id"]:
-                            canon_id = canon_row["duplicate_of_group_id"]
-                            canon_row = conn.execute(_sel_group, (canon_id,)).fetchone()
+                        seen_gids: set[int] = set()
+                        for _ in range(8):
+                            if (
+                                not canon_row
+                                or not canon_row["duplicate_of_group_id"]
+                                or int(canon_row["group_id"]) in seen_gids
+                            ):
+                                break
+                            seen_gids.add(int(canon_row["group_id"]))
+                            canon_row = conn.execute(
+                                _sel_group, (canon_row["duplicate_of_group_id"],)
+                            ).fetchone()
+                        if canon_row and (
+                            canon_row["status"]
+                            in ("deleted", "deleted_by_creator", "dont_join")
+                            or int(canon_row["hidden"] or 0)
+                            or int(canon_row["banned"] or 0)
+                        ):
+                            canon_row = None
                         if canon_row:
                             gid = canon_row["group_id"]
                             gname = canon_row["name"] or "Unknown"
@@ -11853,8 +11936,8 @@ class CrawlerBot:
                         chat_ref,
                         i18n.t(user_lang, "bot.declinerank"),
                     )
-                elif text.startswith("/setnamerank"):
-                    name_arg = text[len("/setnamerank") :].strip()
+                elif cmd_name == "/setnamerank":
+                    name_arg = arg.strip()
                     name_arg = "".join(
                         ch for ch in name_arg if ord(ch) >= 0x20 and ord(ch) != 0x7F
                     )
@@ -11900,22 +11983,28 @@ class CrawlerBot:
                               'contact:' || c.contact_id,
                               'scrape_contact:' || c.contact_id
                           )
+                        LEFT JOIN groups g ON g.group_id = s.group_id
                         WHERE c.accept_rank = 1
                           AND COALESCE(NULLIF(c.rank_name, ''), c.display_name, '') != ''
                           AND s.status NOT IN (
                               'failed','failed_server','failed_quota',
                               'failed_channel','channel_ignored','error'
                           )
+                          AND COALESCE(g.hidden,0)=0
+                          AND COALESCE(g.banned,0)=0
+                          AND COALESCE(g.status,'') NOT IN ('deleted','deleted_by_creator','dont_join')
                         ORDER BY c.contact_id, s.id
                         """
                     ).fetchall()
-                    counts: dict[str, int] = {}
+                    counts: dict[int, int] = {}
+                    names: dict[int, str] = {}
                     restricted_cache: dict[tuple[str, int], bool] = {}
                     try:
                         for cr in candidate_rows:
                             name = (cr["name"] or "").strip()
                             if not name:
                                 continue
+                            cid_key = int(cr["contact_id"])
                             lnk = cr["link"] or ""
                             gid_raw = cr["group_id"]
                             try:
@@ -11929,10 +12018,14 @@ class CrawlerBot:
                                 )
                             if restricted_cache[cache_key]:
                                 continue
-                            counts[name] = counts.get(name, 0) + 1
+                            names[cid_key] = name
+                            counts[cid_key] = counts.get(cid_key, 0) + 1
                     finally:
                         conn.close()
-                    ranked = sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))[:10]
+                    ranked = sorted(
+                        ((names[cid_key], count) for cid_key, count in counts.items()),
+                        key=lambda kv: (-kv[1], kv[0]),
+                    )[:10]
                     if ranked:
                         out = [i18n.t(user_lang, "bot.rank_header")]
                         for idx, (name, count) in enumerate(ranked, 1):
@@ -11953,7 +12046,7 @@ class CrawlerBot:
                             i18n.t(user_lang, "bot.rank_empty"),
                         )
                 elif cmd_name == "/osint":
-                    if not OSINT_ENABLED:
+                    if not MEMBER_INDEX_ENABLED:
                         await send_message(
                             self.ws,
                             chat_ref,
@@ -12002,8 +12095,8 @@ class CrawlerBot:
                             FROM member_presence mp
                             LEFT JOIN groups g ON g.group_id = mp.group_id
                             LEFT JOIN groups cg ON cg.group_id = COALESCE(g.duplicate_of_group_id, g.group_id)
-                            WHERE COALESCE(mp.display_name,'') LIKE ? ESCAPE '\\'
-                              AND COALESCE(cg.status, g.status, '') NOT IN ('deleted','deleted_by_creator')
+                            WHERE lower(COALESCE(mp.display_name,'')) LIKE lower(?) ESCAPE '\\'
+                              AND COALESCE(cg.status, g.status, '') NOT IN ('deleted','deleted_by_creator','dont_join')
                               AND COALESCE(cg.hidden, g.hidden, 0)=0
                               AND COALESCE(cg.banned, g.banned, 0)=0
                             ORDER BY datetime(mp.last_seen) DESC, mp.id DESC
@@ -12051,7 +12144,7 @@ class CrawlerBot:
                                 int(r["group_id"])
                                 for r in conn.execute(
                                     "SELECT group_id FROM groups WHERE COALESCE(hidden,0)=1 "
-                                    "OR COALESCE(banned,0)=1 OR status IN ('deleted','deleted_by_creator')"
+                                    "OR COALESCE(banned,0)=1 OR status IN ('deleted','deleted_by_creator','dont_join')"
                                 ).fetchall()
                             }
                             if _blocked_gids:
@@ -12303,7 +12396,7 @@ class CrawlerBot:
                                     await send_message(self.ws, chat_ref, block)
                                 await asyncio.sleep(0.35)
 
-                elif not text.startswith("/add"):
+                elif cmd_name != "/add":
                     await send_message(
                         self.ws,
                         chat_ref,
@@ -12350,28 +12443,13 @@ class CrawlerBot:
                     await send_message(self.ws, chat_ref, msg)
             else:
                 # Extract -filterresults flag if present
-                filter_b = False
-                text_clean = text
-                if re.search(r"(^|\s)-+filterresults(\s|$)", text, flags=re.IGNORECASE):
-                    filter_b = True
-                    text_clean = re.sub(
-                        r"(^|\s)-+filterresults(\s|$)",
-                        " ",
-                        text,
-                        flags=re.IGNORECASE,
-                    ).strip()
+                text_clean, filter_b = _remove_search_flag_outside_quotes(
+                    text, r"(^|\s)-+filterresults(?=\s|$)\s*"
+                )
                 # NOTE: -hidedead flag — hide groups with no working link
-                hide_dead_b = False
-                if re.search(
-                    r"(^|\s)-+hidedead(\s|$)", text_clean, flags=re.IGNORECASE
-                ):
-                    hide_dead_b = True
-                    text_clean = re.sub(
-                        r"(^|\s)-+hidedead(\s|$)",
-                        " ",
-                        text_clean,
-                        flags=re.IGNORECASE,
-                    ).strip()
+                text_clean, hide_dead_b = _remove_search_flag_outside_quotes(
+                    text_clean, r"(^|\s)-+hidedead(?=\s|$)\s*"
+                )
 
                 # Prevent looping on our own responses or system errors
                 bot_prefixes = (
@@ -14159,7 +14237,7 @@ class CrawlerBot:
                     banned_match = conn_ban.execute(
                         """
                             SELECT group_id FROM groups
-                            WHERE COALESCE(banned,0)=1
+                            WHERE (COALESCE(banned,0)=1 OR status='dont_join')
                               AND (
                                 (group_link_id = ? AND group_link_id != '')
                                 OR (link = ? AND link != '')

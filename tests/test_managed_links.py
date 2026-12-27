@@ -289,6 +289,70 @@ class ManagedLinkTests(unittest.TestCase):
         self.assertEqual(changed, 2)
         self.assertFalse(managed_links.validate_search_authorized(conn, 20))
 
+    def test_group_withdrawal_clears_contributor_consent(self):
+        """Re-authorizing a group never resurrects withdrawn contributor consent."""
+        conn = make_conn()
+        conn.execute(
+            "INSERT INTO groups (group_id, community_type, member_role, status) "
+            "VALUES (30, 'channel', 'admin', 'joined')"
+        )
+        managed_links.set_group_publication_authorization(conn, "scraper", 30, True)
+        link = managed_links.record_group_link(
+            conn,
+            "scraper",
+            30,
+            {
+                "full_link": "simplex:/contact#/?g=chan30",
+                "short_link": "https://smp.example/c#chan30",
+                "link_id": "glchan30",
+                "accept_member_role": "member",
+            },
+            community_type="channel",
+            expected_join_role="contributor",
+            contributor_publication_authorized=True,
+        )
+        self.assertTrue(link["contributor_publication_authorized"])
+        self.assertTrue(managed_links.validate_search_authorized(conn, 30))
+        managed_links.set_group_publication_authorization(conn, "scraper", 30, False)
+        row = conn.execute(
+            "SELECT publication_authorized, contributor_publication_authorized "
+            "FROM managed_links WHERE id=?",
+            (int(link["id"]),),
+        ).fetchone()
+        self.assertEqual(int(row["publication_authorized"]), 0)
+        self.assertEqual(int(row["contributor_publication_authorized"]), 0)
+        managed_links.set_group_publication_authorization(conn, "scraper", 30, True)
+        self.assertFalse(managed_links.validate_search_authorized(conn, 30))
+        managed_links.set_link_publication_authorization(
+            conn, int(link["id"]), True, contributor_publication_authorized=True
+        )
+        self.assertTrue(managed_links.validate_search_authorized(conn, 30))
+
+    def test_discovered_links_require_valid_format_and_stay_unpublished(self):
+        """Invalid discovered links are dropped; group authorization never publishes them."""
+        conn = make_conn()
+        conn.execute(
+            "INSERT INTO groups (group_id, community_type, member_role, status) "
+            "VALUES (40, 'channel', 'admin', 'joined')"
+        )
+        self.assertIsNone(
+            managed_links.record_discovered_link(conn, "not-a-simplex-link")
+        )
+        discovered = managed_links.record_discovered_link(
+            conn,
+            "https://smp.example/c#abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG",
+            group_id=40,
+            source="contact:1",
+        )
+        self.assertIsNotNone(discovered)
+        managed_links.set_group_publication_authorization(conn, "scraper", 40, True)
+        row = conn.execute(
+            "SELECT publication_authorized FROM managed_links WHERE id=?",
+            (int(discovered["id"]),),
+        ).fetchone()
+        self.assertEqual(int(row["publication_authorized"]), 0)
+        self.assertFalse(managed_links.validate_search_authorized(conn, 40))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -31,6 +31,15 @@ class LinkUtilsTests(unittest.TestCase):
         self.assertEqual(
             lu.canonicalize_link_for_storage("https://smp.example/g#abc'd"), ""
         )
+        self.assertEqual(
+            lu.canonicalize_link_for_storage("https://smp.example/g#abc\ndef"), ""
+        )
+        self.assertEqual(
+            lu.canonicalize_link_for_storage("https://smp.example/g#abc\tdef"), ""
+        )
+        self.assertEqual(
+            lu.canonicalize_link_for_storage("https://smp.example/g#abc\rdef"), ""
+        )
 
     def test_group_link_id_extraction(self):
         """groupLinkId extraction works for encoded and raw JSON forms."""

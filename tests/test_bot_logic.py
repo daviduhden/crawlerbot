@@ -90,8 +90,69 @@ class BotLogicTests(unittest.TestCase):
     def test_search_regex_is_safe(self):
         """Pathological regexes are rejected while simple patterns still match."""
         row = {"name": "aaaa", "full_name": "", "description": "", "short_descr": ""}
+        import security_utils
+
+        with self.assertRaises(security_utils.UnsafeRegexError):
+            security_utils.compile_safe_regex(r"(a+)+$")
         self.assertFalse(bot._row_matches_search(row, r"(a+)+$", None, True))
         self.assertTrue(bot._row_matches_search(row, r"a+", None, True))
+
+    def test_simplex_protocol_public_group_id_uses_public_group_profile(self):
+        """Protocol publicGroupId comes from groupProfile.publicGroup, not groupKeys."""
+        profile = {"publicGroup": {"publicGroupId": "public-group-1"}}
+        self.assertEqual(
+            bot._simplex_protocol_public_group_id(
+                {"groupId": 1, "groupProfile": profile}, profile
+            ),
+            "public-group-1",
+        )
+        self.assertEqual(
+            bot._simplex_protocol_public_group_id({"groupProfile": profile}),
+            "public-group-1",
+        )
+        self.assertEqual(bot._simplex_protocol_public_group_id({}, {}), "")
+
+    def test_banned_and_dont_join_groups_are_not_publicly_visible(self):
+        """Visibility SQL excludes banned/dont_join/hidden/deleted/duplicates."""
+        test_ids = tuple(range(880901, 880908))
+        conn = bot._connect()
+        try:
+            conn.execute(
+                "DELETE FROM groups WHERE group_id IN (?,?,?,?,?,?,?)", test_ids
+            )
+            rows_to_insert = [
+                (880901, "Banned public test", "joined", 1, 0, "group", None),
+                (880902, "Dontjoin public test", "dont_join", 0, 0, "group", None),
+                (880903, "Hidden public test", "joined", 0, 1, "group", None),
+                (880904, "Deleted public test", "deleted", 0, 0, "group", None),
+                (
+                    880905,
+                    "Creator deleted public test",
+                    "deleted_by_creator",
+                    0,
+                    0,
+                    "group",
+                    None,
+                ),
+                (880906, "Duplicate public test", "joined", 0, 0, "group", 880907),
+                (880907, "Visible public test", "joined", 0, 0, "group", None),
+            ]
+            for gid, name, status, banned, hidden, ctype, dup in rows_to_insert:
+                conn.execute(
+                    "INSERT INTO groups (group_id, name, status, banned, hidden, "
+                    "community_type, duplicate_of_group_id) VALUES (?,?,?,?,?,?,?)",
+                    (gid, name, status, banned, hidden, ctype, dup),
+                )
+            conn.commit()
+            rows, _total = bot.search_groups("public test", limit=50)
+            ids = {int(r["group_id"]) for r in rows}
+            self.assertEqual(ids & set(test_ids), {880907})
+        finally:
+            conn.execute(
+                "DELETE FROM groups WHERE group_id IN (?,?,?,?,?,?,?)", test_ids
+            )
+            conn.commit()
+            conn.close()
 
     def test_permanent_error_classification(self):
         """Permanent SimpleX failures are distinguished from transient errors."""

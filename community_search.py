@@ -17,58 +17,76 @@ def _sanitize_query(text: str) -> str:
     return (text or "").replace("\x00", "")[:MAX_QUERY_LEN]
 
 
-def parse_search_query(query: str):
+def _remove_flag_outside_quotes(query: str, pattern: str) -> tuple[str, bool]:
+    """Remove a standalone flag outside quoted phrases and collapse its spacing."""
+    matched = False
+    combined = re.compile(r'"[^"]*"|' + pattern, flags=re.IGNORECASE)
+
+    def replace(match: re.Match[str]) -> str:
+        nonlocal matched
+        text = match.group(0)
+        if text.startswith('"'):
+            return text
+        matched = True
+        return " "
+
+    return combined.sub(replace, query).strip(), matched
+
+
+def _has_boolean_operators(query: str) -> bool:
+    return any(
+        kind in ("AND", "OR", "NOT", "(", ")")
+        for kind, _value in boolean_tokenize(query)
+    )
+
+
+def _has_explicit_operators(query: str) -> bool:
+    return bool(re.search(r"(^|\s)(?:AND|OR|NOT)(?=\s|$)", query))
+
+
+def parse_search_query(query: str, *, support_flags: bool = True):
     safe_q = _sanitize_query(query).strip()
     sort = "recent"
-    for flag, sname in (
-        ("-members", "members"),
-        ("-popular", "popular"),
-        ("-name", "name"),
-    ):
-        if re.search(
-            r"(^|\s)" + re.escape(flag) + r"(\s|$)", safe_q, flags=re.IGNORECASE
+    if support_flags:
+        for flag, sname in (
+            ("-members", "members"),
+            ("-popular", "popular"),
+            ("-name", "name"),
         ):
-            sort = sname
-            safe_q = re.sub(
-                r"(^|\s)" + re.escape(flag) + r"(\s|$)",
-                " ",
-                safe_q,
-                flags=re.IGNORECASE,
-            ).strip()
+            updated, matched = _remove_flag_outside_quotes(
+                safe_q, r"(^|\s+)" + re.escape(flag) + r"(?=\s|$)\s*"
+            )
+            if matched:
+                sort = sname
+                safe_q = updated.strip()
     use_regex = False
-    if re.search(r"(^|\s)-+regex(\s|$)", safe_q, flags=re.IGNORECASE):
+    updated, matched = _remove_flag_outside_quotes(safe_q, r"(^|\s+)-+regex(?=\s|$)\s*")
+    if matched:
         use_regex = True
-        safe_q = re.sub(
-            r"(^|\s)-+regex(\s|$)", " ", safe_q, flags=re.IGNORECASE
-        ).strip()
+        safe_q = updated.strip()
     # NOTE: -hidedead flag — hide groups with no working link
     # (no submitted_links with status='connected').
-    # Same parsing pattern as -regex and -filterresults.
     hide_dead = False
-    if re.search(r"(^|\s)-+hidedead(\s|$)", safe_q, flags=re.IGNORECASE):
-        hide_dead = True
-        safe_q = re.sub(
-            r"(^|\s)-+hidedead(\s|$)", " ", safe_q, flags=re.IGNORECASE
-        ).strip()
-    # NOTE: quoted phrases are extracted into exact
-    # ONLY when there are no AND/OR/NOT operators. With operators the
-    # quotes stay in safe_q and the boolean evaluator handles them
-    # per term (before, "phrase" AND x only matched "phrase").
+    if support_flags:
+        updated, matched = _remove_flag_outside_quotes(
+            safe_q, r"(^|\s+)-+hidedead(?=\s|$)\s*"
+        )
+        if matched:
+            hide_dead = True
+            safe_q = updated.strip()
+    # A single fully quoted query keeps the legacy exact-phrase fast path.
+    # Any other query retains quotes so the boolean tokenizer treats each
+    # quoted phrase as its own atomic term combined with adjacent terms.
     exact = None
-    _has_bool = (" AND " in safe_q) or (" OR " in safe_q) or (" NOT " in safe_q)
     if (
-        not _has_bool
-        and len(safe_q) >= 2
+        len(safe_q) >= 2
         and safe_q.startswith('"')
         and safe_q.endswith('"')
+        and safe_q.count('"') == 2
+        and not _has_boolean_operators(safe_q)
     ):
         exact = _sanitize_query(safe_q[1:-1].strip())
         safe_q = ""
-    elif not _has_bool:
-        m = re.search(r'"([^"]+)"', safe_q)
-        if m:
-            exact = _sanitize_query(m.group(1).strip())
-            safe_q = re.sub(r'"[^"]+"', " ", safe_q).strip()
     return safe_q, exact, use_regex, sort, hide_dead
 
 
@@ -99,28 +117,26 @@ def row_matches_search(r, raw_q: str, exact: str | None, use_regex: bool) -> boo
     )
     # NOTE: use NFKD normalization so Unicode fancy text matches ASCII search
     hay_norm = normalize_search_text(hay)
-    has_and = " AND " in raw_q
-    has_or = " OR " in raw_q
-    has_not = " NOT " in raw_q
-    has_parens = "(" in raw_q or ")" in raw_q
+    has_boolean = _has_boolean_operators(raw_q) or '"' in raw_q
     if use_regex:
-        # NOTE: regex + AND/OR/NOT/parentheses together (before, with
-        # -regex the operators were literal text and were ignored).
-        # With operators every term is a regex (re.I, raw haystack,
-        # like the old mode); without operators the whole query stays ONE
-        # regex, exactly as before.
-        if has_and or has_or or has_not or has_parens:
-            return eval_boolean_search(raw_q, hay_norm, hay_raw=hay, use_regex=True)
-        return safe_regex_search(exact or raw_q or ".*", hay, re.IGNORECASE)
+        # Regex parentheses belong to the pattern unless explicit whitespace-
+        # delimited boolean operators or quotes are present; normalize both
+        # haystack and pattern with NFKD (preserving escapes/case).
+        if _has_explicit_operators(raw_q) or '"' in raw_q:
+            return eval_boolean_search(
+                raw_q, hay_norm, hay_raw=hay_norm, use_regex=True
+            )
+        pattern = unicodedata.normalize("NFKD", exact or raw_q or ".*")
+        return safe_regex_search(pattern, hay_norm, re.IGNORECASE)
     if exact:
         return normalize_search_text(exact) in hay_norm
     if not raw_q:
         return True
-    # Support uppercase AND/OR/NOT and parenthesized groups with precedence
-    # NOT > AND > OR. Grouping lets queries like
-    # "(monero OR bitcoin) AND type:channel" work after filter extraction.
+    # Support AND/OR/NOT and parenthesized groups with precedence NOT > AND >
+    # OR. Grouping lets queries like "(monero OR bitcoin) AND type:channel"
+    # work after filter extraction.
     raw_q_norm = normalize_search_text(raw_q)
-    if has_and or has_or or has_not or has_parens:
+    if has_boolean:
         return eval_boolean_search(raw_q, hay_norm)
     # Simple substring match (existing behavior)
     return raw_q_norm in hay_norm
@@ -132,7 +148,7 @@ def boolean_tokenize(query: str) -> list[tuple[str, str]]:
     Operators are exact uppercase AND/OR/NOT; quoted phrases stay one term;
     adjacent non-operator words form one substring term (legacy behavior).
     """
-    tokens: list[tuple[str, str]] = []
+    raw_tokens: list[tuple[str, str, bool]] = []
     i = 0
     n = len(query or "")
     while i < n:
@@ -141,7 +157,7 @@ def boolean_tokenize(query: str) -> list[tuple[str, str]]:
             i += 1
             continue
         if ch in "()":
-            tokens.append((ch, ""))
+            raw_tokens.append((ch, "", False))
             i += 1
             continue
         if ch == '"':
@@ -152,7 +168,7 @@ def boolean_tokenize(query: str) -> list[tuple[str, str]]:
             else:
                 term = query[i + 1 : end]
                 i = end + 1
-            tokens.append(("TERM", term))
+            raw_tokens.append(("TERM", term, True))
             continue
         j = i
         while j < n and not query[j].isspace() and query[j] not in '()"':
@@ -160,18 +176,28 @@ def boolean_tokenize(query: str) -> list[tuple[str, str]]:
         word = query[i:j]
         i = j
         if word in ("AND", "OR", "NOT"):
-            tokens.append((word, ""))
+            raw_tokens.append((word, "", False))
         else:
-            tokens.append(("TERM", word))
+            raw_tokens.append(("TERM", word, False))
     merged: list[tuple[str, str]] = []
-    for kind, value in tokens:
+    merged_quoted: list[bool] = []
+    for kind, value, was_quoted in raw_tokens:
         if kind == "TERM":
-            if merged and merged[-1][0] == "TERM":
+            if (
+                value
+                and merged
+                and merged[-1][0] == "TERM"
+                and not was_quoted
+                and not merged_quoted[-1]
+            ):
                 merged[-1] = ("TERM", (merged[-1][1] + " " + value).strip())
+                merged_quoted[-1] = False
             elif value:
                 merged.append(("TERM", value))
+                merged_quoted.append(was_quoted)
         else:
             merged.append((kind, value))
+            merged_quoted.append(False)
     return merged
 
 
@@ -202,14 +228,18 @@ def eval_boolean_search(
         return False
     pos = 0
     depth = 0
+    failed = False
 
     def parse_primary() -> bool:
-        nonlocal pos, depth
+        nonlocal pos, depth, failed
         if pos >= len(tokens):
+            failed = True
             return False
         kind, value = tokens[pos]
         if kind == "(":
             if depth >= 32:
+                pos = len(tokens)
+                failed = True
                 return False
             depth += 1
             pos += 1
@@ -218,17 +248,22 @@ def eval_boolean_search(
                 pos += 1
             else:
                 result = False
+                failed = True
             depth -= 1
             return result
         if kind == "TERM":
             pos += 1
             return term_matches(value, hay_norm, hay_raw, use_regex)
+        failed = True
         return False
 
     def parse_not() -> bool:
-        nonlocal pos
+        nonlocal pos, failed
         if pos < len(tokens) and tokens[pos][0] == "NOT":
             pos += 1
+            if pos >= len(tokens) or tokens[pos][0] in ("AND", "OR", ")"):
+                failed = True
+                return False
             return not parse_not()
         return parse_primary()
 
@@ -258,7 +293,7 @@ def eval_boolean_search(
         return left
 
     result = parse_or()
-    return bool(result and pos == len(tokens))
+    return bool(result and not failed and pos == len(tokens))
 
 
 def term_matches(
@@ -273,7 +308,10 @@ def term_matches(
     if not term:
         return True
     if use_regex:
+        pattern = unicodedata.normalize("NFKD", term)
         return safe_regex_search(
-            term, hay_raw if hay_raw is not None else hay_norm, re.IGNORECASE
+            pattern,
+            hay_raw if hay_raw is not None else hay_norm,
+            re.IGNORECASE,
         )
     return normalize_search_text(term) in hay_norm
