@@ -89,13 +89,13 @@ Usage:
   not safe for concurrent local updates), and does not build/restart. It checks
   manifest structure/pin compatibility only, not full source integrity or the
   CI matrix. Branch overrides are validated Git branch names.
-- `--build`: stops bots, builds CLI images from current pinned locks and
-  force-recreates only the CLI containers while preserving
-  PostgreSQL/bind-mounted data (requires `podman-compose`); starts bots
-  afterward per netns rules. If recreation fails after bots stop, bots can
-  remain stopped until manually restarted. Preserve `SIMPLEX_CLIENT_BACKEND`
-  and profile/backend envs for PostgreSQL rebuilds. `--update --build`
-  combines both.
+- `--build`: builds CLI images from current pinned locks, stops both bots,
+  force-recreates only the CLI containers while preserving PostgreSQL and
+  bind-mounted data (accepts `podman-compose` or `podman compose`), waits for
+  ports, then starts bots per netns rules. If recreation fails after bots stop,
+  bots can remain stopped until manually restarted. Preserve
+  `SIMPLEX_CLIENT_BACKEND` and profile/backend envs for PostgreSQL rebuilds.
+  `--update --build` combines both.
 - `--help`/`-h` prints usage. Never uses floating `master` commits in builds;
   the pinned toolchain line is GHC 9.14.2 / Cabal 3.16.1.0.
 
@@ -151,14 +151,27 @@ PID 1 entrypoint/supervisor for the SimpleX CLI containers (`simplex-cli` and
 client backend marker matches the selected `SIMPLEX_DB_BACKEND` (SQLite default
 or PostgreSQL), waits for the Tor SOCKS port before starting `simplex-chat`
 (fail-closed; PostgreSQL TCP is also waited on in PostgreSQL mode), supervises
-and respawns `simplex-chat`, forwards SIGTERM gracefully, and writes zombie
-restart flags when needed. It never creates schemas/identities or modifies,
+and respawns `simplex-chat`, forwards SIGTERM gracefully, and checks/removes
+bot-written zombie restart flags and restarts `simplex-chat` when triggered. It never creates schemas/identities or modifies,
 deletes or checkpoints SimpleX SQLite databases/WAL/SHM/journal files; the
 legacy `CLEAN_CLI_SENT_ON_START` variable is ignored with a warning. Known
 caveats: Tor/PostgreSQL readiness checks are TCP probes (not SOCKS bootstrap
 or authenticated DB queries), Tor-loss detection requires consecutive checks
 (~20 s), and `--host-mode public` needs validation against the pinned CLI to
 ensure its WS listener remains loopback-bound/isolated.
+
+### `scrape_external_crawler.py`
+
+One-shot helper that connects to the local SimpleX CLI WebSocket, sends `/all`
+to an external crawler/directory bot contact, follows `Next page:` pagination
+and queues extracted group/channel links through the bot submission path. It
+validates loopback WebSocket URLs only, filters items to the requested contact,
+and treats remote text as untrusted (only normalized pagination commands and
+extracted links affect state). Options: required `--contact-id`, `--ws-url`
+(default `ws://127.0.0.1:5225`), `--page-size` 1–50 default 10, `--max-pages`
+0–10,000 default 0 (unlimited), `--idle-done-seconds` 5–3,600 default 90 and
+`--source` (accepted for compatibility; saved source tag currently uses the
+contact id). It is not part of the default Compose stack.
 
 ### `migrate_sqlite_to_pg.py`
 
@@ -197,9 +210,10 @@ Python helper for pinned SimpleX revision resolution/validation; subcommands:
   directory. Options: `--chat-lock`, `--mq-lock`, `--chat-branch`,
   `--mq-branch`, `--chat-commit`, `--mq-commit`, `--snapshot-date`,
   `--output-dir` (required), `--github-output`, `--summary`. Checks
-  immutable 40-hex commits, deepens/resolves HEADs, validates that
-  simplex-chat `cabal.project` pins simplexmq, records SHA-256 hashes of
-  upstream build files and writes candidate manifests.
+  immutable 40-hex commits, resolves branch heads via `git ls-remote` or uses
+  supplied 40-hex commits, validates that simplex-chat `cabal.project` pins
+  simplexmq, records SHA-256 hashes of upstream build files and writes
+  candidate manifests.
 - `apply`: apply candidate lock files into `sources/` with restore-on-
   exception rollback (not fully crash-atomic). Options:
   `--candidate-dir` (required), `--chat-lock`, `--mq-lock`,
@@ -219,13 +233,14 @@ Python helper for pinned SimpleX revision resolution/validation; subcommands:
 ### `verify-sources.py`
 
 Positional arguments: `chat_lock`, `cabal_project`,
-`expected_simplexmq_commit`. Optional `--mq-lock` plus `--chat-cabal`,
-`--mq-project`, `--mq-cabal` (all four together enable full integrity
-verification of lock consistency and SHA-256 build-file fingerprints). Checks
-that simplex-chat's lock declares the expected simplexmq commit, that
-`cabal.project`'s source-repository-package stanza pins exactly that commit, and
-when full flags are supplied verifies the recorded hashes. Exit codes: `2`
-usage error, `1` missing/mismatched/invalid pin or digest, `0` OK.
+`expected_simplexmq_commit`. Checks that simplex-chat's lock declares the
+expected simplexmq commit, that `cabal.project`'s source-repository-package
+stanza pins exactly that commit, and always verifies the recorded
+`cabal.project` SHA-256 digest against the chat lock. Optional `--mq-lock`
+plus `--chat-cabal`, `--mq-project`, `--mq-cabal` (all four together) enable
+full integrity verification, adding lock consistency plus the remaining three
+upstream build-file digests. Exit codes: `2` usage error, `1`
+missing/mismatched/invalid pin or digest, `0` OK.
 
 ### `prepare-simplex-source.sh`
 
@@ -245,7 +260,9 @@ rejects `.rej`/`.orig` artifacts and patched fingerprinted build files
 object hash, `index_sha256`, per-patch/`patch_series_sha256` and submodule
 commit/path entries), and installs the prepared tree only after all checks
 pass, restoring a previous target on normal failure (tree+metadata
-installation is not fully crash-atomic). `--help` prints usage.
+installation is not fully crash-atomic). The normal invocation requires the
+four positional arguments; `--help` alone currently prints usage and exits `2`
+because the argument-count check runs first.
 
 ### `build-simplex-source.sh`
 

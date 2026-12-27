@@ -134,14 +134,14 @@ Both require GHC 9.14.2 and Cabal 3.16.1.0 from the pinned GHCup metadata. See
 | `REVIEW_INTRO_TEXT` | built-in text | Intro message template; `{bot_link}` is substituted |
 | `SCRAPE_ONLY_CONTACT_IDS` | unset | Comma-separated contact IDs always treated as silent external crawlers |
 | `EXPORT_RATE_LIMIT_DAYS` | `7` | Per-contact `/exportdatabase` interval in days (0–365; 0 disables the interval; also gated by `RATE_LIMITS_ENABLED`) |
-| `EXPORT_MAX_GROUPS` | `5000` | Maximum groups in a public export (1–100000) |
+| `EXPORT_MAX_GROUPS` | `5000` | Maximum communities in the bot `/exportdatabase` file (1–100000). The dashboard `GET /api/exportdatabase` endpoint currently hardcodes a 5000 row limit and does not read this variable. |
 | `EXPORT_MAX_AGE_HOURS` | `24` | Age after which temporary export/source/OSINT-send files are intended to be pruned (1–8760). Known default-Compose limitation: cleanup runs in the scraper prune worker while frontend writes to the shared exports directory, so frontend temp files may not age out; see [privacy known gaps](../security/privacy.md#known-data-retention-gaps). |
 | `EXPORT_DIR` | `/app/shared-exports` | Export file directory; Compose frontend sets `/app/shared-exports` |
 | `AVATAR_DIR` | sibling of DB (`/app/data/avatars`) | Contact avatar storage directory |
 | `SOURCE_ARCHIVE_MAX_BYTES` | `8388608` (8 MiB) | Maximum `/source` GitHub archive download size (1048576–16777216) |
 | `SOURCE_ARCHIVE_CACHE_SECONDS` | `3600` | Cache lifetime for the fetched `/source` ZIP (0–2592000) |
 | `SOURCE_COOLDOWN_SECONDS` | `3600` | Per-contact `/source` cooldown (0–2592000; 0 disables) |
-| `CAPTCHA_ANSWER_FLAG_DIR` | `/app/data/captcha_answers` | Directory polled by the bot for captcha answer flag JSON files. Known mismatch: `web_ui.py` hardcodes `<BOT_DB_PATH dir>/captcha_answers` and ignores this variable, so override it only if the web writer path is aligned too. |
+| `CAPTCHA_ANSWER_FLAG_DIR` | sibling of `BOT_DB_PATH` (`/app/data/captcha_answers`) | Directory polled by the bot for captcha answer flag JSON files. Known mismatch: `web_ui.py` hardcodes `<BOT_DB_PATH dir>/captcha_answers` and ignores this variable, so override it only if the web writer path is aligned too. |
 | `MAINTENANCE_MODE_FILE` | sibling of DB (`/app/data/maintenance_mode.enabled`) | Runtime flag file for the global maintenance notice |
 | `MAINTENANCE_NOTICE_TEXT` | built-in notice | Text shown for global maintenance mode |
 | `DM_MAINTENANCE_MODE_FILE` | sibling of DB (`/app/data/dm_maintenance_mode.enabled`) | Runtime flag file for silent DM maintenance mode |

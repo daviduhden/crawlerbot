@@ -58,6 +58,13 @@ the main bot schema has not been created yet. In PostgreSQL mode it runs
 column validator; the migration tool also does not call it. The validator runs
 at bot init (SQLite/PostgreSQL) and in PostgreSQL integration tests.
 
+SQLite `bot.py` also creates the FTS5 virtual table `groups_fts` (`name`,
+`full_name`, `description`, `link`, content=`groups`) with `groups_ai`,
+`groups_ad` and `groups_au` triggers to keep it synchronized; current search
+still scans rows in Python, so this table is maintained legacy schema state
+rather than the active search path. PostgreSQL has no corresponding FTS table
+or triggers.
+
 ### Core legacy SQLite tables
 
 Table purposes (PostgreSQL migration `001` defines the corresponding schema;
@@ -82,7 +89,7 @@ SQLite columns match the compatibility contract):
   moderation fields, opt-in leaderboard (`accept_rank`, `rank_name`),
   closed/ignored flags, `image_file`, `rate_limit_exempt`, `language`.
 - `outbox` — outbound reply/broadcast queue rows (`target_ref`, text, status,
-  created/error timestamps, `broadcast_id`).
+  `created_at`, `last_error`, `broadcast_id`).
 - `notify_subscriptions`, `notify_sent`, `notify_outbox` — saved searches,
   per-contact/cluster dedupe marks and pending notification deliveries.
 - `group_activity` — lightweight activity/analytics entries (`group_id`,
@@ -149,7 +156,7 @@ PostgreSQL uses versioned SQL files in `migrations/postgres/`, applied by
 | `003_sqlite_compat_functions.sql` | Defines crawlerbot-database-only compatibility functions `crawler_ts_format()`, SQLite-style `datetime(v)`/`datetime(v, modifier)` and `strftime(fmt, v)` (only `'%s'` supported; naive text treated as UTC; malformed input raises cast error rather than NULL). These keep legacy UTC TEXT timestamp queries working on PostgreSQL. |
 | `004_managed_link_actions.sql` | Creates `managed_link_actions` (allowlisted action enum initially `refresh_address`, `create_address`, `rotate_address`, `revoke_address`, `check_group_link`, `create_group_link`, `revoke_group_link`, `refresh_group_permissions`; component/status checks; timestamps, attempts, result, last_error; pending index) and `managed_group_publications` (`component`+`group_id` PK, `publication_authorized` default 0, `authorized_at`, `updated_at`) — explicit operator authorization separate from link existence. |
 | `005_community_links_and_roles.sql` | Adds generalized community/role/provenance metadata: `groups.community_type` (default `unknown`) and `member_count_known`; `managed_links.community_type`, `join_role`, `provenance` (`managed` default), `is_managed`, `verification_state`, `availability_state`, `contributor_publication_authorized`, `public_evidence`; `managed_link_actions.join_role` and `contributor_publication_authorized`. Drops the old unique active-group index (application logic enforces one active managed link per identity/community while allowing multiple observed/discovered rows), creates `idx_managed_links_group_active`, `idx_managed_links_public` and `idx_groups_community_type`, and extends the action CHECK constraint with `set_group_link_role` and `rotate_group_link`. |
-| `006_performance_indexes.sql` | Creates composite performance indexes `idx_messages_group_id_id`, `idx_group_review_events_group_id_id`, `idx_submitted_links_group_id_id`, `idx_group_votes_group_vote`, `idx_group_activity_group_ts`, mirrored by SQLite `schema_contract.SQLITE_PERFORMANCE_INDEXES`. |
+| `006_performance_indexes.sql` | Re-declares the five composite performance indexes mirrored by SQLite `schema_contract.SQLITE_PERFORMANCE_INDEXES` (`idx_messages_group_id_id`, `idx_group_review_events_group_id_id`, `idx_submitted_links_group_id_id`, `idx_group_votes_group_vote`, `idx_group_activity_group_ts`); `idx_messages_group_id_id` and `idx_group_activity_group_ts` already exist from `001`, so `IF NOT EXISTS` only adds the other three on a fresh database. |
 
 ### Table groups in PostgreSQL
 

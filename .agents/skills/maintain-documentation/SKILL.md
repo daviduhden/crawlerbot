@@ -23,6 +23,9 @@ reliability, packaging synchronization or final diff review.
    docs; escape literal pipes in Markdown tables; standardize product naming
    (crawlerbot, web dashboard, SQLite via Python `sqlite3` vs the SimpleX CLI's
    SQLCipher-capable SQLite build, GHCup) and keep Markdown lists/fences valid.
+   For reference docs, verify API defaults, status codes, component-specific
+   action allowlists, fixed-vs-configurable limits, and schema/migration/trigger
+   claims against the implementation rather than copying older summaries.
 3. Keep scripts POSIX/ShellCheck clean, idempotent, quoted, temp-file safe,
    non-destructive to persistent identities and cron-friendly. Use
    `mktemp -d` for upstream checkouts and clean them up; never commit runtime

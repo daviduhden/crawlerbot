@@ -28,9 +28,10 @@ Every request passes through the security middleware:
   without a configured password → `403`. If `WEBUI_PASSWORD_FILE` or
   `WEBUI_PASSWORD` is configured, HTTP Basic auth is required for loopback too;
   the password comes from the configured file (an unreadable or empty file
-  fails closed without falling back to `WEBUI_PASSWORD`) or, when no file is
-  configured, from the environment variable; username is ignored; failure →
-  `401` with `WWW-Authenticate: Basic realm="Restricted"`.
+  fails closed with `403 Authentication configuration unavailable`, without
+  falling back to `WEBUI_PASSWORD`) or, when no file is configured, from the
+  environment variable; username is ignored; missing/wrong credentials → `401`
+  with `WWW-Authenticate: Basic realm="Restricted"`.
 - **CSRF/same-origin:** `POST`, `PUT`, `PATCH`, `DELETE` require
   `X-Requested-With: XMLHttpRequest`; if `Origin` is present it must parse as
   http/https, use an allowlisted host, and match the request `Host` hostname
@@ -70,7 +71,7 @@ Every request passes through the security middleware:
 | `GET /shared_styles.css`, `GET /chart-lite.js` | Self-hosted shared CSS/charting script. |
 | `GET /i18n.js` | Serves the locale selector/DOM translation script. |
 | `GET /api/i18n/locales` | `{default, locales}` for `en-US`, `es-ES`, `ru-RU`, `zh-Hans`. |
-| `GET /api/i18n/{locale}` | `{locale, messages}` normalized catalog (unknown locale normalizes to `en-US`; load failure returns `500`). |
+| `GET /api/i18n/{locale}` | `{locale, messages}` normalized catalog; unknown locale normalizes to `en-US`, non-default catalog load failures fall back to `en-US`, and failure to load the default catalog returns `404`. |
 | `GET /media/{filename}` | Serves allowlisted image files from fixed data roots (`media-host`, `captcha_captures`, and OSINT send roots only when OSINT enabled); basename-only, no traversal/symlinks, extensions `png/jpg/jpeg/gif/webp/bmp`; missing → `404`. |
 
 ## Health, stats and analytics
@@ -79,7 +80,7 @@ Every request passes through the security middleware:
 |---|---|
 | `GET /api/health` | Lightweight DB liveness check: `{"status":"ok","database":"ok","container_introspection":"disabled"}` or `503 {"status":"degraded","database":"error","error":"database unavailable"}`. No container-runtime/process introspection. |
 | `GET /api/stats` | Cached ~8 s. Returns `stats` row fields plus derived counters (visible/joined/left/pending/review/duplicate group counts, link/queue counts, message/DM splits, active users 48h, online flag based on `last_ping <= 30s`) and simple-flat directory-import state from `directory_import_runs` (last run, running, 40-hour interval/next time, last status/new links/entries). Partial query failures add `stats_partial_error`; DB failure returns `error`/offline. |
-| `GET /api/analytics?days=30` | `days` clamped/validated 1–90. Returns `groups_by_date`, `messages_by_date` (from `group_activity`), `top_members` (joined groups by `member_count`, top 10) and `top_messages` (joined groups by 42-hour activity, top 10). |
+| `GET /api/analytics?days=30` | `days` validated 1–90 (out-of-range → `422`). Returns `groups_by_date`, `messages_by_date` (from `group_activity`), `top_members` (joined groups by `member_count`, top 10) and `top_messages` (joined groups by 42-hour activity, top 10). |
 | `POST /api/notifications/reset` | Returns current max message IDs for non-deleted canonical groups and non-hidden contacts, used by the client to seed "read" state. |
 
 ## Catalog and groups
@@ -103,7 +104,7 @@ Every request passes through the security middleware:
 | Method and path | Parameters / behavior |
 |---|---|
 | `POST /api/submit` | Body `{link}` (10–4,096 chars, NUL stripped); extracts first valid SimpleX group/channel link and canonicalizes it. Deduplicates exact and same short token; re-queues archived/paused (reset `group_id=NULL`) and failed/error links; reports already queued/processing/requested/connecting/connected without duplicating. Enforces active queue cap (`MAX_PENDING_LINKS=5000`) with `429`. New rows use submitter `web_ui` and increment `stats.total_submitted`; records discovered managed link. |
-| `GET /api/queue` | Read-only aggregate counts by `submitted_links.status` plus error category keyword counts (`auth`, `blocked`, `expired`, `timeout`, `transaction`, `network`; may overlap). |
+| `GET /api/queue` | Read-only aggregate counts by `submitted_links.status` plus error category keyword counts: `auth`, `blocked` (requires both `blocked` and `blockinfo`), `expired`, `timeout`, `transaction`, and `network` (matches `network` or `broker`); categories may overlap. |
 | `GET /api/queue/links` | Query `status`, `limit` clamped 1–500 default 100, `offset` clamped 0–10,000,000, `search` (escaped substring over link/error/submitter, truncated 200), `sort` allowlisted (`id`, `link`, `status`, `attempts`, `last_error`, `submitted_by`, `submitted_at`, `processing_started_at`), `dir` (`asc` or `desc`). Returns `{links, total}`; default order is queue-stage priority then newest id. |
 | `POST /api/transient-reset` | Re-queues `processing`/`error` rows whose `last_error` matches transient keywords (`timeout`, `network`, `socket`, `locked`, `transaction`) to `pending`, keeping attempts; returns `{reset}`. |
 | `POST /api/retry-server-errors` | Resets all `failed_server` rows to `pending` with attempts 0; returns `{ok, reset}`. |
@@ -123,7 +124,7 @@ Every request passes through the security middleware:
 | `DELETE /api/contact/{contact_id}/messages` | Deletes stored messages for the contact (not contact/outbox). |
 | `DELETE /api/contact/{contact_id}` | Soft-hides contact (`hidden=1`); messages/row retained. Returns `{status:"ok"}`. |
 | `POST /api/contact/{contact_id}/ignore` | Toggles `ignored` flag (returns `{status, ignored}` or 404). |
-| `POST /api/contact/{contact_id}/rate-limit-exempt` | Toggles `rate_limit_exempt` (best-effort legacy column add; returns `{status, rate_limit_exempt}` or 404). |
+| `POST /api/contact/{contact_id}/rate-limit-exempt` | Toggles `contacts.rate_limit_exempt` (returns `{status, rate_limit_exempt}` or 404). |
 | `GET/HEAD /api/avatar/contact/{contact_id}` | Serves contact avatar with ETag/`If-None-Match` (`304`), `204` when absent; supports HEAD. |
 | `GET/HEAD /api/avatar/group/{group_id}` | Serves group avatar with ETag/`If-None-Match` (`304`), `204` when absent; supports HEAD. |
 | `GET /api/avatar/member-file/{filename}` | **OSINT-gated (404 when disabled).** Serves `member_*` avatar basename inside avatar root; invalid/bad basename → `400`/`204`. |
@@ -132,12 +133,12 @@ Every request passes through the security middleware:
 | `POST /api/chat/send` | Body `{target, text}`: target must match `^[@#][0-9]{1,20}(\(_support\))?$` (max 80 chars), text non-empty max 4,096 chars/NUL stripped. Rewrites plain group refs for knocking groups to support scope; inserts outbox row. |
 | `POST /api/broadcast_dm` | Body `{message}` non-empty max 4,096 chars/NUL stripped. Snapshots up to 5,000 active contacts (`hidden=0`, not ignored, not closed), creates `broadcasts` row (`pending` or `queued` if one is pending/running) and one pending `outbox` row per contact with `broadcast_id`; returns `{ok, queued, broadcast_id, status, message}` or `400`. |
 | `GET /api/broadcast_dm/progress` | Returns current running broadcast progress (`percent`, `total`, `sent`, `failed`, `started_at`, `queued_count`), pending `starting` state, or idle state. |
-| `GET /api/read_state` | Returns all `(chat_type, chat_id, last_seen_msg_id)` read-state rows. |
+| `GET /api/read_state` | Returns `{ok: true, states: [...]}` with all `(chat_type, chat_id, last_seen_msg_id)` read-state rows. |
 | `POST /api/read_state/{chat_type}/{chat_id}` | Body `{last_seen_msg_id}` (0–2^63-1); `chat_type` must be `contact`/`group`; monotonic upsert (only advances). |
 | `POST /api/mark_all_read` | Writes monotonic read state for all contacts to their max non-Bot message id; returns `{ok, last_seen}` map. |
-| `GET /api/recent_commands` | `limit` 1–500 default 500. Recent user `/osint` (only when OSINT enabled) and `/exportdatabase` messages with contact metadata, parsed args (first 200 chars), and inferred result count from the immediate bot reply for `/osint`; message text omitted from response. |
+| `GET /api/recent_commands` | `limit` 1–500 default 100. Recent user `/osint` (only when OSINT enabled) and `/exportdatabase` messages with contact metadata, parsed args (first 200 chars), and inferred result count from the immediate bot reply for `/osint`; message text omitted from response. |
 | `GET /api/dm-maintenance` | Returns `{enabled, message}` from flag/message files (default message if unset). |
-| `POST /api/dm-maintenance` | Body `{enabled?: bool, message?: str}`; enabled toggles flag file, message max 2,000 chars persisted (empty/omitted preserves existing); returns status/enabled/message or `400` errors. |
+| `POST /api/dm-maintenance` | Body `{enabled?: bool, message?: str}`; enabled toggles flag file, message max 2,000 chars persisted (empty/omitted preserves existing); returns status/enabled/message. Validation/type errors return `400`; file-write/toggle I/O failures return HTTP `200` with `{"status":"error", "error": ...}`. |
 
 ## Captchas
 
@@ -155,9 +156,9 @@ Every request passes through the security middleware:
 | Method and path | Parameters / behavior |
 |---|---|
 | `GET /api/managed-links` | Query `component` (`scraper`/`frontend`/none; invalid → 400), `group_id` (>=1), `include_revoked` (bool). Returns `links` (with normalized community type/role and computed `public_visible`), latest 50 `actions`, latest 200 `publications`. Read-only. |
-| `POST /api/managed-links/actions` | Body `{component, action, group_id?, join_role?, contributor_publication_authorized?}`; `component` is `scraper` or `frontend`, `action` is at most 64 characters. Validated by `managed_links.enqueue_action` against allowlisted action names (`refresh_address`, `create_address`, `rotate_address`, `revoke_address`, `check_group_link`, `create_group_link`, `revoke_group_link`, `refresh_group_permissions`, `set_group_link_role`, `rotate_group_link`); enqueues asynchronous `managed_link_actions` row. `403` on permission errors, `400` on validation/conflict, returns `{ok, action_id, status:"queued"}`. |
+| `POST /api/managed-links/actions` | Body `{component, action, group_id?, join_role?, contributor_publication_authorized?}`; `component` is `scraper` or `frontend`, `action` at most 64 characters. Frontend allows address actions (`refresh_address`, `create_address`, `rotate_address`, `revoke_address`); scraper allows group actions (`check_group_link`, `create_group_link`, `revoke_group_link`, `set_group_link_role`, `rotate_group_link`, `refresh_group_permissions`). Group actions require `group_id` except `refresh_group_permissions`; group actions also require a joined admin/owner role where applicable, `create_group_link` requires explicit publication authorization and verified community type, and role-changing/creating actions require an allowed `join_role`. Duplicate pending/processing action tuples return the existing `action_id` without enqueueing another row. `403` on permission errors, `400` on validation/conflict, returns `{ok, action_id, status:"queued"}`. |
 | `POST /api/managed-links/{link_id}/publication` | Body `{authorized: bool, contributor_publication_authorized?: bool}`. Only for a managed group link; sets per-link publication flags; withdrawing publication clears contributor consent. Returns updated flags/type/role or `404`. |
-| `POST /api/managed-groups/{component}/{group_id}/publication` | Body `{authorized: bool}`; sets explicit component/group publication authorization in `managed_group_publications` (invalid component → `400`); returns `{ok, component, group_id, publication_authorized}`. Does not create/revoke links. |
+| `POST /api/managed-groups/{component}/{group_id}/publication` | Body `{authorized: bool}`; sets explicit component/group publication authorization in `managed_group_publications` (invalid component → `400`), propagates `publication_authorized=1` to existing active managed group links when enabling, and clears publication plus contributor publication flags on those links when disabling. Does not create/revoke links. Returns `{ok, component, group_id, publication_authorized}`. |
 | `GET /api/address?component=frontend` | `component` `frontend`/`scraper` (else 400). Returns active managed permanent address for the component, or falls back to legacy `stats.bot_address*` for frontend; if none `{available:false, component}`; otherwise `{available:true, component, full_link, short_link, state, last_checked_at}`. Read-only; creation/rotation/revocation are queued actions. |
 | `GET /api/address/qr.svg?short=false` | Frontend permanent address as SVG QR code; `short=true` prefers short link then full; `404` when no address, `503` when optional `qrcode` dependency/generation unavailable; `Cache-Control: no-store`. Known inconsistency: unlike `/api/address`, the QR endpoint does not fall back to legacy `stats.bot_address*`, so a legacy-only address can return text but 404 for QR. |
 
