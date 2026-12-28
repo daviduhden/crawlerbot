@@ -192,7 +192,7 @@ Every request passes through the security middleware:
   allowlisted SimpleX CLI operations. No endpoint accepts raw CLI commands.
 - The application never introspects containers through Podman/Docker sockets;
   `/api/health` checks only database liveness and is subject to the same
-  Host/auth middleware. Known implementation limitations: `/api/queue/links`
-  has an exception path that can skip closing its DB connection, and captcha
+  Host/auth middleware. Queue queries and transient resets close their
+  connections on database errors. Captcha
   answer flag writes use the hardcoded `<data dir>/captcha_answers` path
   rather than `CAPTCHA_ANSWER_FLAG_DIR`.

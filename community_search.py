@@ -9,6 +9,8 @@ import community_model as community
 from security_utils import (
     MAX_QUERY_LEN,
     MAX_REGEX_TERMS,
+    UnsafeRegexError,
+    compile_safe_regex,
     safe_regex_search,
 )
 
@@ -223,9 +225,19 @@ def eval_boolean_search(
     tokens = boolean_tokenize(query)
     if not tokens or len(tokens) > 256:
         return False
-    terms = boolean_terms(query)
-    if use_regex and len(terms) > MAX_REGEX_TERMS:
-        return False
+    if use_regex:
+        terms = [value for kind, value in tokens if kind == "TERM"]
+        if len(terms) > MAX_REGEX_TERMS:
+            return False
+        # A rejected expression must invalidate the entire query. Treating
+        # it as a nonmatching term would let NOT turn it into a match.
+        try:
+            for term in terms:
+                compile_safe_regex(
+                    unicodedata.normalize("NFKD", term.strip()), re.IGNORECASE
+                )
+        except UnsafeRegexError:
+            return False
     pos = 0
     depth = 0
     failed = False

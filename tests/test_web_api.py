@@ -43,6 +43,50 @@ class WebApiTests(unittest.TestCase):
     def tearDownClass(cls):
         cls._loopback_patch.stop()
 
+    def test_queue_connections_close_on_database_errors(self):
+        for handler, failed_statement in (
+            (web_ui.queue_links, 1),
+            (web_ui.queue_links, 2),
+            (web_ui.transient_reset_api, 1),
+        ):
+            with (
+                self.subTest(handler=handler.__name__, statement=failed_statement),
+                mock.patch.object(web_ui, "_connect") as connect,
+            ):
+                conn = connect.return_value
+                conn.execute.side_effect = [mock.MagicMock()] * (
+                    failed_statement - 1
+                ) + [RuntimeError("synthetic database failure")]
+                with self.assertRaisesRegex(RuntimeError, "synthetic"):
+                    handler()
+                conn.close.assert_called_once_with()
+
+    def test_catalog_offset_counts_only_matching_rows(self):
+        rows = [
+            {"id": i, "group_id": i, "name": name}
+            for i, name in enumerate(("other", "match", "other", "match", "match"), 1)
+        ]
+        with (
+            mock.patch.object(web_ui, "_connect") as connect,
+            mock.patch.object(
+                managed_links, "search_authorized_group_links", return_value=[]
+            ),
+        ):
+            conn = connect.return_value
+            conn.execute.return_value.fetchall.side_effect = [[], rows]
+            page = web_ui.get_groups(
+                q="match",
+                sort="members",
+                filter="active",
+                community_type="all",
+                join_role="",
+                publication="all",
+                limit=1,
+                offset=1,
+            )
+            self.assertEqual([row["id"] for row in page], [4])
+            conn.close.assert_called_once_with()
+
     def test_host_validation_and_basic_auth(self):
         """Foreign Host headers are rejected; configured password applies to loopback."""
         bad = self.client.get("/api/stats", headers={"host": "evil.example"})

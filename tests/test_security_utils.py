@@ -14,6 +14,20 @@ class SecurityUtilsTests(unittest.TestCase):
                 su.compile_safe_regex(pat)
             self.assertFalse(su.safe_regex_search(pat, "a" * 2000 + "!"), pat)
 
+    def test_regex_repeat_limits(self):
+        for pattern in (
+            "a{1000}",
+            "a{1,1000}",
+            "a{,1000}",
+            "a{999999999999}",
+            "(a{,3})+",
+        ):
+            with self.assertRaises(su.UnsafeRegexError, msg=pattern):
+                su.compile_safe_regex(pattern)
+            self.assertFalse(su.safe_regex_search(pattern, "a"), pattern)
+        self.assertTrue(su.safe_regex_search("^a{,3}$", "aaa"))
+        self.assertTrue(su.safe_regex_search("a{invalid}", "a{invalid}"))
+
     def test_simple_regex_allowed(self):
         """Checks a simple alternation pattern under the default regex flags."""
         self.assertTrue(su.safe_regex_search(r"lin(u|i)x", "GNU Linux"))

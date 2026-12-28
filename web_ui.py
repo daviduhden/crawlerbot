@@ -1116,11 +1116,11 @@ def get_groups(
     msg_42h_subq = "(SELECT COUNT(*) FROM group_activity WHERE group_activity.group_id=g.group_id AND datetime(group_activity.ts) >= datetime('now','-42 hours'))"
 
     if sort == "popular":
-        order_by = "msg_42h DESC, g.member_count DESC"
+        order_by = "msg_42h DESC, g.member_count DESC, g.id DESC"
     elif sort == "members":
-        order_by = "g.member_count DESC"
+        order_by = "g.member_count DESC, g.id DESC"
     elif sort == "name":
-        order_by = "g.name COLLATE NOCASE ASC"
+        order_by = "g.name COLLATE NOCASE ASC, g.id DESC"
     else:
         # NOTE: "recent" = FIRST DISCOVERY of the group (MIN(id) of
         # the cluster: the row it was first discovered with), not the id of the
@@ -1216,15 +1216,15 @@ def get_groups(
         ORDER BY {order_by}
         LIMIT ? OFFSET ?
         """
-    wanted = offset + limit
-    chunk_size = max(200, min(2000, wanted))
+    remaining_skip = offset
+    chunk_size = max(200, min(2000, offset + limit))
     out = []
     sql_offset = 0
     try:
         # Search happens in Python (including bounded regex support), so fetch
         # in bounded SQL chunks until enough matches for the requested page
         # have been found instead of applying LIMIT before filtering.
-        while len(out) < wanted:
+        while len(out) < limit:
             rows = conn.execute(
                 base_query, (*ctype_params, chunk_size, sql_offset)
             ).fetchall()
@@ -1321,14 +1321,17 @@ def get_groups(
                 )
                 d["bot_display_name"] = d.get("bot_display_name") or None
                 if _group_match(d, raw_q, exact, use_regex):
+                    if remaining_skip:
+                        remaining_skip -= 1
+                        continue
                     out.append(d)
-                    if len(out) >= wanted:
+                    if len(out) >= limit:
                         break
             if len(rows) < chunk_size:
                 break
     finally:
         conn.close()
-    return out[offset : offset + limit]
+    return out
 
 
 # ── API: Messages (paginated) ────────────────────────────────────
@@ -4798,7 +4801,6 @@ def queue_links(
     """
     limit = clamp(limit, 1, 500, 100)
     offset = clamp(offset, 0, 10_000_000, 0)
-    con = _connect()
     where_parts = []
     params = []
     if status:
@@ -4811,10 +4813,6 @@ def queue_links(
         s_search = f"%{escape_sql_like((search or '')[:200])}%"
         params.extend([s_search, s_search, s_search])
     where_clause = "WHERE " + " AND ".join(where_parts) if where_parts else ""
-
-    # Count total
-    count_sql = "SELECT count(*) FROM submitted_links " + where_clause
-    total = con.execute(count_sql, params).fetchone()[0]
 
     # Sort
     valid_cols = {
@@ -4831,6 +4829,8 @@ def queue_links(
         order_col = valid_cols[sort]
         order_dir = "ASC" if dir == "asc" else "DESC"
         order_clause = f" ORDER BY {order_col} {order_dir}"
+        if sort != "id":
+            order_clause += ", id DESC"
     else:
         order_clause = (
             " ORDER BY CASE status"
@@ -4846,14 +4846,15 @@ def queue_links(
             " ELSE 9 END, id DESC"
         )
 
-    params.extend([limit, offset])
+    count_sql = "SELECT count(*) FROM submitted_links " + where_clause
     sql = (
         "SELECT id, link, submitted_by, status, last_error, attempts,"
         " processing_started_at, submitted_at, group_id, group_link_id"
         " FROM submitted_links " + where_clause + order_clause + " LIMIT ? OFFSET ?"
     )
-    rows = con.execute(sql, params).fetchall()
-    con.close()
+    with contextlib.closing(_connect()) as con:
+        total = con.execute(count_sql, params).fetchone()[0]
+        rows = con.execute(sql, (*params, limit, offset)).fetchall()
     return {"links": [dict(r) for r in rows], "total": total}
 
 
@@ -4864,19 +4865,18 @@ def transient_reset_api():
     Matches timeout/network/socket/locked/transaction error text and resets to
     pending without changing the attempt counter.
     """
-    con = _connect()
-    cur = con.execute(
-        "UPDATE submitted_links SET status='pending', processing_started_at=NULL, "
-        "last_error='manual_transient_reset' WHERE status IN ('processing','error') AND ("
-        " lower(COALESCE(last_error,'')) LIKE '%timeout%'"
-        " OR lower(COALESCE(last_error,'')) LIKE '%network%'"
-        " OR lower(COALESCE(last_error,'')) LIKE '%socket%'"
-        " OR lower(COALESCE(last_error,'')) LIKE '%locked%'"
-        " OR lower(COALESCE(last_error,'')) LIKE '%transaction%')"
-    )
-    reset = cur.rowcount
-    con.commit()
-    con.close()
+    with contextlib.closing(_connect()) as con:
+        cur = con.execute(
+            "UPDATE submitted_links SET status='pending', processing_started_at=NULL, "
+            "last_error='manual_transient_reset' WHERE status IN ('processing','error') AND ("
+            " lower(COALESCE(last_error,'')) LIKE '%timeout%'"
+            " OR lower(COALESCE(last_error,'')) LIKE '%network%'"
+            " OR lower(COALESCE(last_error,'')) LIKE '%socket%'"
+            " OR lower(COALESCE(last_error,'')) LIKE '%locked%'"
+            " OR lower(COALESCE(last_error,'')) LIKE '%transaction%')"
+        )
+        reset = cur.rowcount
+        con.commit()
     return {"reset": reset}
 
 

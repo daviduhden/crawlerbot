@@ -119,12 +119,15 @@ def _analyze_regex(pattern: str) -> None:
                 i += 1
                 continue
             if ch == "{":
-                # Validate bounded repeat syntax {m}, {m,}, {m,n}.
-                m = re.match(r"\{\d{1,3}(?:,\d{0,3})?\}", pattern[i:])
+                # Python also accepts omitted lower bounds, including {,}.
+                # Detect the entire repeat before enforcing the digit limit.
+                m = re.match(r"\{(?:[0-9]+|[0-9]*,[0-9]*)\}", pattern[i:])
                 if not m:
-                    # Literal brace in Python regex is allowed; skip.
                     i += 1
                     continue
+                bounds = m.group(0)[1:-1].split(",")
+                if any(len(bound) > 3 for bound in bounds):
+                    raise UnsafeRegexError("repeat bound exceeds three digits")
                 i += len(m.group(0))
                 quantifiers += 1
                 if quantifiers > MAX_REGEX_QUANTIFIERS:
@@ -155,7 +158,7 @@ def compile_safe_regex(pattern: str, flags: int = re.IGNORECASE) -> re.Pattern[s
     _analyze_regex(pattern)
     try:
         return re.compile(pattern, flags)
-    except re.error as exc:
+    except (re.error, OverflowError) as exc:
         raise UnsafeRegexError(str(exc)) from exc
 
 

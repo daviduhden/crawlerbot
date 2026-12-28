@@ -77,6 +77,15 @@ class CommunitySearchTests(unittest.TestCase):
         self.assertFalse(cs.row_matches_search(foo_baz, "foo(bar|baz)", None, True))
         self.assertTrue(cs.row_matches_search(literal, "foo(bar|baz)", None, True))
 
+    def test_invalid_regex_invalidates_boolean_expression(self):
+        for query in ("NOT [", "foo OR [", 'NOT "(a+)+"', 'foo OR "a{1000}"'):
+            self.assertFalse(
+                cs.row_matches_search({"name": "foo"}, query, None, True), query
+            )
+        self.assertTrue(
+            cs.row_matches_search({"name": "foo"}, "foo AND NOT bar", None, True)
+        )
+
     def test_regex_preserves_precomposed_unicode(self):
         row = {
             "name": "Café community",
