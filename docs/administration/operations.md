@@ -96,6 +96,11 @@ podman logs --tail=200 -f crawlerbot-postgres
 podman logs --tail=200 -f crawlerbot-tor
 ```
 
+CLI containers log supervisor events for readiness, dependency loss, exit and
+restart. The entrypoint discards raw CLI output because it can contain
+WebSocket command payloads. Use health checks and the supervisor events for
+diagnostics.
+
 Bot logs also go to bounded rotating files: `logs/crawler.log` (scraper) and
 `logs-frontend/crawler.log` (frontend), controlled by `BOT_LOG_LEVEL`,
 `BOT_LOG_MAX_BYTES` and `BOT_LOG_BACKUP_COUNT`. Monitor scripts keep bounded

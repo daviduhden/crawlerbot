@@ -202,6 +202,13 @@ def main() -> int:
             "--smp-proxy-fallback no",
         ):
             require(flag in entrypoint, f"entrypoint-cli.sh: missing {flag}")
+        require(
+            any(
+                line.strip() == '"$@" >/dev/null 2>&1 &'
+                for line in entrypoint.splitlines()
+            ),
+            "entrypoint-cli.sh: keep raw CLI output out of container logs",
+        )
         for forbidden in ("--socks-mode onion", "--smp-proxy-fallback yes"):
             require(
                 forbidden not in entrypoint,

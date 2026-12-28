@@ -321,7 +321,9 @@ while [ "$SHUTTING_DOWN" = "0" ]; do
 	if [ -n "${BOT_DISPLAY_NAME:-}" ]; then
 		set -- "$@" --create-bot-display-name "$BOT_DISPLAY_NAME"
 	fi
-	"$@" &
+	# Keep WebSocket command payloads out of container logs. The supervisor
+	# reports dependency, readiness, exit and restart events separately.
+	"$@" >/dev/null 2>&1 &
 	CHAT_PID=$!
 	log "simplex-chat running as PID=$CHAT_PID"
 
