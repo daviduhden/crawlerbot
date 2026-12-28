@@ -2,7 +2,7 @@
 # Python runtime dependencies and application files; no SimpleX CLI binaries,
 # credentials or databases are baked in. Compose mounts secrets and state
 # read-only/read-write as needed and runs with a read-only root filesystem.
-FROM python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
+FROM python:3.15-slim@sha256:0f67aa500f18586fe4e9bb124c4431661e28e5254fddab76027fc8b8fc751b8a
 
 # Disable bytecode writes (read-only rootfs friendly) and force unbuffered logs.
 ENV PYTHONDONTWRITEBYTECODE=1 \
