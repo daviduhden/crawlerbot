@@ -10,7 +10,7 @@
 # default ./out-simplex).
 set -euo pipefail
 # Resolve paths from the repository root so the script works from any cwd.
-ROOT_DIR="$(cd "$(dirname "$0")/../.." && pwd)"
+ROOT_DIR="$(cd "$(dirname "$0")/../.." && pwd -P)"
 cd "$ROOT_DIR"
 
 # The pinned SimpleXMQ 7.2 line is GHC 9.14.2-only and requires Cabal
@@ -147,37 +147,42 @@ PY
 while [ "$OUT_DIR" != "/" ] && [ "${OUT_DIR%/}" != "$OUT_DIR" ]; do
 	OUT_DIR="${OUT_DIR%/}"
 done
-OUT_PARENT="$(cd "$(dirname "$OUT_DIR")" 2>/dev/null && pwd || true)"
-if [ -z "$OUT_PARENT" ]; then
-	mkdir -p "$(dirname "$OUT_DIR")"
-	OUT_PARENT="$(cd "$(dirname "$OUT_DIR")" && pwd)"
-fi
+mkdir -p "$(dirname "$OUT_DIR")"
+OUT_PARENT="$(cd "$(dirname "$OUT_DIR")" && pwd -P)"
 OUT_DIR="$OUT_PARENT/$(basename "$OUT_DIR")"
-mkdir -p "$OUT_PARENT"
+if [[ $OUT_DIR == */. || $OUT_DIR == */.. || $OUT_DIR == */ || -L $OUT_DIR || ( -e $OUT_DIR && ! -d $OUT_DIR ) || "$ROOT_DIR/" == "$OUT_DIR/"* ]]; then
+	echo "ERROR: expected a dedicated build output directory" >&2
+	exit 2
+fi
 
 # Temporary upstream checkouts and staging output live outside the repository
 # (unless the caller explicitly chooses otherwise) and are always cleaned up.
 WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/simplex-source-build-XXXXXX")"
 STAGE_DIR="$(mktemp -d "$OUT_PARENT/.simplex-out-XXXXXX")"
 OLD_OUT=""
-OUT_INSTALLED=0
-INSTALL_DONE=0
 cleanup() {
 	local status=$?
-	trap - EXIT INT TERM
+	trap - EXIT INT TERM HUP
 	set +e
-	if [ "$INSTALL_DONE" != "1" ]; then
-		if [ "$OUT_INSTALLED" = "1" ]; then
-			rm -rf "$OUT_DIR"
+	rm -rf "$WORK_DIR"
+	if [ -n "$OLD_OUT" ]; then
+		# The final rename commits the installation, even if a signal
+		# arrives before Bash can execute the next statement.
+		if [ -d "$STAGE_DIR" ] && [ -d "$OLD_OUT/previous" ]; then
+			if ! mv -T "$OLD_OUT/previous" "$OUT_DIR"; then
+				echo "ERROR: previous build retained in $OLD_OUT/previous" >&2
+				exit 1
+			fi
 		fi
-		if [ -n "$OLD_OUT" ] && [ -e "$OLD_OUT" ]; then
-			mv "$OLD_OUT" "$OUT_DIR"
-		fi
+		rm -rf "$OLD_OUT"
 	fi
-	rm -rf "$WORK_DIR" "$STAGE_DIR"
+	rm -rf "$STAGE_DIR"
 	exit "$status"
 }
-trap cleanup EXIT INT TERM
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
 
 # Fetch exact commits into fresh clean trees, initialize submodules, apply any
 # future patch series strictly and verify the simplexmq pin + SHA-256 digests
@@ -202,6 +207,14 @@ if [ "$ACTUAL_CHAT_COMMIT" != "$CHAT_COMMIT" ] || [ "$ACTUAL_MQ_COMMIT" != "$MQ_
 	exit 1
 fi
 
+if [ -n "${PREPARED_SHA256:-}" ]; then
+	digest="$(cat "$STAGE_DIR/simplex-chat.source.json" "$STAGE_DIR/simplexmq.source.json" | sha256sum)"
+	if [ "${digest%% *}" != "$PREPARED_SHA256" ]; then
+		echo "ERROR: prepared source metadata differs from candidate preparation ($CHAT_COMMIT, $MQ_COMMIT)" >&2
+		exit 1
+	fi
+fi
+
 ensure_toolchain
 
 # Build simplex-chat for the selected client store; upstream chooses SQLite/
@@ -216,6 +229,9 @@ echo "Building simplex-chat $CHAT_COMMIT for client store $CLIENT_BACKEND (simpl
 (
 	cd "$WORK_DIR/chat"
 	cabal update
+	echo "Resolving simplex-chat dependencies for $CLIENT_BACKEND"
+	cabal build --dry-run "${CABAL_ARGS[@]}" exe:simplex-chat
+	echo "Compiling simplex-chat for $CLIENT_BACKEND"
 	cabal build -j "${CABAL_ARGS[@]}" exe:simplex-chat
 	BIN=$(cabal list-bin "${CABAL_ARGS[@]}" exe:simplex-chat | tail -n 1)
 	install -D -m 0755 "$BIN" "$STAGE_DIR/simplex-chat"
@@ -224,14 +240,18 @@ echo "Building simplex-chat $CHAT_COMMIT for client store $CLIENT_BACKEND (simpl
 )
 
 # smp-server is built only to verify upstream's +server_postgres flag compiles;
-# crawlerbot does not deploy SMP/XFTP servers. Version capture is best-effort.
+# crawlerbot does not deploy SMP/XFTP servers.
 echo "Building simplexmq smp-server ($MQ_COMMIT) with +server_postgres"
 (
 	cd "$WORK_DIR/mq"
+	echo "Resolving smp-server dependencies"
+	cabal build --dry-run -fserver_postgres --constraint 'direct-sqlcipher +openssl' exe:smp-server
+	echo "Compiling smp-server"
 	cabal build -j -fserver_postgres --constraint 'direct-sqlcipher +openssl' exe:smp-server
 	BIN=$(cabal list-bin -fserver_postgres --constraint 'direct-sqlcipher +openssl' exe:smp-server | tail -n 1)
 	install -D -m 0755 "$BIN" "$STAGE_DIR/smp-server"
-	"$STAGE_DIR/smp-server" -v 2>&1 | sed -n '1p' >"$STAGE_DIR/smp-server.version" || true
+	"$STAGE_DIR/smp-server" -v 2>&1 | sed -n '1p' >"$STAGE_DIR/smp-server.version"
+	test -s "$STAGE_DIR/smp-server.version"
 )
 
 # Commit markers let CI assert the built binaries match the lock manifests;
@@ -251,14 +271,8 @@ printf '%s\n' "$ACTUAL_MQ_COMMIT" >"$STAGE_DIR/simplexmq.commit"
 # from an earlier run only after the full build and checksum list succeeded.
 chmod 0755 "$STAGE_DIR"
 if [ -e "$OUT_DIR" ]; then
-	OLD_OUT="$OUT_PARENT/.old-simplex-out-$$"
-	rm -rf "$OLD_OUT"
-	mv "$OUT_DIR" "$OLD_OUT"
+	OLD_OUT="$(mktemp -d "$OUT_PARENT/.old-simplex-out-XXXXXX")"
+	mv -T "$OUT_DIR" "$OLD_OUT/previous"
 fi
-mv "$STAGE_DIR" "$OUT_DIR"
-OUT_INSTALLED=1
-INSTALL_DONE=1
-if [ -n "$OLD_OUT" ]; then
-	rm -rf "$OLD_OUT"
-fi
+mv -T "$STAGE_DIR" "$OUT_DIR"
 ls -l "$OUT_DIR"

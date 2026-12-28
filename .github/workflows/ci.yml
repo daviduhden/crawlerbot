@@ -16,18 +16,27 @@ on:
       simplex_chat_commit:
         description: Candidate simplex-chat commit validated by the caller
         type: string
-        required: false
-        default: ""
+        required: true
       simplex_mq_commit:
         description: Candidate simplexmq commit validated by the caller
         type: string
-        required: false
-        default: ""
+        required: true
+      simplex_chat_sha256:
+        description: SHA-256 of the candidate Chat lock
+        type: string
+        required: true
+      simplex_mq_sha256:
+        description: SHA-256 of the candidate MQ lock
+        type: string
+        required: true
+      prepared_sha256:
+        description: Combined digest of both prepared source manifests
+        type: string
+        required: true
       simplex_candidate_artifact:
         description: Artifact name containing candidate lock manifests
         type: string
-        required: false
-        default: ""
+        required: true
 
 # Least privilege: only repository contents are read; no write scopes/tokens.
 permissions:
@@ -41,6 +50,9 @@ concurrency:
 env:
   PYTHONDONTWRITEBYTECODE: "1"
   PYTHONUNBUFFERED: "1"
+  EXPECTED_CHAT_SHA256: ${{ inputs.simplex_chat_sha256 }}
+  EXPECTED_MQ_SHA256: ${{ inputs.simplex_mq_sha256 }}
+  PREPARED_SHA256: ${{ inputs.prepared_sha256 }}
 
 jobs:
   # Static validation and linting over the repository with no live services or
@@ -69,6 +81,8 @@ jobs:
           python3 scripts/ci/simplex_sources.py verify-candidate \
             --chat-lock sources/simplex-chat.lock \
             --mq-lock sources/simplexmq.lock \
+            --expected-chat-sha256 "$EXPECTED_CHAT_SHA256" \
+            --expected-mq-sha256 "$EXPECTED_MQ_SHA256" \
             --expected-chat-commit "$EXPECTED_CHAT_COMMIT" \
             --expected-mq-commit "$EXPECTED_MQ_COMMIT"
       - name: Set up Python 3.12
@@ -82,7 +96,7 @@ jobs:
       # Compile all Python entry points/modules/tests before linting.
       - name: Python syntax
         run: |
-          python -m py_compile bot.py web_ui.py db.py i18n.py managed_links.py simplex_link_parser.py scrape_external_crawler.py security_utils.py net_utils.py config.py migrate_sqlite_to_pg.py scripts/ci/verify-sources.py scripts/ci/simplex_sources.py scripts/ci/check-github-security.py tests/*.py
+          python -m py_compile ./*.py scripts/ci/*.py tests/*.py
       - name: Ruff lint
         run: ruff check --no-cache .
       - name: Ruff format check
@@ -186,6 +200,8 @@ jobs:
           python3 scripts/ci/simplex_sources.py verify-candidate \
             --chat-lock sources/simplex-chat.lock \
             --mq-lock sources/simplexmq.lock \
+            --expected-chat-sha256 "$EXPECTED_CHAT_SHA256" \
+            --expected-mq-sha256 "$EXPECTED_MQ_SHA256" \
             --expected-chat-commit "$EXPECTED_CHAT_COMMIT" \
             --expected-mq-commit "$EXPECTED_MQ_COMMIT"
       - name: Set up Python 3.12
@@ -209,8 +225,8 @@ jobs:
     timeout-minutes: 20
     env:
       CRAWLER_DB_BACKEND: postgres
-      CRAWLER_DATABASE_URL: postgresql://postgres:postgres_test_password@127.0.0.1:5432/crawlerbot_test
-      TEST_DATABASE_URL: postgresql://postgres:postgres_test_password@127.0.0.1:5432/crawlerbot_test
+      CRAWLER_DATABASE_URL: postgresql://crawler_ci@127.0.0.1:5432/crawlerbot_test
+      TEST_DATABASE_URL: postgresql://crawler_ci@127.0.0.1:5432/crawlerbot_test
       PYTHONDONTWRITEBYTECODE: "1"
     steps:
       - name: Checkout repository
@@ -232,6 +248,8 @@ jobs:
           python3 scripts/ci/simplex_sources.py verify-candidate \
             --chat-lock sources/simplex-chat.lock \
             --mq-lock sources/simplexmq.lock \
+            --expected-chat-sha256 "$EXPECTED_CHAT_SHA256" \
+            --expected-mq-sha256 "$EXPECTED_MQ_SHA256" \
             --expected-chat-commit "$EXPECTED_CHAT_COMMIT" \
             --expected-mq-commit "$EXPECTED_MQ_COMMIT"
       - name: Set up Python 3.12
@@ -243,17 +261,7 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -r requirements.txt -r requirements-web.txt
       - name: Start local PostgreSQL
-        run: |
-          sudo systemctl start postgresql.service
-          for _ in $(seq 1 30); do
-            if pg_isready -h 127.0.0.1 -p 5432 >/dev/null 2>&1; then break; fi
-            sleep 1
-          done
-          pg_isready -h 127.0.0.1 -p 5432
-          sudo -u postgres psql -v ON_ERROR_STOP=1 -c "ALTER USER postgres WITH PASSWORD 'postgres_test_password';"
-          if [ "$(sudo -u postgres psql -tAc "SELECT 1 FROM pg_database WHERE datname='crawlerbot_test'")" != "1" ]; then
-            sudo -u postgres createdb crawlerbot_test
-          fi
+        run: bash scripts/ci/start-test-postgres.sh crawlerbot_test
       - name: PostgreSQL migrations and integration tests
         run: python -m unittest tests.test_postgres_integration -v
       - name: PostgreSQL bot integration tests
@@ -291,6 +299,8 @@ jobs:
           python3 scripts/ci/simplex_sources.py verify-candidate \
             --chat-lock sources/simplex-chat.lock \
             --mq-lock sources/simplexmq.lock \
+            --expected-chat-sha256 "$EXPECTED_CHAT_SHA256" \
+            --expected-mq-sha256 "$EXPECTED_MQ_SHA256" \
             --expected-chat-commit "$EXPECTED_CHAT_COMMIT" \
             --expected-mq-commit "$EXPECTED_MQ_COMMIT"
       - name: Install Haskell build dependencies
@@ -314,7 +324,7 @@ jobs:
           path: |
             ~/.cabal
             ~/.ghcup
-          key: cabal-${{ runner.os }}-${{ matrix.backend }}-ghc-9.14.2-cabal-3.16.1.0-${{ hashFiles('sources/simplex-chat.lock', 'sources/simplexmq.lock', 'patches/**/*.patch', 'scripts/ci/build-simplex-source.sh', 'scripts/ci/prepare-simplex-source.sh', 'scripts/ci/verify-sources.py', 'scripts/ci/simplex_sources.py') }}
+          key: cabal-${{ runner.os }}-${{ runner.arch }}-${{ matrix.backend }}-ghc-9.14.2-cabal-3.16.1.0-${{ hashFiles('.github/workflows/ci.yml', 'Dockerfile.simplex-cli', 'sources/simplex-chat.lock', 'sources/simplexmq.lock', 'patches/**/*.patch', 'scripts/ci/build-simplex-source.sh', 'scripts/ci/prepare-simplex-source.sh', 'scripts/ci/verify-sources.py', 'scripts/ci/simplex_sources.py') }}
       # GHCUP download is SHA-256 verified and metadata URL pinned to a commit
       # containing GHC 9.14.2 and Cabal 3.16.1.0 (required by pinned SimpleXMQ).
       - name: Install GHCUP, GHC and Cabal
@@ -385,6 +395,8 @@ jobs:
           python3 scripts/ci/simplex_sources.py verify-candidate \
             --chat-lock sources/simplex-chat.lock \
             --mq-lock sources/simplexmq.lock \
+            --expected-chat-sha256 "$EXPECTED_CHAT_SHA256" \
+            --expected-mq-sha256 "$EXPECTED_MQ_SHA256" \
             --expected-chat-commit "$EXPECTED_CHAT_COMMIT" \
             --expected-mq-commit "$EXPECTED_MQ_COMMIT"
       - name: Set up Python 3.12
@@ -439,6 +451,8 @@ jobs:
           python3 scripts/ci/simplex_sources.py verify-candidate \
             --chat-lock sources/simplex-chat.lock \
             --mq-lock sources/simplexmq.lock \
+            --expected-chat-sha256 "$EXPECTED_CHAT_SHA256" \
+            --expected-mq-sha256 "$EXPECTED_MQ_SHA256" \
             --expected-chat-commit "$EXPECTED_CHAT_COMMIT" \
             --expected-mq-commit "$EXPECTED_MQ_COMMIT"
       - name: Set up Python 3.12
@@ -460,22 +474,11 @@ jobs:
           sudo apt-get install -y --no-install-recommends libpq5 libgmp10 zlib1g libssl3 libnuma1 libffi8 libsqlite3-0
           python -m pip install -r requirements.txt
       - name: Start local PostgreSQL
-        run: |
-          sudo systemctl start postgresql.service
-          for _ in $(seq 1 30); do
-            if pg_isready -h 127.0.0.1 -p 5432 >/dev/null 2>&1; then break; fi
-            sleep 1
-          done
-          pg_isready -h 127.0.0.1 -p 5432
-          sudo -u postgres psql -v ON_ERROR_STOP=1 -c "ALTER USER postgres WITH PASSWORD 'postgres_test_password';"
-          if [ "$(sudo -u postgres psql -tAc "SELECT 1 FROM pg_database WHERE datname='simplex_test'")" != "1" ]; then
-            sudo -u postgres createdb simplex_test
-          fi
+        run: bash scripts/ci/start-test-postgres.sh simplex_test
       - name: Run isolated SimpleX PostgreSQL smoke test
         env:
           SIMPLEX_BIN: ${{ runner.temp }}/simplex-out/simplex-chat
           SIMPLEX_TEST_BACKEND: postgres
-          PGPASSWORD: postgres_test_password
         run: bash scripts/ci/test-simplex-local.sh
 
   # Validates compose configuration/isolation, builds all four images locally
@@ -505,6 +508,8 @@ jobs:
           python3 scripts/ci/simplex_sources.py verify-candidate \
             --chat-lock sources/simplex-chat.lock \
             --mq-lock sources/simplexmq.lock \
+            --expected-chat-sha256 "$EXPECTED_CHAT_SHA256" \
+            --expected-mq-sha256 "$EXPECTED_MQ_SHA256" \
             --expected-chat-commit "$EXPECTED_CHAT_COMMIT" \
             --expected-mq-commit "$EXPECTED_MQ_COMMIT"
       - name: Install Podman
@@ -537,18 +542,27 @@ jobs:
             podman compose -f podman-compose.yml config >/dev/null
             COMPOSE_PROFILES=postgres podman compose -f podman-compose.yml config >/dev/null
           fi
-      - name: Build container images (no push)
+      - name: Build application images (no push)
         run: |
           podman build --pull=missing -f Dockerfile -t crawlerbot-bot-ci .
           podman build --pull=missing -f Dockerfile.web -t crawlerbot-web-ci .
-          podman build --pull=missing -f Dockerfile.tor -t crawlerbot-tor-ci .
-          podman build --pull=missing -f Dockerfile.simplex-cli -t crawlerbot-cli-ci .
       - name: Verify bot and web images import application modules
         run: |
-          podman run --rm --entrypoint python3 crawlerbot-bot-ci -c "import community_model, link_utils, managed_links, bot"
-          podman run --rm --entrypoint python3 crawlerbot-web-ci -c "import community_model, link_utils, managed_links, simplex_link_parser, web_ui"
+          podman run --rm --network none --entrypoint python3 crawlerbot-bot-ci -c "import community_model, link_utils, managed_links, bot"
+          podman run --rm --network none --entrypoint python3 crawlerbot-web-ci -c "import community_model, link_utils, managed_links, simplex_link_parser, web_ui"
+      - name: Build Tor and CLI images (no push)
+        run: |
+          podman build --pull=missing -f Dockerfile.tor -t crawlerbot-tor-ci .
+          podman build --pull=missing -f Dockerfile.simplex-cli -t crawlerbot-cli-ci .
+      - name: Compare CLI source metadata with candidate preparation
+        if: inputs.simplex_candidate_artifact != ''
+        run: |
+          set -euo pipefail
+          actual="$(podman run --rm --network none --entrypoint cat crawlerbot-cli-ci \
+            /usr/local/share/simplex-chat.source.json /usr/local/share/simplexmq.source.json | sha256sum)"
+          test "${actual%% *}" = "$PREPARED_SHA256" || { echo "CLI source metadata mismatch" >&2; exit 1; }
       # Confirm the compiled CLI runtime runs but ships no GHC/Cabal compiler.
-      - name: Verify images contain no credentials or compilers in runtime CLI
+      - name: Verify runtime CLI compiler exclusion and source markers
         run: |
           if podman run --rm --entrypoint sh crawlerbot-cli-ci -c 'command -v ghc || command -v cabal'; then
             echo "ERROR: compiler present in runtime CLI image" >&2

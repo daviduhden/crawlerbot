@@ -163,8 +163,9 @@ The validation matrix in `.github/workflows/ci.yml` provides these jobs:
 - `simplex-integration`: isolated smoke test of the SQLite/SQLCipher build.
 - `simplex-integration-postgres`: isolated smoke test of the optional
   PostgreSQL client build.
-- `containers`: Compose validation, local image builds, module import checks
-  and runtime CLI image checks.
+- `containers` checks Compose, builds images and checks standalone Python
+  imports without networking before building Tor and the CLI. It verifies
+  runtime CLI markers and compiler exclusion.
 
 Describe the validation you need in your issue or pull request so a maintainer
 can dispatch the relevant workflow manually.

@@ -246,9 +246,10 @@ Python helper for pinned SimpleX revision resolution/validation; subcommands:
   strict source preparation for those.
 - `pin <cabal_project>`: print the simplexmq 40-hex commit pinned in a
   `cabal.project`.
-- `verify-candidate`: verify candidate manifests match expected commits.
-  Options: `--chat-lock`, `--mq-lock`, `--expected-chat-commit`,
-  `--expected-mq-commit`.
+- `verify-candidate` checks both candidate manifests. Supply
+  `--expected-chat-commit`, `--expected-mq-commit`, `--expected-chat-sha256`
+  and `--expected-mq-sha256` from resolution. Override paths with
+  `--chat-lock` and `--mq-lock` when verifying downloaded files in staging.
 
 ### `verify-sources.py`
 
@@ -271,6 +272,7 @@ scripts/ci/prepare-simplex-source.sh <name> <url> <40-hex-commit> <target-dir> \
 
 Supported names are `simplex-chat` and `simplexmq` with their exact official
 GitHub URLs. Fetches the exact commit shallowly into a fresh temporary tree,
+checks the requested revision and Cabal files against the matching lock,
 initializes pinned submodules, checks clean tree/submodule status, validates
 and applies the strict optional patch series declared in
 `sources/<name>.lock` in deterministic filename order using `git apply
@@ -306,13 +308,21 @@ upstream GitHub/Hackage/Cabal/GHCup over the network. Prepared `simplexmq`
 patches currently feed `smp-server`, not the `simplex-chat` Cabal client
 build.
 
+### `start-test-postgres.sh`
+
+On a fresh GitHub Actions runner, pass `crawlerbot_test` or `simplex_test`.
+The script starts local PostgreSQL, creates the unprivileged `crawler_ci`
+owner and its disposable database, verifies login and sets a masked random
+`PGPASSWORD` for subsequent steps. Each job gets a separate runner.
+
 ### `test-simplex-local.sh`
 
-Isolated local smoke test for a built `simplex-chat` binary. Environment:
-`SIMPLEX_BIN` (default `./simplex-chat`), `SIMPLEX_TEST_BACKEND` (`sqlite`
-default or `postgres`), optional `PGPASSWORD` (synthetic CI default). Never
-contacts public SimpleX servers: configures a dummy `127.0.0.1` SMP address,
-no groups/contacts joined. SQLite mode uses temporary files and a synthetic
+Isolated local smoke test for a built `simplex-chat` binary. Environment
+variables include `SIMPLEX_BIN` (default `./simplex-chat`), `SIMPLEX_TEST_BACKEND`
+(`sqlite` by default or `postgres`) and `PGPASSWORD` (required for the disposable
+`crawler_ci` role in PostgreSQL mode). The test uses dummy loopback SMP,
+XFTP and SOCKS endpoints. It checks the structured address response and
+never joins groups or contacts public SimpleX servers. SQLite mode uses temporary files and a synthetic
 SQLCipher test key to verify encryption capability and identity persistence
 across restart. PostgreSQL mode assumes a disposable local PostgreSQL at
 `127.0.0.1:5432` database `simplex_test`, creates a unique test schema, and
@@ -347,4 +357,4 @@ private-reporting links, and ignore patterns for local key/env material. Exit
 `check-compose.py`, `check-github-security.py` and YAML parsing require the
 `PyYAML` package from `requirements-dev.txt`; `check-compose.py` does not
 inspect every hardening detail or long-form volume syntax; CI `quality` does
-not run `actionlint` and its `py_compile` list omits some newer Python modules.
+not run `actionlint`. Its syntax check covers root, CI and test Python files.

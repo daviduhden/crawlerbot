@@ -79,7 +79,9 @@ intended internal networks.
 
 ## Limitations
 Actual runtime routing, Tor bootstrap, DNSPort behavior and PostgreSQL
-failover need integration validation in CI. Static assertions cannot prove no
+failover need integration validation in CI. The isolated CI smoke test configures dummy loopback SMP,
+XFTP and SOCKS endpoints. It checks startup without a working proxy.
+Static assertions cannot prove no
 kernel-level leak or host-side ntfy exposure; document operational caveats.
 The separately configured local CLI WebSocket listener bind, TCP-only
 readiness gates and the TCP-only Tor healthcheck remain validation risks.

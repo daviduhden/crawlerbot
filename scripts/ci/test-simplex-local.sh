@@ -1,14 +1,13 @@
 #!/usr/bin/env bash
 # Isolated local smoke test for source-built SimpleX Chat. Default backend is
 # SQLite/SQLCipher; set SIMPLEX_TEST_BACKEND=postgres to exercise an optional
-# PostgreSQL build. Never contacts public SimpleX servers: only a dummy
-# 127.0.0.1 SMP address is configured, and no groups/contacts are joined.
+# PostgreSQL build. Never contacts public SimpleX servers: only dummy
+# loopback SMP, XFTP and SOCKS endpoints are configured, and no groups/contacts are joined.
 #
 # SQLite mode uses temporary database files and a synthetic SQLCipher test key
 # to verify encryption capability, then checks identity persistence across a
 # restart. PostgreSQL mode assumes a disposable PostgreSQL at 127.0.0.1:5432
-# with database simplex_test (user postgres, password PGPASSWORD or the CI
-# test default), creates a unique schema and drops it during cleanup.
+# with database simplex_test (owner crawler_ci, password in PGPASSWORD), creates a unique schema and drops it during cleanup.
 set -euo pipefail
 SIMPLEX_BIN="${SIMPLEX_BIN:-./simplex-chat}"
 if [[ -z $SIMPLEX_BIN ]] || [ ! -x "$SIMPLEX_BIN" ]; then
@@ -25,14 +24,16 @@ sqlite | postgres) ;;
 esac
 # Temporary work/files directory; cleanup always stops the CLI, removes the
 # temp dir and drops the unique PostgreSQL test schema when available.
-WORK=$(mktemp -d "${TMPDIR:-/tmp}/simplex-local-ci-XXXXXX")
 CHAT_PID=""
 SCHEMA=""
 # Ephemeral local test endpoint: choose a free loopback port so concurrent
 # runs on the same host do not collide. The test PostgreSQL password is passed
 # via PGPASSWORD, never embedded in the DSN/argv.
-DSN="postgresql://postgres@127.0.0.1:5432/simplex_test"
-export PGPASSWORD="${PGPASSWORD:-postgres_test_password}"
+DSN="postgresql://crawler_ci@127.0.0.1:5432/simplex_test"
+if [ "$BACKEND" = postgres ]; then
+	: "${PGPASSWORD:?Set the disposable crawler_ci password}"
+fi
+WORK=$(mktemp -d "${TMPDIR:-/tmp}/simplex-local-ci-XXXXXX")
 cleanup() {
 	local status=$?
 	trap - EXIT INT TERM
@@ -54,7 +55,9 @@ cleanup() {
 	rm -rf "$WORK"
 	exit "$status"
 }
-trap cleanup EXIT INT TERM
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 mkdir -p "$WORK/files"
 PORT=$(python3 - <<'PYPORT'
 import socket
@@ -77,20 +80,22 @@ DB_PREFIX="$WORK/simplex"
 SQLCIPHER_KEY="ci-sqlcipher-test-key"
 
 # Start simplex-chat with the selected store and wait up to ~90s for its local
-# WebSocket port; log capture is printed only on startup failure.
+# WebSocket port; keep raw CLI diagnostics private.
 start_cli() {
 	if [ "$BACKEND" = "postgres" ]; then
 		"$SIMPLEX_BIN" \
 			-p "$PORT" --host-mode public \
 			-d "$DSN" --schema-prefix "$SCHEMA" --pool-size 2 --create-schema \
-			-s "smp://LcJU@127.0.0.1:1" -q 2048 -y \
+			-s "smp://LcJU@127.0.0.1:1" --xftp-server "xftp://LcJU@127.0.0.2:2" \
+			--socks-proxy 127.0.0.1:1 --socks-mode always --smp-proxy-fallback no -q 2048 -y \
 			--create-bot-display-name ci-bot \
 			--files-folder "$WORK/files" --mute >"$WORK/cli.log" 2>&1 &
 	else
 		"$SIMPLEX_BIN" \
 			-p "$PORT" --host-mode public \
 			-d "$DB_PREFIX" -k "$SQLCIPHER_KEY" \
-			-s "smp://LcJU@127.0.0.1:1" -q 2048 -y \
+			-s "smp://LcJU@127.0.0.1:1" --xftp-server "xftp://LcJU@127.0.0.2:2" \
+			--socks-proxy 127.0.0.1:1 --socks-mode always --smp-proxy-fallback no -q 2048 -y \
 			--create-bot-display-name ci-bot \
 			--files-folder "$WORK/files" --mute >"$WORK/cli.log" 2>&1 &
 	fi
@@ -98,7 +103,6 @@ start_cli() {
 	for _ in $(seq 1 90); do
 		if ! kill -0 "$CHAT_PID" 2>/dev/null; then
 			echo "ERROR: simplex-chat exited during startup" >&2
-			tail -50 "$WORK/cli.log" >&2 || true
 			exit 1
 		fi
 		if timeout 2 bash -c "echo >/dev/tcp/127.0.0.1/$PORT" 2>/dev/null; then
@@ -107,7 +111,6 @@ start_cli() {
 		sleep 1
 	done
 	echo "ERROR: simplex-chat WebSocket did not open" >&2
-	tail -50 "$WORK/cli.log" >&2 || true
 	exit 1
 }
 
@@ -137,27 +140,47 @@ async def main():
             if m.get("corrId") == "ci1":
                 print(json.dumps(m.get("resp", {})))
                 return
-        raise SystemExit(f"timed out waiting for response to {cmd!r}")
+        raise SystemExit("timed out waiting for a CLI response")
 asyncio.run(main())
 PY
 }
 
-# First start: obtain or create a local user and verify a userId is returned.
+# Only an explicit noActiveUser reply permits creation on this fresh store.
+active_user_id() {
+	python3 -c '
+import json, sys
+match json.load(sys.stdin):
+    case {"type": "activeUser", "user": {"userId": uid}} if type(uid) is int and uid > 0:
+        print(uid)
+    case {"type": "chatCmdError", "chatError": {"type": "error", "errorType": {"type": "noActiveUser"}}}:
+        pass
+    case _:
+        raise SystemExit("ERROR: unexpected active user response")
+'
+}
 start_cli
-USER1=$(ws_cmd "/user")
-UID1=$(printf '%s' "$USER1" | python3 -c 'import json,sys; d=json.load(sys.stdin); print((d.get("user") or {}).get("userId", ""))')
+UID1=$(ws_cmd "/user" | active_user_id)
 if [ -z "$UID1" ]; then
 	echo "No local user yet; creating profile on $BACKEND test store"
-	CREATE_RESP=$(ws_cmd '/_create user {"profile":{"displayName":"ci-bot","fullName":"","localAlias":""},"pastTimestamp":false,"userChatRelay":false}')
-	printf '%s' "$CREATE_RESP" | python3 -c 'import json,sys; d=json.load(sys.stdin); t=d.get("type"); uid=((d.get("user") or {}).get("userId")); raise SystemExit(0) if t == "activeUser" and uid else SystemExit("ERROR: creating local user failed: "+str(t))'
-	USER1=$(ws_cmd "/user")
-	UID1=$(printf '%s' "$USER1" | python3 -c 'import json,sys; d=json.load(sys.stdin); print((d.get("user") or {}).get("userId", ""))')
+	created=$(ws_cmd '/_create user {"profile":{"displayName":"ci-bot","fullName":"","localAlias":""},"pastTimestamp":false,"userChatRelay":false}' | active_user_id)
+	UID1=$(ws_cmd "/user" | active_user_id)
+	if [ -z "$UID1" ] || [ "$UID1" != "$created" ]; then
+		echo "ERROR: failed to confirm local test user" >&2
+		exit 1
+	fi
 fi
-[ -n "$UID1" ] || {
-	echo "ERROR: failed to obtain local userId" >&2; exit 1
-}
 ADDR_RESP=$(ws_cmd "/_show_address $UID1")
-printf '%s' "$ADDR_RESP" | python3 -c 'import json,sys; json.load(sys.stdin)' >/dev/null
+printf '%s' "$ADDR_RESP" | python3 -c '
+import json, sys
+response = json.load(sys.stdin)
+match response:
+    case {"type": "userContactLink", "contactLink": dict()}:
+        pass
+    case {"type": "chatCmdError", "chatError": {"type": "errorStore", "storeError": {"type": "userContactLinkNotFound"}}}:
+        pass
+    case _:
+        raise SystemExit("ERROR: unexpected /_show_address response")
+'
 stop_cli
 if [ "$BACKEND" = "sqlite" ]; then
 	if [ ! -s "${DB_PREFIX}_chat.db" ]; then
@@ -172,15 +195,14 @@ fi
 # Restart against the same SQLite/SQLCipher files or PostgreSQL schema; the
 # userId must survive.
 start_cli
-USER2=$(ws_cmd "/user")
-UID2=$(printf '%s' "$USER2" | python3 -c 'import json,sys; d=json.load(sys.stdin); print((d.get("user") or {}).get("userId", ""))')
+UID2=$(ws_cmd "/user" | active_user_id)
 if [ "$UID1" != "$UID2" ]; then
-	echo "ERROR: SimpleX identity did not persist across restart ($UID1 != $UID2)" >&2
+	echo "ERROR: SimpleX identity did not persist across restart" >&2
 	exit 1
 fi
 stop_cli
 if [ "$BACKEND" = "postgres" ]; then
-	echo "SimpleX PostgreSQL smoke test passed: user $UID1 persisted across restart (schema $SCHEMA)"
+	echo "SimpleX PostgreSQL smoke test passed: identity persisted across restart"
 else
-	echo "SimpleX SQLite/SQLCipher smoke test passed: user $UID1 persisted across restart"
+	echo "SimpleX SQLite/SQLCipher smoke test passed: identity persisted across restart"
 fi

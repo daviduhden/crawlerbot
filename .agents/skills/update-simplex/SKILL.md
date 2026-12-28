@@ -128,8 +128,9 @@ SQLite/SQLCipher and PostgreSQL client support depend on upstream
 compile-time flags, and runtime protocol/CLI behavior and legacy peer
 compatibility (such as removed SMP client versions) require CI/integration
 evidence, not static inspection. Builds are not fully hermetic (unpinned
-apt/apk packages and Cabal/Hackage resolution) and the scheduled update
-publish path does not cross-check prepared tree/index/patch-series hashes.
+apt/apk packages and Cabal/Hackage resolution) and ordinary interruptions can require a fresh preparation.
+Candidate builds and publication compare the complete prepared metadata
+digest (Chat then MQ). Keep the observed MQ head separate from the Chat pin.
 Prepared `simplexmq` patches currently feed `smp-server` but not the
 `simplex-chat` Cabal client build. Backup/rollback of real deployments is an
 operator procedure and must not be rehearsed against operator data.

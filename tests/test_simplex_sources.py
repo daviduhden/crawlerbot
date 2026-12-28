@@ -141,6 +141,7 @@ class ResolveUpdateTests(unittest.TestCase):
         self.assertEqual(result["chat_commit"], NEW_CHAT)
         self.assertEqual(result["mq_commit"], NEW_MQ)
         self.assertNotEqual(result["mq_commit"], MQ_MASTER)
+        self.assertEqual(result["mq_head"], MQ_MASTER)
         new_chat = result["chat_lock"]
         new_mq = result["mq_lock"]
         self.assertEqual(new_chat["commit"], NEW_CHAT)
@@ -215,6 +216,37 @@ source-repository-package
         self.assertFalse(result["changed"])
         self.assertEqual(result["chat_lock_text"], ss.dump_lock(chat))
         self.assertEqual(result["mq_lock_text"], ss.dump_lock(mq))
+
+        files[f"simplexmq/{OLD_MQ}/cabal.project"] += b"-- drift"
+        with self.assertRaisesRegex(ss.SourceError, "immutable revision"):
+            ss.resolve_update(
+                chat,
+                mq,
+                chat_commit=OLD_CHAT,
+                fetch=fetch,
+                resolve_ref=lambda url, branch: MQ_MASTER,
+            )
+
+    def test_candidate_digest_covers_metadata_even_when_commits_match(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            args = ["verify-candidate"]
+            for name, lock in zip(("chat", "mq"), sample_locks(), strict=True):
+                path = Path(tmp) / f"{name}.lock"
+                path.write_text(ss.dump_lock(lock), encoding="utf-8")
+                args.extend(
+                    [
+                        f"--{name}-lock",
+                        str(path),
+                        f"--expected-{name}-commit",
+                        lock["commit"],
+                        f"--expected-{name}-sha256",
+                        ss.sha256_file(path),
+                    ]
+                )
+            self.assertEqual(ss.main(args), 0)
+            with (Path(tmp) / "chat.lock").open("a", encoding="utf-8") as handle:
+                handle.write(" ")
+            self.assertEqual(ss.main(args), 1)
 
     def test_lock_validation_rejects_missing_or_bad_hashes(self):
         chat, mq = sample_locks(with_hashes=False)

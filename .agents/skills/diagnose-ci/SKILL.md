@@ -96,11 +96,13 @@ gated and non-force.
 Static review cannot execute actions, reproduce runner cache state, validate
 remote repository settings or prove runtime behavior; use manual CI logs and
 owner-authorized reruns for dynamic confirmation. Never dispatch workflows
-during static work. Known CI gaps to account for: `quality` does not run
-`actionlint`, its `py_compile` list omits some newer Python modules, the
-`containers` credential check only inspects compiler/version/backend markers,
-and update `publish` re-verifies candidate lock digests and prepared commit
-fields but not prepared tree/index/patch-series hashes.
+during static work. Check each downloaded lock against both resolver outputs
+(commit and SHA-256). Compare SHA-256 over the concatenated Chat then MQ
+source JSON in both build legs, the CLI image and publication. Keep the
+standalone image imports ahead of the long CLI build. PostgreSQL jobs use
+`scripts/ci/start-test-postgres.sh` on separate fresh runners with a generated
+password and non-superuser database owner. The quality job does not run
+`actionlint`. Runtime marker checks do not prove absence of all credentials.
 
 ## Maintenance & Continuous Learning
 When jobs, triggers, permissions, pinned actions, toolchain versions, cache

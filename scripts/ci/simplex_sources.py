@@ -188,7 +188,10 @@ def download_bytes(url: str, *, attempts: int = 3, timeout: int = 60) -> bytes:
             ) as resp:
                 if resp.status != 200:
                     raise SourceError(f"HTTP {resp.status} fetching {url}")
-                return resp.read()
+                data = resp.read(2**20 + 1)
+                if len(data) > 2**20:
+                    raise SourceError(f"upstream metadata exceeds 1 MiB: {url}")
+                return data
         except (OSError, urllib.error.URLError, SourceError) as exc:
             last_error = exc
             if attempt < attempts:
@@ -441,6 +444,8 @@ def resolve_update(
         if chat_commit
         else validate_commit(resolve_ref(chat_url, branch_chat), "simplex-chat commit")
     )
+    # Record the observed branch independently of the dependency selected by Chat.
+    mq_head = validate_commit(resolve_ref(mq_url, branch_mq), "simplexmq branch head")
     chat_project = fetch_upstream_file(
         "simplex-chat", resolved_chat, "cabal.project", fetch=fetch
     )
@@ -488,6 +493,16 @@ def resolve_update(
     )
     old_chat_hashes = chat.get("upstream_sha256")
     old_mq_hashes = mq.get("upstream_sha256")
+    for manifest, commit, hashes in (
+        (chat, resolved_chat, chat_hashes),
+        (mq, resolved_mq, mq_hashes),
+    ):
+        if manifest["commit"] == commit and "upstream_sha256" in manifest:
+            for name, digest in hashes.items():
+                if manifest["upstream_sha256"].get(name) != digest:
+                    raise SourceError(
+                        f"{manifest['name']} {commit}: {name} changed at an immutable revision"
+                    )
     metadata_changed = (
         old_chat_hashes != chat_hashes
         or old_mq_hashes != mq_hashes
@@ -522,6 +537,7 @@ def resolve_update(
         "changed": changed,
         "chat_commit": resolved_chat,
         "mq_commit": resolved_mq,
+        "mq_head": mq_head,
         "chat_branch": branch_chat,
         "mq_branch": branch_mq,
         "chat_version": chat_version,
@@ -564,6 +580,8 @@ def summary_markdown(
             f"branch `{result['mq_branch']}`)"
         ),
         "",
+        f"- Observed simplexmq branch head: `{result['mq_head']}` (Chat pin takes precedence)",
+        "",
         "### SHA-256 fingerprints",
         "",
         f"- base `sources/simplex-chat.lock`: `{base_chat_sha}`",
@@ -582,6 +600,7 @@ def command_resolve(args: argparse.Namespace) -> int:
     mq_path = Path(args.mq_lock)
     chat = read_json(chat_path)
     mq = read_json(mq_path)
+    validate_locks(chat, mq, chat_path=chat_path, mq_path=mq_path)
     result = resolve_update(
         chat,
         mq,
@@ -607,6 +626,7 @@ def command_resolve(args: argparse.Namespace) -> int:
             "chat_lock_sha256": base_chat_sha,
             "mq_lock_sha256": base_mq_sha,
         },
+        "mq_head": result["mq_head"],
         "candidate": {
             "chat_commit": result["chat_commit"],
             "mq_commit": result["mq_commit"],
@@ -733,15 +753,17 @@ def command_verify_candidate(args: argparse.Namespace) -> int:
     chat = read_json(chat_path)
     mq = read_json(mq_path)
     validate_locks(chat, mq, chat_path=chat_path, mq_path=mq_path)
+    for path, digest in (
+        (chat_path, args.expected_chat_sha256),
+        (mq_path, args.expected_mq_sha256),
+    ):
+        if sha256_file(path) != digest:
+            raise SourceError(f"{path}: candidate lock SHA-256 mismatch")
     expected_chat = args.expected_chat_commit.strip().lower()
     expected_mq = args.expected_mq_commit.strip().lower()
-    if expected_chat and chat["commit"] != validate_commit(
-        expected_chat, "expected simplex-chat commit"
-    ):
+    if chat["commit"] != validate_commit(expected_chat, "expected simplex-chat commit"):
         raise SourceError("downloaded simplex-chat manifest does not match input")
-    if expected_mq and mq["commit"] != validate_commit(
-        expected_mq, "expected simplexmq commit"
-    ):
+    if mq["commit"] != validate_commit(expected_mq, "expected simplexmq commit"):
         raise SourceError("downloaded simplexmq manifest does not match input")
     print(f"candidate manifests verified: {chat['commit']} + {mq['commit']}")
     return 0
@@ -790,8 +812,10 @@ def build_parser() -> argparse.ArgumentParser:
     )
     verify_candidate.add_argument("--chat-lock", default=str(CHAT_LOCK))
     verify_candidate.add_argument("--mq-lock", default=str(MQ_LOCK))
-    verify_candidate.add_argument("--expected-chat-commit", default="")
-    verify_candidate.add_argument("--expected-mq-commit", default="")
+    verify_candidate.add_argument("--expected-chat-commit", required=True)
+    verify_candidate.add_argument("--expected-chat-sha256", required=True)
+    verify_candidate.add_argument("--expected-mq-commit", required=True)
+    verify_candidate.add_argument("--expected-mq-sha256", required=True)
     verify_candidate.set_defaults(func=command_verify_candidate)
     return parser
 

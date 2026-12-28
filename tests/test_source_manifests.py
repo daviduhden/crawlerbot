@@ -3,7 +3,11 @@
 from __future__ import annotations
 
 import json
+import os
+import shutil
+import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -63,6 +67,120 @@ class SourceManifestTests(unittest.TestCase):
         for forbidden in ("--fuzz", " || true"):
             self.assertNotIn(forbidden, script)
 
+    def test_repeat_preparation_and_preserve_last_good_tree(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            script = root / "scripts/ci/prepare-simplex-source.sh"
+            script.parent.mkdir(parents=True)
+            shutil.copyfile(ROOT / script.relative_to(root), script)
+            repo = root / "fixture"
+            repo.mkdir()
+            # Redirect the official URL to a synthetic Git repository. Block
+            # every transport except local files, even if rewriting fails.
+            env = {
+                "PATH": os.environ["PATH"],
+                "HOME": tmp,
+                "GIT_CONFIG_NOSYSTEM": "1",
+                "GIT_ALLOW_PROTOCOL": "file",
+                "GIT_CONFIG_COUNT": "1",
+                "GIT_CONFIG_KEY_0": f"url.{repo.as_uri()}.insteadOf",
+                "GIT_CONFIG_VALUE_0": simplex_sources.CHAT_URL,
+            }
+
+            def git(*args: str) -> str:
+                return subprocess.check_output(
+                    ["git", *args], cwd=repo, env=env, text=True, timeout=15
+                ).strip()
+
+            git("init", "-q")
+            for name in simplex_sources.CHAT_HASHED_FILES:
+                (repo / name).write_text("fixture\n", encoding="utf-8")
+            (repo / "example").write_text("original\n", encoding="utf-8")
+            git("add", ".")
+            git(
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@example.invalid",
+                "commit",
+                "-qm",
+                "fixture",
+            )
+            commit = git("rev-parse", "HEAD")
+            patch = root / "patches/simplex-chat/0001-example.patch"
+            patch.parent.mkdir(parents=True)
+            patch.write_text(
+                "--- a/example\n+++ b/example\n@@ -1 +1 @@\n-original\n+patched\n",
+                encoding="utf-8",
+            )
+            lock = root / "sources/simplex-chat.lock"
+            lock.parent.mkdir()
+            manifest = {
+                "name": "simplex-chat",
+                "commit": commit,
+                "upstream_sha256": {
+                    name: simplex_sources.sha256_file(repo / name)
+                    for name in simplex_sources.CHAT_HASHED_FILES
+                },
+                "patches": [
+                    {"file": patch.name, "sha256": simplex_sources.sha256_file(patch)}
+                ],
+            }
+            target = root / "prepared"
+            metadata = root / "metadata.json"
+
+            def prepare() -> subprocess.CompletedProcess[str]:
+                lock.write_text(json.dumps(manifest), encoding="utf-8")
+                return subprocess.run(
+                    [
+                        "bash",
+                        str(script),
+                        "simplex-chat",
+                        simplex_sources.CHAT_URL,
+                        commit,
+                        str(target),
+                        "--metadata",
+                        str(metadata),
+                    ],
+                    check=False,
+                    cwd=root,
+                    env=env,
+                    text=True,
+                    capture_output=True,
+                    timeout=30,
+                )
+
+            first = prepare()
+            self.assertEqual(first.returncode, 0, first.stderr)
+            expected = metadata.read_bytes()
+            self.assertEqual(json.loads(expected)["patches"], manifest["patches"])
+            residue = target / "stale.orig"
+            residue.touch()
+            second = prepare()
+            self.assertEqual(second.returncode, 0, second.stderr)
+            self.assertFalse(residue.exists())
+            self.assertEqual(metadata.read_bytes(), expected)
+            self.assertEqual((target / "example").read_bytes(), b"patched\n")
+
+            sentinel = target / "keep"
+            sentinel.touch()
+            hidden = patch.with_name(".hidden.patch")
+            hidden.touch()
+            failure = prepare()
+            self.assertNotEqual(failure.returncode, 0)
+            self.assertIn("unexpected entry", failure.stderr)
+            hidden.unlink()
+            patch.write_bytes(b"corrupt")
+            failure = prepare()
+            self.assertNotEqual(failure.returncode, 0)
+            self.assertIn("patch series mismatch", failure.stderr)
+            manifest["commit"] = "0" * 40
+            failure = prepare()
+            self.assertNotEqual(failure.returncode, 0)
+            self.assertIn("does not match", failure.stderr)
+            self.assertTrue(sentinel.exists())
+            self.assertEqual(metadata.read_bytes(), expected)
+
     def test_workflows_have_scoped_triggers_and_permissions(self):
         expected = {
             "ci.yml": {"workflow_dispatch", "workflow_call"},
@@ -98,9 +216,17 @@ class SourceManifestTests(unittest.TestCase):
         self.assertIn("resolve", jobs["publish"]["needs"])
         self.assertIn("prepare-sources", jobs["publish"]["needs"])
         self.assertIn("validate", jobs["publish"]["needs"])
+        for key in ("simplex_chat_sha256", "simplex_mq_sha256", "prepared_sha256"):
+            self.assertIn(key, jobs["validate"]["with"])
         ci_jobs = workflows["ci.yml"]["jobs"]
         for job in ci_jobs.values():
             steps = job.get("steps") or []
+            verify = next(
+                step for step in steps if "verify-candidate" in step.get("run", "")
+            )
+            for repo in ("chat", "mq"):
+                self.assertIn(f"--expected-{repo}-sha256", verify["run"])
+                self.assertIn(f"--expected-{repo}-commit", verify["run"])
             self.assertTrue(
                 any(
                     "Download candidate SimpleX manifests" in str(s.get("name", ""))

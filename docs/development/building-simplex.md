@@ -48,8 +48,11 @@ Patch audit/regeneration procedure:
    directory matches the lock and applies the old patch to the fresh tree), or
    obtain a clean upstream tree in a fresh temporary directory with a direct
    `git clone`/checkout at the exact lock commit. Make the minimal intended edit
-   there and emit a unified diff with relative paths
-   (`git diff --no-ext-diff --binary > patches/<name>/NNNN-purpose.patch`).
+   there and emit a unified diff with relative paths. For example, set
+   `clean` to the edited temporary checkout and run
+   `git -C "$clean" diff --no-ext-diff --no-renames > patches/<name>/NNNN-purpose.patch`
+   from the crawlerbot root. Keep the old diff outside the repository until
+   review is complete. Use separate clean directories for each revision.
 4. Do not edit line numbers/hunks mechanically. Update the `patches` array in
    `sources/<name>.lock` with each new filename and SHA-256 digest, then verify
    by running the strict preparation script and full-integrity verification, for
@@ -68,7 +71,13 @@ Patch audit/regeneration procedure:
      --mq-cabal <fetched-simplexmq.cabal>
    ```
 
-Complete the same checks for `simplexmq` when it has patches, and run the CI
+Preparation checks the requested SHA and both Cabal files against the lock
+before initializing submodules. Use the corresponding candidate manifests in
+a separate staging checkout to check another revision. Keep both target and
+metadata outside the repository, with metadata outside the target. Compare
+the JSON from two preparations byte for byte. Hidden entries, symbolic links,
+empty changes and renames of protected files fail preparation. Complete the
+same checks for `simplexmq` and run the CI
 validation matrix before publishing lock updates. Pin-only `verify-sources.py`
 takes just the three positional arguments. The scheduled/manual update workflow
 does automatically apply any existing lock-declared patches strictly during
@@ -146,21 +155,22 @@ the same candidate pair. `build-simplex` installs GHC 9.14.2/Cabal 3.16.1.0
 from the pinned metadata commit, runs `scripts/ci/build-simplex-source.sh`,
 verifies `SHA256SUMS`, commit markers and compiled backend (it prints the
 version rather than asserting it equals the lock version), and uploads
-short-lived artifacts with `if-no-files-found: error`. Cache keys include lock manifests, patches and the
-build/preparation/verification scripts (but not the workflow file or
-`Dockerfile.simplex-cli`, so changes to workflow-level toolchain pins may not
-invalidate the cache); the Cabal cache is restored before toolchain
-installation. `simplex-integration` and `simplex-integration-postgres` verify
-`SHA256SUMS` and run isolated smoke tests against a dummy localhost SMP address
-only, using the runner-local PostgreSQL service with synthetic test-only
-credentials on the ephemeral runner for the PostgreSQL leg.
+short-lived artifacts with `if-no-files-found: error`. Cache keys include
+runner OS and architecture, backend, toolchain, lock files, patches, the CI
+workflow, CLI Dockerfile and build scripts. CI restores the cache before
+toolchain installation. `simplex-integration` and `simplex-integration-postgres` verify
+`SHA256SUMS` and run isolated smoke tests against dummy loopback SMP, XFTP
+and SOCKS endpoints. Each PostgreSQL job uses a separate ephemeral runner,
+a non-superuser database owner and a generated password.
 
 `.github/workflows/update-simplex.yml` runs weekly on `schedule` and on
 `workflow_dispatch` (optional full 40-hex commit inputs). Its `resolve` job
-resolves the simplex-chat upstream head once, derives the compatible
-simplexmq commit from simplex-chat's `cabal.project` (or validates an explicit
-mq commit against that pin), records SHA-256 fingerprints and uploads candidate
-manifests.
+records the MQ branch head independently and resolves Chat once unless an
+explicit commit was supplied. Chat's `cabal.project` selects MQ. A conflicting
+explicit MQ commit or a changed fingerprint at an unchanged commit stops
+resolution. The workflow retains resolution and source metadata and candidate
+locks for 14 days. Each validation job checks the exact commits and SHA-256
+of the downloaded manifests.
 `prepare-sources` validates strict clean preparation and integrity metadata;
 `validate` calls the reusable `ci` workflow with the same artifact; only the
 separate `publish` job has job-scoped `contents: write` and writes both lock
@@ -171,10 +181,14 @@ fixed owner identity and pushes with `GITHUB_TOKEN` without force. Failed
 validation preserves the previous validated pair. All job actions are pinned to
 full commit SHAs, checkouts disable credential persistence, and all
 non-publish jobs in the update/CI matrix are read-only (the separate manual
-SARIF workflow grants job-scoped `security-events: write`). Publish re-verifies
-candidate artifact digests and prepared-source commit fields, but does not
-cross-check prepared tree/index/patch-series hashes. Maintainers dispatch the
-manual workflows.
+SARIF workflow grants job-scoped `security-events: write`).
+
+The two source builds, CLI image and publication must match
+the SHA-256 of both prepared JSON files concatenated in Chat then MQ order.
+This covers the Git tree, index, submodules and patch series. Source builds
+run Cabal dry runs before compilation to distinguish solver errors. CI checks
+application image imports without networking before building the CLI.
+Maintainers dispatch the manual workflows.
 
 ## Updating snapshots
 
