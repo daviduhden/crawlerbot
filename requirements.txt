@@ -1,4 +1,4 @@
 # Pinned direct runtime dependencies. Review and update deliberately.
 websockets==17.4
-psycopg[binary]==3.3.10
+psycopg[binary]==3.3.11
 psycopg-pool==3.3.4

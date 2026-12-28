@@ -1,6 +1,6 @@
 # Development/CI-only dependencies (not copied into runtime images).
 # Keep pinned so Dependabot and the dependency graph cover lint/security tools.
-httpx2==2.18.1
+httpx2==2.18.2
 coverage==7.18.0
 pip-audit==2.10.1
 ruff==0.17.8
