@@ -26,8 +26,11 @@ candidate commits, or synchronizing `patches` arrays in `sources/*.lock`.
    checkouts afterward.
 4. Test strict application on a clean tree: `git apply --check` then `git
    apply --index` (no fuzz, no reverse or partial application, no `|| true`),
-   rejecting `.rej`/`.orig` and untracked residue. Confirm filename ordering
-   keeps the series deterministic.
+   rejecting `.rej`/`.orig` and untracked residue. Preparation requires the
+   matching lock revision and both Cabal fingerprints. Use isolated candidate
+   manifests for candidate checks. Reject hidden files, symlinks, no-op
+   patches and renames of protected files. Preserve the previous target
+   on failure and compare repeat-preparation metadata in CI.
 5. Synchronize the authoritative `patches` array (`file` + `sha256`) in
    `sources/simplex-chat.lock` or `sources/simplexmq.lock` with
    `patches/<name>/` exactly: every `*.patch` has one matching entry with its

@@ -10,9 +10,9 @@
 # applies the strict patch series declared in sources/<name>.lock in
 # deterministic filename order with git apply --check then git apply --index
 # (no fuzz, no partial or reverse application). Fingerprinted upstream build
-# files (cabal.project/*.cabal) may not be patched. The prepared tree and
-# provenance metadata are installed atomically only after all checks pass, and
-# failed/interrupted runs restore any previous target.
+# files (cabal.project/*.cabal) may not be patched. The tree and provenance metadata
+# are installed by separate renames after all checks pass. Roll back on
+# ordinary errors and catchable interruptions before the final rename.
 set -euo pipefail
 export LC_ALL=C
 export GIT_TERMINAL_PROMPT=0
@@ -94,7 +94,7 @@ COMMIT="${COMMIT,,}"
 	exit 2
 }
 
-REPO_ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+REPO_ROOT="$(cd "$(dirname "$0")/../.." && pwd -P)"
 LOCK_FILE="$REPO_ROOT/sources/$NAME.lock"
 [ -f "$LOCK_FILE" ] || {
 	echo "ERROR: missing source lock for patch policy: $LOCK_FILE" >&2
@@ -103,23 +103,27 @@ LOCK_FILE="$REPO_ROOT/sources/$NAME.lock"
 if [ -z "$PATCH_DIR" ]; then
 	PATCH_DIR="$REPO_ROOT/patches/$NAME"
 fi
-if [ ! -d "$PATCH_DIR" ]; then
+if [ ! -d "$PATCH_DIR" ] || [ -L "$PATCH_DIR" ]; then
 	echo "ERROR: patch directory not found: $PATCH_DIR" >&2
 	exit 1
 fi
-PATCH_DIR="$(cd "$PATCH_DIR" && pwd)"
+PATCH_DIR="$(cd "$PATCH_DIR" && pwd -P)"
 
 TARGET_PARENT="$(dirname "$TARGET")"
 mkdir -p "$TARGET_PARENT"
-TARGET_PARENT="$(cd "$TARGET_PARENT" && pwd)"
+TARGET_PARENT="$(cd "$TARGET_PARENT" && pwd -P)"
 TARGET="$TARGET_PARENT/$(basename "$TARGET")"
+if [[ $TARGET == */. || $TARGET == */.. || $TARGET == */ || "$REPO_ROOT/" == "$TARGET/"* || -L $TARGET || ( -e $TARGET && ! -d $TARGET ) ]]; then
+	echo "ERROR: expected a dedicated source directory" >&2
+	exit 2
+fi
 
 if [ -n "$METADATA" ]; then
 	mkdir -p "$(dirname "$METADATA")"
-	METADATA_PARENT="$(cd "$(dirname "$METADATA")" && pwd)"
+	METADATA_PARENT="$(cd "$(dirname "$METADATA")" && pwd -P)"
 	METADATA="$METADATA_PARENT/$(basename "$METADATA")"
-	if [[ $METADATA == "$TARGET" || $METADATA == "$TARGET/"* ]]; then
-		echo "ERROR: metadata path must be outside the prepared target" >&2
+	if [[ $METADATA == "$TARGET" || $METADATA == "$TARGET/"* || -d $METADATA || -L $METADATA ]]; then
+		echo "ERROR: metadata must be a regular file outside the prepared target" >&2
 		exit 2
 	fi
 fi
@@ -174,20 +178,20 @@ check_submodules() {
 }
 
 WORK_DIR="$(mktemp -d "$TARGET_PARENT/.prepare-${NAME}-XXXXXX")"
-OLD_TARGET=""
-TARGET_INSTALLED=0
-INSTALL_DONE=0
+INSTALL_STARTED=0
 METADATA_TMP=""
 cleanup() {
 	local status=$?
-	trap - EXIT INT TERM
+	trap - EXIT INT TERM HUP
 	set +e
-	if [ "$INSTALL_DONE" != "1" ]; then
-		if [ "$TARGET_INSTALLED" = "1" ]; then
+	# Inspect the actual renames, including signals between shell commands.
+	if [ "$INSTALL_STARTED" = 1 ] && { [ -e "$WORK_DIR/repo" ] || [ -e "$METADATA_TMP" ]; }; then
+		if [ ! -e "$WORK_DIR/repo" ]; then
 			rm -rf "$TARGET"
 		fi
-		if [ -n "$OLD_TARGET" ] && [ -d "$OLD_TARGET" ]; then
-			mv "$OLD_TARGET" "$TARGET"
+		if [ -d "$WORK_DIR/previous" ] && ! mv -T "$WORK_DIR/previous" "$TARGET"; then
+			echo "ERROR: previous $NAME tree retained in $WORK_DIR/previous" >&2
+			exit 1
 		fi
 	fi
 	if [ -n "$METADATA_TMP" ]; then
@@ -196,7 +200,10 @@ cleanup() {
 	rm -rf "$WORK_DIR"
 	exit "$status"
 }
-trap cleanup EXIT INT TERM
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
 
 echo "Preparing $NAME at $COMMIT"
 git init -q "$WORK_DIR/repo"
@@ -208,34 +215,30 @@ if [ "$ACTUAL_COMMIT" != "$COMMIT" ]; then
 	echo "ERROR: fetched $NAME commit $ACTUAL_COMMIT does not match requested $COMMIT" >&2
 	exit 1
 fi
-git -C "$WORK_DIR/repo" submodule update --init --recursive --depth 1
-check_clean_tree "$WORK_DIR/repo"
-check_submodules "$WORK_DIR/repo"
-check_for_rejects "$WORK_DIR/repo"
-
-PATCH_DIR_ENTRIES="$(find "$PATCH_DIR" -mindepth 1 -maxdepth 1)"
-while IFS= read -r entry; do
-	[ -n "$entry" ] || continue
-	base="$(basename "$entry")"
-	if [ -d "$entry" ]; then
-		echo "ERROR: unexpected directory in patch set: $base" >&2
-		exit 1
-	fi
-	case "$base" in
-	README.md | *.patch) ;;
-	*)
-		echo "ERROR: unexpected file in patch set: $base" >&2
-		exit 1
-		;;
-	esac
-done <<<"$PATCH_DIR_ENTRIES"
-
 EXPECTED_PATCHES=()
-EXPECTED_OUTPUT="$(python3 - "$LOCK_FILE" <<'PYEXPECTED'
+EXPECTED_OUTPUT="$(python3 - "$LOCK_FILE" "$NAME" "$COMMIT" "$WORK_DIR/repo" "$PATCH_DIR" <<'PYEXPECTED'
+import hashlib
 import json
+import re
 import sys
+from pathlib import Path
 
-lock = json.load(open(sys.argv[1], encoding="utf-8"))
+lock_path, repo_name, commit, root, patch_dir = sys.argv[1:]
+lock = json.loads(Path(lock_path).read_text(encoding="utf-8"))
+if lock.get("name") != repo_name or lock.get("commit") != commit:
+    raise SystemExit(f"ERROR: {repo_name} {commit} does not match {lock_path}")
+for name in ("cabal.project", f"{repo_name}.cabal"):
+    path = Path(root) / name
+    if path.is_symlink() or not path.is_file():
+        raise SystemExit(f"ERROR: expected a regular file for {repo_name} {name}")
+    actual = hashlib.sha256(path.read_bytes()).hexdigest()
+    if actual != lock["upstream_sha256"][name]:
+        raise SystemExit(f"ERROR: {repo_name} {commit} {name} SHA-256 mismatch ({actual})")
+for path in Path(patch_dir).iterdir():
+    if path.is_symlink() or not path.is_file() or (
+        path.name != "README.md" and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*\.patch", path.name)
+    ):
+        raise SystemExit(f"ERROR: unexpected entry in patch set: {path.name!r}")
 patches = lock.get("patches")
 if not isinstance(patches, list):
     raise SystemExit("ERROR: lock patches must be a list")
@@ -247,7 +250,7 @@ for entry in sorted(patches, key=lambda item: item["file"]):
     print(f"{name}={digest}")
 PYEXPECTED
 )" || {
-	echo "ERROR: could not load patch policy from $LOCK_FILE" >&2
+	echo "ERROR: source or patch verification failed for $LOCK_FILE" >&2
 	exit 1
 }
 while IFS= read -r line; do
@@ -263,6 +266,11 @@ if [ "${#PATCH_FILES[@]}" -ne "${#EXPECTED_PATCHES[@]}" ]; then
 	echo "ERROR: patch set mismatch for $NAME: found ${#PATCH_FILES[@]} file(s), lock declares ${#EXPECTED_PATCHES[@]}" >&2
 	exit 1
 fi
+
+git -C "$WORK_DIR/repo" submodule update --init --recursive --depth 1
+check_clean_tree "$WORK_DIR/repo"
+check_submodules "$WORK_DIR/repo"
+check_for_rejects "$WORK_DIR/repo"
 
 if [ "${#PATCH_FILES[@]}" -gt 0 ]; then
 	mkdir -p "$WORK_DIR/patches"
@@ -283,11 +291,17 @@ for i in "${!PATCH_FILES[@]}"; do
 		echo "ERROR: patch series mismatch: expected $expected_entry, got $actual_entry" >&2
 		exit 1
 	fi
-	echo "Checking patch $patch_base for $NAME"
+	echo "Checking patch $patch_base for $NAME at $COMMIT"
+	before_tree="$(git -C "$WORK_DIR/repo" write-tree)"
 	git -C "$WORK_DIR/repo" apply --check --whitespace=error "$staged_patch"
 	git -C "$WORK_DIR/repo" apply --index --whitespace=error "$staged_patch"
+	after_tree="$(git -C "$WORK_DIR/repo" write-tree)"
+	if [ "$before_tree" = "$after_tree" ]; then
+		echo "ERROR: patch $patch_base did not change $NAME at $COMMIT" >&2
+		exit 1
+	fi
 	check_for_rejects "$WORK_DIR/repo"
-	CHANGED_PATHS="$(git -C "$WORK_DIR/repo" diff --cached --name-only)"
+	CHANGED_PATHS="$(git -C "$WORK_DIR/repo" diff --cached --no-renames --name-only)"
 	while IFS= read -r changed_path; do
 		[ -n "$changed_path" ] || continue
 		for protected in "${PROTECTED_FILES[@]}"; do
@@ -378,24 +392,16 @@ if [ -n "$METADATA" ]; then
 		cd "$WORK_DIR/repo"
 		write_metadata "$WORK_DIR/metadata.json"
 	)
-fi
-
-if [ -e "$TARGET" ]; then
-	OLD_TARGET="$TARGET_PARENT/.old-${NAME}-$$"
-	rm -rf "$OLD_TARGET"
-	mv "$TARGET" "$OLD_TARGET"
-fi
-mv "$WORK_DIR/repo" "$TARGET"
-TARGET_INSTALLED=1
-if [ -n "$METADATA" ]; then
 	METADATA_TMP="$(mktemp "${METADATA}.tmp-XXXXXX")"
 	cp "$WORK_DIR/metadata.json" "$METADATA_TMP"
 	chmod 0644 "$METADATA_TMP"
-	mv -f "$METADATA_TMP" "$METADATA"
-	METADATA_TMP=""
 fi
-INSTALL_DONE=1
-if [ -n "$OLD_TARGET" ]; then
-	rm -rf "$OLD_TARGET"
+INSTALL_STARTED=1
+if [ -e "$TARGET" ]; then
+	mv -T "$TARGET" "$WORK_DIR/previous"
+fi
+mv -T "$WORK_DIR/repo" "$TARGET"
+if [ -n "$METADATA" ]; then
+	mv -fT "$METADATA_TMP" "$METADATA"
 fi
 echo "Prepared $NAME source at $TARGET (tree $TREE_HASH, ${#PATCH_FILES[@]} patch(es))"
