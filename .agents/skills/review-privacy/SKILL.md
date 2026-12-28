@@ -18,6 +18,8 @@ member indexing, media handling or notification features.
    collection is later disabled so old member data does not persist. Never
    answer ignored contacts. Validate incoming media/file descriptors are
    bounded, numeric-token checked and logged without filenames or captions.
+   Verify ignored and hidden contact checks, free space on both mounts,
+   persistent rolling quotas and replay handling on both SQL backends.
 3. Check exports use explicit allowlists (v2 `crawlerbot-groups-export`:
    community type, name/descriptions, known member count, public dates, link
    URL/type/join role) and include only active policy-compatible verified

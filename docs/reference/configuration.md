@@ -122,7 +122,7 @@ Both require GHC 9.14.2 and Cabal 3.16.1.0 from the pinned GHCup metadata. See
 | `DM_WORKER_CONCURRENCY` | `4` | Bounded direct-message worker concurrency (1–16) |
 | `DM_MAX_PENDING_TASKS` | `128` | Bounded pending DM task queue (16–2000) |
 | `MAX_MESSAGES_KEEP` | `1000` | **Code default only** (not environment-configurable): newest group messages kept globally in crawlerbot's DB; DM rows are excluded and pruned by `DM_RETENTION_DAYS` |
-| `MAX_INCOMING_FILE_BYTES` | `10485760` (10 MiB) | Reject larger incoming files (1024–104857600) |
+| `MAX_INCOMING_FILE_BYTES` | `10485760` (10 MiB) | Reject larger incoming files (1024–104857600). The [aggregate transfer limits](../security/privacy.md#incoming-files) also apply. |
 | `DM_RETENTION_DAYS` | `30` | Delete stored DMs older than this (0 keeps indefinitely; max 3650) |
 | `OSINT_ENABLED` | `0` | Opt-in master switch for member roster indexing, `/osint` and dashboard member APIs |
 | `MEMBER_INDEX_ENABLED` | `1` | Secondary gate when OSINT is enabled; only parsed when `OSINT_ENABLED` is true, and disabled otherwise |

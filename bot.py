@@ -18,6 +18,7 @@ import math
 import os
 import random
 import re
+import shutil
 import signal
 import sqlite3
 import sys
@@ -42,7 +43,7 @@ from community_search import normalize_search_text as _normalize_search_text
 from community_search import (
     parse_community_search_query as _parse_community_search_query,
 )
-from community_search import row_matches_search as _row_matches_search
+from community_search import row_matches_search
 from config import ConfigError, load_security_config
 from link_utils import (
     canonicalize_link_for_storage as _canonicalize_link_for_storage_impl,
@@ -50,6 +51,7 @@ from link_utils import (
 from link_utils import clean_link as _clean_link_impl
 from link_utils import extract_group_link_id as _extract_group_link_id
 from link_utils import is_short_community_link as _is_short_community_link
+from link_utils import public_profile_text
 from net_utils import http_get_via_socks
 from security_utils import (
     MAX_QUERY_LEN,
@@ -1733,19 +1735,17 @@ def _member_status_rank(ms: str) -> int:
     }.get(ms or "", 8)
 
 
+def _is_protocol_group_id(value: str | None) -> bool:
+    """Mutable profile hashes are local hints, never identity evidence."""
+    return bool(value and not value.startswith("profile:"))
+
+
 def _choose_existing_canonical(
     conn, group_id: int, public_group_id: str, group_link_id: str = ""
 ):
-    """Find an existing canonical row with the same LOCAL profile_dedup_id.
-
-    The `public_group_id` parameter = DB column value (misnomer) = usually
-    this bot's own profile:<hash>, NOT a global SimpleX ID.
-    Match ONLY on that string. Do NOT use group_link_id (it is per-link).
-    Returns canonical group_id (local crawler DB) or None.
-    """
-    if not public_group_id:
+    """Only protocol IDs can identify a canonical row without a known link."""
+    if not _is_protocol_group_id(public_group_id):
         return None
-    # Check by public_group_id (profile hash) — the only correct way
     row = conn.execute(
         """
         SELECT group_id FROM groups
@@ -1762,7 +1762,7 @@ def _choose_existing_canonical(
     ).fetchone()
     if row:
         return row["group_id"]
-    # NOTE: Fallback — if all groups with same profile are duplicates
+    # NOTE: Fallback — if all groups with same protocol ID are duplicates
     # (no canonical available), find the one with best status among ALL of them
     if public_group_id:
         row = conn.execute(
@@ -1781,14 +1781,7 @@ def _choose_existing_canonical(
         ).fetchone()
         if row:
             return row["group_id"]
-    # NOTE: NAME fallback (case-insensitive).
-    # If the admin changed the group description, the profile_dedup_key changes
-    # and the bot no longer recognizes the group as a duplicate. As a last
-    # fallback we search by name. This prevents the same group from being joined
-    # multiple times just because its description changed.
-    # Extracting the name from public_group_id (format profile:hash) is not possible,
-    # so the name is passed as a separate parameter.
-    return None  # profile-only match; upsert_group may still try exact-link lookup
+    return None
 
 
 def _find_canonical_by_known_link(
@@ -2008,13 +2001,7 @@ def _merge_cluster_extras(conn, canon_gid: int, dup_gids: list) -> int:
                     _vals,
                 )
                 changed += 1
-                log.info(
-                    "repair_dedup: canonical #%s profile refreshed from #%s (name=%r, members=%s)",
-                    canon_gid,
-                    src["group_id"],
-                    (src["name"] or "")[:40],
-                    src["member_count"],
-                )
+                log.info("Refreshed canonical profile during repair")
     except Exception as e:
         log.warning("repair_dedup: profile refresh failed for #%s: %s", canon_gid, e)
     # --- primary links of the duplicates -> aliases of the canonical ---
@@ -2076,7 +2063,7 @@ def _merge_cluster_extras(conn, canon_gid: int, dup_gids: list) -> int:
 def repair_dedup_invariants(conn=None) -> int:
     """Restore single-canonical invariants across clusters of local group rows.
 
-    Rows are unioned into clusters by duplicate_of edges, shared profile_dedup_id
+    Rows are unioned into clusters by duplicate_of edges, shared protocol IDs
     (the historical public_group_id column), and exact shared links. Each cluster
     keeps the best status/link-count/age canonical; extras are merged into it and
     cycles/self-marks are removed. Idempotent and safe to run periodically.
@@ -2127,7 +2114,7 @@ def repair_dedup_invariants(conn=None) -> int:
 
         pg = defaultdict(list)
         for r in rows:
-            if r["pgid"]:
+            if _is_protocol_group_id(r["pgid"]):
                 pg[r["pgid"]].append(r["group_id"])
         for gids in pg.values():
             if len(gids) > 1:
@@ -2232,7 +2219,7 @@ def repair_dedup_invariants(conn=None) -> int:
 
 def _check_dedup_after_update(conn, group_id: int, new_public_group_id: str):
     """After a group is updated (name/description change), re-check whether
-    the new profile hash matches another group.
+    the protocol ID matches another group.
     If so, decide who stays and who leaves based on ROLE (not just age):
     - Higher score (better role) stays as the canonical
     - Lower score (worse role) leaves
@@ -2240,7 +2227,7 @@ def _check_dedup_after_update(conn, group_id: int, new_public_group_id: str):
     For active/pending duplicate states, queue /_leave and mark 'leaving' until
     reconciliation confirms; otherwise only record the duplicate mark.
     """
-    if not new_public_group_id:
+    if not _is_protocol_group_id(new_public_group_id):
         return None
     row = conn.execute(
         """
@@ -2412,7 +2399,7 @@ def upsert_group(
     """Create or update a group row and reconcile dedup/alias state.
 
     Canonicalizes metadata, derives the local profile_dedup_id, detects recycled
-    CLI groupIds, resolves new groupIds against known profiles/links, keeps one
+    CLI groupIds, resolves new groupIds against protocol IDs and links, keeps one
     canonical row per cluster, migrates aliases, queues /_leave for duplicates,
     and emits /notify events after commit. This is the main write path for group
     profile and membership-state updates.
@@ -2458,84 +2445,32 @@ def upsert_group(
             )
             # clean_public_group_id == profile_dedup_id for almost all P2P groups
 
-            # NOTE (recycled groupId bug):
-            # The SimpleX CLI uses SQLite AUTOINCREMENT for group_id. When a group is
-            # deleted by the CLI (via /_delete entity), SQLite CAN recycle the same group_id
-            # for a LATER, different group. This causes a critical bug:
-            # - groupId 22 used to be group X (profile hash A) → deleted
-            # - a group deleted by its creator and re-created gets a DIFFERENT profile hash
-            # - crawler.db still has the old entry with duplicate_of_group_id=21
-            # - the code treats the new event as a "replay" → auto-leave of the WRONG group
-            #
-            # Fix: if the groupId exists but the new profile hash is DIFFERENT from the old
-            # stored public_group_id, the groupId was recycled for a different group.
-            # In that case:
-            # 1. Reset duplicate_of_group_id=NULL (the new group is not a duplicate of the old canonical)
-            # 2. Treat the groupId as NEW (existing = None for the dedup logic)
-            _legacy_id_upgrade = bool(
-                existing
-                and clean_public_group_id
-                and (
-                    (
-                        str(existing["public_group_id"]).startswith("profile:")
-                        and not clean_public_group_id.startswith("profile:")
-                    )
-                    or (
-                        not str(existing["public_group_id"]).startswith("profile:")
-                        and clean_public_group_id.startswith("profile:")
-                    )
-                )
-            )
+            # A profile edit cannot establish a change of identity. Only
+            # reset an existing alias when two known protocol IDs disagree.
             if (
                 existing
-                and existing["public_group_id"]
-                and clean_public_group_id
+                and _is_protocol_group_id(existing["public_group_id"])
+                and _is_protocol_group_id(clean_public_group_id)
                 and existing["public_group_id"] != clean_public_group_id
-                and not _legacy_id_upgrade
             ):
-                # NOTE: the periodic refresh reports, for left rows,
-                # a DEGRADED profile from a zombie (displayName only, empty description):
-                # the hash changes and this branch mistook a KNOWN duplicate for a
-                # "recycled groupId", clearing duplicate_of_group_id. With the mark set to
-                # NULL the zombie became the canonical of its own pgid sub-cluster
-                # (a lower-priority row became canonical) and the webui showed the group twice
-                # until the repair fixed it (a ~5 min oscillation).
-                # If the row is left and its canonical is ALIVE, the mark is reliable:
-                # do NOT recycle, keep existing (and the mark).
-                _zombie_keep = False
-                if (
-                    existing["status"] in ("left",)
-                    and existing["duplicate_of_group_id"]
-                ):
-                    _zt = conn.execute(
+                keep_alias = False
+                if existing["status"] == "left" and existing["duplicate_of_group_id"]:
+                    target = conn.execute(
                         "SELECT status FROM groups WHERE group_id=?",
                         (existing["duplicate_of_group_id"],),
                     ).fetchone()
-                    if _zt and _zt["status"] in (
-                        "joined",
-                        "pending_review",
-                        "pending_approval",
-                        "connecting",
-                    ):
-                        _zombie_keep = True
-                if _zombie_keep:
-                    log.info(
-                        "Group #%s profile hash changed (zombie refresh, name=%s) but is a known "
-                        "duplicate of live #%s: keeping duplicate_of_group_id mark",
-                        group_id,
-                        clean_name or "?",
-                        existing["duplicate_of_group_id"],
+                    keep_alias = bool(
+                        target
+                        and target["status"]
+                        in (
+                            "joined",
+                            "pending_review",
+                            "pending_approval",
+                            "connecting",
+                        )
                     )
-                else:
-                    log.warning(
-                        "Group #%s recycled by CLI: old profile=%s (name=%s), new profile=%s (name=%s). "
-                        "Resetting duplicate_of_group_id and treating as new group.",
-                        group_id,
-                        existing["public_group_id"][:60],
-                        existing["name"] or "?",
-                        clean_public_group_id[:60],
-                        clean_name or "?",
-                    )
+                if not keep_alias:
+                    log.warning("Protocol identity changed, resetting local alias")
                     conn.execute(
                         "UPDATE groups SET duplicate_of_group_id=NULL WHERE group_id=?",
                         (group_id,),
@@ -2603,8 +2538,7 @@ def upsert_group(
                     canonical = _choose_existing_canonical(
                         conn, group_id, clean_public_group_id, clean_group_link_id
                     )
-                # NOTE: EXACT-LINK fallback. If the profile hash does not
-                # match (because the admin changed the description), check whether the EXACT
+                # Without a protocol ID match, check whether the exact
                 # link is associated with an existing group in submitted_links or
                 # appears in group_alias_links. If yes, it is a rejoin with a known link — update
                 # the existing group instead of creating a new one.
@@ -2721,13 +2655,7 @@ def upsert_group(
                                     f"UPDATE groups SET {', '.join(_sets)}, last_updated=datetime('now') WHERE group_id=?",
                                     _vals,
                                 )
-                                log.info(
-                                    "Dedup: canonical #%s profile refreshed from rejoin of new groupId #%s (name=%r, members=%s)",
-                                    canonical,
-                                    group_id,
-                                    clean_name[:40],
-                                    member_count,
-                                )
+                                log.info("Refreshed canonical profile on rejoin")
                         # New row not inserted yet; still force canonical stays visible.
                         conn.execute(
                             "UPDATE groups SET duplicate_of_group_id=NULL WHERE group_id=?",
@@ -3135,9 +3063,7 @@ def upsert_group(
                     "Dedup: group #%s already known, skip auto-leave (replay protection)",
                     group_id,
                 )
-            # NOTE: post-update dedup. If the group was
-            # updated (name/description change), the new profile hash might
-            # match a different group. Re-check and deduplicate.
+            # Recheck protocol IDs after profile updates.
             if not effective_duplicate_of and clean_public_group_id:
                 _check_dedup_after_update(conn, group_id, clean_public_group_id)
     finally:
@@ -4138,10 +4064,10 @@ def build_public_export_file(contact_id: int | None = None) -> str:
             groups.append(
                 {
                     "community_type": ctype,
-                    "name": g["name"] or "",
-                    "full_name": g["full_name"] or "",
-                    "bio": g["short_descr"] or "",
-                    "description": g["description"] or "",
+                    "name": public_profile_text(g["name"]),
+                    "full_name": public_profile_text(g["full_name"]),
+                    "bio": public_profile_text(g["short_descr"]),
+                    "description": public_profile_text(g["description"]),
                     "welcome_message": "",
                     "member_count": int(g["member_count"]) if known else None,
                     "discovered_at": g["discovered_at"] or "",
@@ -4598,6 +4524,20 @@ def _public_link_matches_filters(
         if role != community.JOIN_ROLE_UNKNOWN:
             roles.add(role)
     return roles
+
+
+def _public_profile(row: dict) -> dict:
+    public = dict(row)
+    for field in ("name", "full_name", "short_descr", "description"):
+        if field in public:
+            public[field] = public_profile_text(public[field])
+    return public
+
+
+def _row_matches_search(
+    row: dict, raw_q: str, exact: str | None, use_regex: bool
+) -> bool:
+    return row_matches_search(_public_profile(row), raw_q, exact, use_regex)
 
 
 def _notify_row_matches(query: str, row_new: dict, row_old, conn=None):
@@ -5238,6 +5178,7 @@ def search_groups(
                     d, filters, public_join_roles=roles
                 ):
                     continue
+                d = _public_profile(d)
                 hay = " ".join(
                     [
                         str(d.get("name") or ""),
@@ -6163,6 +6104,90 @@ async def send_message(
         piece = "".join(chunk)
         await _send_one(piece, "final chunk send_message")
     return dict(last_result)
+
+
+def _incoming_transfer(resp: dict) -> tuple[int, int, int] | None:
+    """Extract a direct incoming file from the CLI's AChatItem envelope."""
+    try:
+        envelope = resp["chatItem"]
+        info = envelope["chatInfo"]
+        item = envelope["chatItem"]
+        if info["type"] != "direct" or item["chatDir"]["type"] != "directRcv":
+            return None
+        contact = info["contact"]["contactId"]
+        file = item["file"]
+        fid = file["fileId"]
+        size = file["fileSize"]
+    except (KeyError, TypeError):
+        return None
+    if any(type(n) is not int or not 0 < n < 2**63 for n in (contact, fid, size)):
+        return None
+    if size > MAX_INCOMING_FILE_BYTES:
+        return None
+    return contact, fid, size
+
+
+def _allow_transfer(contact: int, fid: int, size: int, *, complete: bool) -> bool:
+    """Charge reservations before /freceive, including failed and pending transfers."""
+    try:
+        with contextlib.closing(_connect()) as conn, db_layer.transaction(conn):
+            # Serialize readers on the same row in PostgreSQL. SQLite uses
+            # BEGIN IMMEDIATE. Keep the ledger bounded across process restarts.
+            key = "frontend_file_reservations"
+            conn.execute(
+                "INSERT INTO bot_state(key,value) VALUES(?, '[]') "
+                "ON CONFLICT(key) DO UPDATE SET value=bot_state.value",
+                (key,),
+            )
+            if not conn.execute(
+                "SELECT 1 FROM contacts WHERE contact_id=? AND ignored=0 AND hidden=0",
+                (contact,),
+            ).fetchone():
+                return False
+            now = int(time.time())
+            raw = conn.execute(
+                "SELECT value FROM bot_state WHERE key=?", (key,)
+            ).fetchone()[0]
+            ledger = [r for r in json.loads(raw) if r[0] > now - 86400]
+            prior = next((r for r in ledger if r[2] == fid), None)
+            if complete:
+                if not prior or prior[1:] != [contact, fid, size, False]:
+                    return False
+                prior[4] = True
+            else:
+                own = [r for r in ledger if r[1] == contact]
+                if (
+                    prior
+                    or len(ledger) >= 32
+                    or len(own) >= 4
+                    or sum(r[3] for r in own) + size > 16 * 1024**2
+                    or sum(r[3] for r in ledger) + size > 64 * 1024**2
+                ):
+                    return False
+                ledger.append([now, contact, fid, size, False])
+            # Both copies can share a filesystem. Reserve space for all
+            # outstanding transfers even when the CLI has not started yet.
+            headroom = 256 * 1024**2 + 2 * sum(r[3] for r in ledger)
+            if any(
+                shutil.disk_usage(path).free < headroom
+                for path in ("/app/simplex-data/files", "/app/data")
+            ):
+                return False
+            conn.execute(
+                "UPDATE bot_state SET value=? WHERE key=?", (json.dumps(ledger), key)
+            )
+            return True
+    except (
+        sqlite3.Error,
+        OSError,
+        RuntimeError,
+        TypeError,
+        ValueError,
+        IndexError,
+        KeyError,
+    ) as exc:
+        log.warning("Inbound transfer policy unavailable (%s)", type(exc).__name__)
+        return False
 
 
 # ── Bot ───────────────────────────────────────────────────────────
@@ -8410,7 +8435,7 @@ class CrawlerBot:
                         primary_link = (row["link"] if row else "") or ""
                         # Collect related local group_ids
                         related = {int(gid)}
-                        if pub:
+                        if _is_protocol_group_id(pub):
                             for r in conn.execute(
                                 "SELECT group_id FROM groups WHERE public_group_id=? AND group_id IS NOT NULL",
                                 (pub,),
@@ -8850,24 +8875,17 @@ class CrawlerBot:
             pass
 
         elif etype == "rcvFileComplete":
+            transfer = _incoming_transfer(resp)
+            if (
+                self.role != "frontend"
+                or not transfer
+                or not _allow_transfer(*transfer, complete=True)
+            ):
+                return
             # File download finished - copy to media folder (bounded, manual I/O)
             try:
-                file_info = resp.get("chatItem", resp)
-                if not isinstance(file_info, dict):
-                    file_info = {}
-                ci = file_info.get("chatItem", file_info)
-                if not isinstance(ci, dict):
-                    ci = {}
-                chat_info = file_info.get("chatInfo") or resp.get("chatInfo") or {}
-                if not isinstance(chat_info, dict):
-                    chat_info = {}
-                content = ci.get("content", {}) or {}
-                mc = content.get("msgContent", {}) if isinstance(content, dict) else {}
-                if not isinstance(mc, dict):
-                    mc = {}
-                file_data = ci.get("file") or mc.get("file") or {}
-                if not isinstance(file_data, dict):
-                    file_data = {}
+                ci = resp["chatItem"]["chatItem"]
+                file_data = ci["file"]
                 file_source = file_data.get("fileSource") or {}
                 if not isinstance(file_source, dict):
                     file_source = {}
@@ -8877,35 +8895,14 @@ class CrawlerBot:
                 file_name = str(file_data.get("fileName") or "")
 
                 if file_path:
-                    sim_root = Path("/app/simplex-data").resolve()
-                    base_name = os.path.basename(file_path)
-                    candidate_paths = [
-                        sim_root / "files" / base_name,
-                        sim_root / base_name,
-                    ]
-                    # Also accept an explicit path already inside the mounted
-                    # read-only SimpleX files root.
-                    try:
-                        explicit = Path(file_path)
-                        if explicit.is_absolute():
-                            candidate_paths.insert(0, explicit)
-                    except (OSError, ValueError):
-                        pass
-                    src_path = None
-                    for cand in candidate_paths:
+                    files_root = Path("/app/simplex-data/files")
+                    src_path = files_root / Path(file_path).name
+                    if files_root.is_symlink() or src_path.is_symlink():
+                        return
+                    base_name = src_path.name
+                    if src_path.is_file():
                         try:
-                            resolved = cand.resolve()
-                            if not resolved.is_relative_to(sim_root):
-                                continue
-                            if resolved.is_file() and not resolved.is_symlink():
-                                src_path = resolved
-                                break
-                        except OSError:
-                            continue
-
-                    if src_path is not None:
-                        try:
-                            if src_path.stat().st_size > MAX_INCOMING_FILE_BYTES:
+                            if src_path.stat().st_size > transfer[2]:
                                 log.warning("rcvFileComplete: rejecting oversized file")
                                 return
                         except OSError:
@@ -8959,7 +8956,7 @@ class CrawlerBot:
                                             if not buf:
                                                 break
                                             copied += len(buf)
-                                            if copied > MAX_INCOMING_FILE_BYTES:
+                                            if copied > transfer[2]:
                                                 raise ValueError(
                                                     "incoming file grew past limit"
                                                 )
@@ -8984,69 +8981,25 @@ class CrawlerBot:
                             "chatItemId",
                             ci.get("id", (ci.get("meta") or {}).get("itemId")),
                         )
-                        ci_type = chat_info.get("type", "")
-                        ci_contact_id = None
-                        ci_group_id = None
-                        if ci_type == "direct":
-                            ci_contact_id = (chat_info.get("contact") or {}).get(
-                                "contactId"
-                            )
-                        elif ci_type == "group":
-                            ci_group_id = (chat_info.get("groupInfo") or {}).get(
-                                "groupId"
-                            )
-                        if chat_item_id is not None and (
-                            ci_contact_id is not None or ci_group_id is not None
-                        ):
-                            conn = _connect()
-                            try:
-                                if ci_contact_id is not None:
-                                    conn.execute(
-                                        "UPDATE messages SET file_path=?"
-                                        " WHERE chat_item_id=? AND contact_id=?",
-                                        (dst, str(chat_item_id), ci_contact_id),
-                                    )
-                                    row = conn.execute(
-                                        "SELECT group_id, contact_id FROM messages "
-                                        "WHERE chat_item_id=? AND contact_id=?",
-                                        (str(chat_item_id), ci_contact_id),
-                                    ).fetchone()
-                                else:
-                                    conn.execute(
-                                        "UPDATE messages SET file_path=?"
-                                        " WHERE chat_item_id=? AND group_id=?",
-                                        (dst, str(chat_item_id), ci_group_id),
-                                    )
-                                    row = conn.execute(
-                                        "SELECT group_id, contact_id FROM messages "
-                                        "WHERE chat_item_id=? AND group_id=?",
-                                        (str(chat_item_id), ci_group_id),
-                                    ).fetchone()
-                                conn.commit()
-                            finally:
-                                conn.close()
-
-                            # Delete the internal SimpleX copy through the
-                            # official API (pinned CLI: /_delete item ... internal).
-                            if row:
-                                ref = (
-                                    f"#{int(row['group_id'])}"
-                                    if row["group_id"]
-                                    else f"@{int(row['contact_id'])}"
-                                )
+                        if chat_item_id is not None:
+                            contact_id = transfer[0]
+                            with (
+                                contextlib.closing(_connect()) as conn,
+                                db_layer.transaction(conn),
+                            ):
+                                updated = conn.execute(
+                                    "UPDATE messages SET file_path=? "
+                                    "WHERE chat_item_id=? AND contact_id=? AND group_id IS NULL",
+                                    (dst, str(chat_item_id), contact_id),
+                                ).rowcount
+                            if updated:
                                 try:
-                                    _del_cmd = build_delete_item_command(
-                                        ref, chat_item_id
+                                    command = build_delete_item_command(
+                                        f"@{contact_id}", chat_item_id
                                     )
-                                    self._spawn_cli_task(_del_cmd, timeout=12)
+                                    self._spawn_cli_task(command, timeout=12)
                                 except ValueError:
-                                    log.warning(
-                                        "rcvFileComplete: invalid delete command arguments"
-                                    )
-                                log.info(
-                                    "Scheduled internal deletion of media chat item %s to save space",
-                                    chat_item_id,
-                                )
+                                    log.warning("Invalid media deletion arguments")
                     else:
                         log.warning(
                             "rcvFileComplete: file not found under SimpleX files root"
@@ -9055,52 +9008,15 @@ class CrawlerBot:
                 log.error("File save error: %s", type(e).__name__)
 
         elif etype == "rcvFileDescrReady":
-            # Scraper: never auto-accept files (per instructions — no media downloads)
-            if self.role == "scraper":
-                log.info(
-                    "rcvFileDescrReady: ignoring file transfer (auto-download disabled for scraper)"
+            transfer = _incoming_transfer(resp)
+            if (
+                self.role == "frontend"
+                and transfer
+                and _allow_transfer(*transfer, complete=False)
+            ):
+                await send_cmd(
+                    self.ws, f"/freceive {transfer[1]}", hold_until_wait=False
                 )
-            else:
-                # Frontend (DMs): auto-accept files from users so they can be downloaded
-                try:
-                    file_info = resp.get("chatItem", resp)
-                    ci = file_info.get("chatItem", file_info)
-                    content = ci.get("content", {})
-                    mc = content.get("msgContent", {})
-                    file_data = ci.get("file", mc.get("file", {}))
-                    file_id = file_data.get("fileId")
-                    file_size = file_data.get("fileSize") or file_data.get("size") or 0
-                    try:
-                        file_size = int(file_size)
-                    except (TypeError, ValueError):
-                        file_size = 0
-                    if isinstance(file_id, bool) or not isinstance(file_id, (int, str)):
-                        log.warning(
-                            "rcvFileDescrReady: missing or invalid fileId in payload"
-                        )
-                        return
-                    file_id = str(file_id)
-                    if not re.fullmatch(r"[0-9]{1,32}", file_id) or int(file_id) <= 0:
-                        log.warning(
-                            "rcvFileDescrReady: invalid numeric fileId in payload"
-                        )
-                        return
-                    if file_size <= 0 or file_size > MAX_INCOMING_FILE_BYTES:
-                        log.warning(
-                            "rcvFileDescrReady: rejecting file with missing/invalid "
-                            "or oversized size (%s bytes)",
-                            file_size,
-                        )
-                        return
-                    log.info(
-                        "rcvFileDescrReady: auto-accepting file transfer (%d bytes)",
-                        file_size,
-                    )
-                    await send_cmd(
-                        self.ws, f"/freceive {file_id}", hold_until_wait=False
-                    )
-                except Exception as e:
-                    log.error("rcvFileDescrReady auto-accept error: %s", e)
 
         elif etype == "chatItemDeleted":
             # Message was deleted; we already processed it on arrival
@@ -9993,12 +9909,7 @@ class CrawlerBot:
                                 (_new_name, _new_full, _new_short, _new_desc, _gid),
                             )
                             _conn_upd.commit()
-                            log.info(
-                                "Group #%s profile updated from newChatItems: name=%s short=%s",
-                                _gid,
-                                _new_name,
-                                _new_short[:30],
-                            )
+                            log.info("Updated group profile from chat event")
                             # Recompute the profile hash using the same fields
                             # as upsert_group, then check for duplicates.
                             _new_profile_key = _profile_dedup_key(
@@ -11320,7 +11231,10 @@ class CrawlerBot:
                     if filtered_rows:
                         lines = []
                         for idx, r in enumerate(filtered_rows, 1):
-                            name = r["name"] or f"User #{r['group_id']}"
+                            name = (
+                                public_profile_text(r["name"])
+                                or f"User #{r['group_id']}"
+                            )
                             # NOTE: do not show status_note in the group name
                             # (users want just the name, without [pending_approval] / [left] / etc.)
                             status_note = ""
@@ -11399,7 +11313,7 @@ class CrawlerBot:
 
                         lines = []
                         for idx, r in enumerate(rows, 1):
-                            lines.append(f"{idx}. {r['name']}")
+                            lines.append(f"{idx}. {public_profile_text(r['name'])}")
                         lines.append(i18n.t(user_lang, "bot.reportlisting_tip"))
 
                         msg_chunk = []
@@ -11472,7 +11386,7 @@ class CrawlerBot:
                                     """,
                                         (contact_id, gname_low),
                                     )
-                                    reported_names.append(gname)
+                                    reported_names.append(public_profile_text(gname))
                     finally:
                         conn.close()
 
@@ -11670,7 +11584,7 @@ class CrawlerBot:
                             canon_row = None
                         if canon_row:
                             gid = canon_row["group_id"]
-                            gname = canon_row["name"] or "Unknown"
+                            gname = public_profile_text(canon_row["name"]) or "Unknown"
                             gstatus = canon_row["status"] or "unknown"
                             gcount = canon_row["member_count"] or 0
                             _gctype = community.normalize_community_type(
@@ -12206,7 +12120,7 @@ class CrawlerBot:
                             gmap: dict = {}
                             for m in members:
                                 gid = m["display_group_id"] or m["raw_group_id"]
-                                gname = m["group_name"] or ""
+                                gname = public_profile_text(m["group_name"])
                                 # Deduplicate by group NAME (case-insensitive), not by gid.
                                 # This prevents the same group appearing multiple times
                                 # when the bot joined it with different links (duplicates).
@@ -12480,6 +12394,7 @@ class CrawlerBot:
             )
 
     def _format_result(self, r: dict, lang: str = i18n.DEFAULT_LOCALE) -> str:
+        r = _public_profile(r)
         name = r.get("name", "?")
         desc = r.get("description", "")
         short_desc = r.get("short_descr", "")
@@ -14902,36 +14817,7 @@ class CrawlerBot:
 
 
 def run_backfill_dedup():
-    """Recompute duplicate_of_group_id for all existing groups.
-    Uses profile_key (sha256 of name|fullname|description|shortdescr) to identify
-    duplicate groups. For each cluster, marks everyone but the canonical as a duplicate.
-    Canonical = highest status priority (joined > pending > left > deleted).
-
-    NOTE: NEVER mark joined groups as duplicates of other joined groups.
-    If two groups are both joined, the userJoinedGroup handler's auto-leave will
-    take care of it when the bot joins the duplicate. Only mark as a duplicate
-    when the canonical has a higher status priority than the duplicate.
-    Rows already link-unified to a live canonical outside the profile cluster
-    are left untouched. Always recompute (not only when NULL) to break cycles.
-    """
-    import hashlib as _hashlib
-    import re as _re
-
-    def _norm_v(v, m=2000):
-        if not v:
-            return ""
-        return _re.sub(r"\s+", " ", str(v).strip().lower())[:m]
-
-    def _pk(name, full, desc, short):
-        n = _norm_v(name, 300)
-        f = _norm_v(full, 300)
-        d = _norm_v(desc, 4000)
-        s = _norm_v(short, 1000)
-        if not n:
-            return ""
-        return _hashlib.sha256(
-            f"{n}|{f}|{d}|{s}".encode("utf-8", errors="ignore")
-        ).hexdigest()
+    """Backfill by protocol ID, then repair known aliases and exact links."""
 
     _STATUS_PRIO = {
         "joined": 0,
@@ -14945,13 +14831,13 @@ def run_backfill_dedup():
     try:
         conn = _connect()
         rows = conn.execute("""
-            SELECT group_id, name, full_name, description, short_descr, status, duplicate_of_group_id
+            SELECT group_id, public_group_id, status, duplicate_of_group_id
             FROM groups WHERE status NOT IN ('deleted')
         """).fetchall()
         clusters = {}
         for r in rows:
-            pk = _pk(r["name"], r["full_name"], r["description"], r["short_descr"])
-            if pk:
+            pk = r["public_group_id"]
+            if _is_protocol_group_id(pk):
                 clusters.setdefault(pk, []).append(dict(r))
         dups = {k: v for k, v in clusters.items() if len(v) > 1}
         total_marked = 0

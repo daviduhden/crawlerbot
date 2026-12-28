@@ -6,6 +6,15 @@ import link_utils as lu
 
 
 class LinkUtilsTests(unittest.TestCase):
+    def test_public_profile_redaction(self):
+        for value in (
+            "[join](simplex:/g#token)",
+            "example.test/c#token",
+            "https%3A%2F%2Fexample.test%2Fg%23token",
+            "simplex:/invitation#token",
+        ):
+            self.assertEqual(lu.public_profile_text("主题 " + value), "主题 …")
+
     def test_short_community_links_trim_and_normalize(self):
         """Bot/web shared cleanup accepts /g# and /c# without altering valid links."""
         group_link = "https://smp.example/g#I30wHTKrkDaL8MF4c4cF0F8FL9qkss97SKirxP_53qM"

@@ -143,3 +143,27 @@ These are current implementation limitations, not intended policy:
   global 1000-row cap until knocking ends.
 - Some operational tables and contact/group avatars should be reviewed manually
   during cleanup or retention audits until code-side pruning is added.
+
+## Public profiles and group identity
+
+Bot search, notifications and both public exports redact URL and invitation
+tokens from profile text. An ellipsis replaces each matching token, including
+ordinary HTTP links. The authorized managed-link list is rendered separately.
+The dashboard retains raw fields for administration.
+
+A local `profile:` hash is a hint only. Automatic deduplication uses protocol
+IDs, exact known links and existing alias records. Similar names or identical
+descriptions can belong to distinct groups. Review historical aliases before
+making changes to them. Existing associations are preserved on upgrade.
+
+## Incoming files
+
+Only the frontend accepts direct incoming files from known, visible,
+non-ignored contacts. The rolling 24-hour limits are four files and 16 MiB
+per contact, and 32 files and 64 MiB overall. Pending and failed requests
+count toward both limits. The frontend checks free space on both mounts,
+reserving 256 MiB plus space for two copies of the charged bytes. Missing
+mounts or unavailable policy data prevent acceptance. A completion must match
+an unexpired reservation and can be copied only once. Monitor disk usage and
+apply filesystem quotas as needed. The limits govern incoming transfers and
+do not reclaim existing files from SimpleX storage.

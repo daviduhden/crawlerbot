@@ -31,12 +31,16 @@ web request security, or runtime module packaging.
    shutdown and DB/CLI outages fail-closed, and recover an existing identity
    at startup—create only on explicit no-address response, never on timeout or
    database failure. Keep outbox/notification deduplication atomic.
+   Never use mutable `profile:` hashes for group identity, automatic leaves,
+   alias reassignment or ban propagation. Check periodic repair and backfill
+   alongside event handling.
 4. Bounds on `/source` and media: `/source` archives are public source only
    with bounded entry count/uncompressed size, path/zip-slip validation and
    exclusion of VCS, env, secret, database and key paths. Incoming file
    descriptors require positive bounded size, numeric `fileId` validation and
-   bounded auto-accept; enforce media/captcha retention and gate OSINT
-   temporary media routes on `OSINT_ENABLED`.
+   a durable per-contact and global quota before auto-acceptance. Require
+   matching single-use reservations for completion. Enforce media/captcha
+   retention and gate member routes on both indexing flags.
 5. Web security: enforce explicit Host allowlist, apply configured Basic auth
    to loopback/proxied clients too, require CSRF protection against
    browser-cached Basic credentials, set CSP and security headers, enforce

@@ -19,7 +19,7 @@ queries, or SQLite/PostgreSQL search parity.
    quotes/phrases, parentheses and grouping combined with
    `type:group|channel|unknown` and `role:member|observer|contributor|unknown`
    filters. Keep parsing bounded: enforce `MAX_QUERY_LEN` (200), token/depth
-   limits, bounded regex through `_analyze_regex`/`compile_safe_regex`, and
+   limits, RE2-only regex through `_analyze_regex`/`compile_safe_regex`, and
    `MAX_GROUP_SCAN_ROWS`. Malformed boolean expressions and invalid filters
    currently fail closed as no matches rather than translated error messages;
    never allow catastrophic backtracking.
@@ -27,6 +27,8 @@ queries, or SQLite/PostgreSQL search parity.
    links with `publication_authorized` are searchable; channel contributor
    links also require `contributor_publication_authorized`. Discovered,
    unknown-role, unpublished, private and revoked links stay private.
+   Use `public_profile_text` for public profile matching and rendering,
+   including notifications, compact lists and both JSON exports.
    Banned, `dont_join`, hidden, deleted and duplicate groups are excluded from
    public search/browse, `/searchlink`, notifications and exports; admin
    filters may inspect them only explicitly. `/groups`, `/channels`,

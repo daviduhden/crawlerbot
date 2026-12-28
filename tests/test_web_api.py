@@ -124,8 +124,8 @@ class WebApiTests(unittest.TestCase):
             bot.upsert_group(
                 gid,
                 "Web API Channel Test",
-                "",
-                "",
+                "simplex:/contact#/?g=private-token",
+                "About https://smp.example/c#private-token",
                 link="",
                 member_count=7,
                 short_descr="",
@@ -160,6 +160,7 @@ class WebApiTests(unittest.TestCase):
                 conn.close()
             exp = self.client.get("/api/exportdatabase")
             self.assertEqual(exp.status_code, 200)
+            self.assertNotIn("private-token", exp.text)
             groups = {g["name"]: g for g in exp.json()["groups"]}
             self.assertNotIn(
                 "https://smp.example/c#web-api-channel-test",

@@ -214,6 +214,95 @@ class BotLogicTests(unittest.TestCase):
             bot._row_matches_search(row, "(bsd OR plan9) AND arch", None, False)
         )
 
+    def test_profile_collision_is_not_group_identity(self):
+        conn = bot._connect()
+        try:
+            for gid in (882057, 882058):
+                conn.execute(
+                    "INSERT INTO groups(group_id,name,public_group_id) VALUES(?,?,?)",
+                    (gid, "Identical profile", "profile:same"),
+                )
+            self.assertIsNone(
+                bot._choose_existing_canonical(conn, 882058, "profile:same")
+            )
+            self.assertIsNone(
+                bot._check_dedup_after_update(conn, 882058, "profile:same")
+            )
+            bot.repair_dedup_invariants(conn)
+            self.assertEqual(
+                conn.execute(
+                    "SELECT COUNT(*) FROM groups WHERE public_group_id=? AND duplicate_of_group_id IS NULL",
+                    ("profile:same",),
+                ).fetchone()[0],
+                2,
+            )
+            conn.execute(
+                "UPDATE groups SET public_group_id=? WHERE group_id=?",
+                ("protocol-test", 882057),
+            )
+            self.assertEqual(
+                bot._choose_existing_canonical(conn, 882058, "protocol-test"), 882057
+            )
+        finally:
+            conn.execute("DELETE FROM groups WHERE group_id IN (882057,882058)")
+            conn.close()
+
+    def test_private_invitations_are_not_public_profile_text(self):
+        row = dict.fromkeys(
+            ("name", "full_name", "short_descr", "description"),
+            "Topic https://smp.example/c#private-token",
+        )
+        self.assertNotIn("private-token", bot._notify_format_entry(row))
+        self.assertFalse(bot._row_matches_search(row, "private-token", None, False))
+        self.assertTrue(bot._row_matches_search(row, "Topic", None, False))
+        self.assertIn("private-token", row["name"])
+
+    def test_incoming_file_policy(self):
+        from unittest import mock
+
+        contact = 882059
+        item = {
+            "chatDir": {"type": "directRcv"},
+            "file": {"fileId": 1, "fileSize": 100},
+        }
+        info = {"type": "direct", "contact": {"contactId": contact}}
+        event = {"chatItem": {"chatInfo": info, "chatItem": item}}
+        self.assertEqual(bot._incoming_transfer(event), (contact, 1, 100))
+        info["type"] = "group"
+        self.assertIsNone(bot._incoming_transfer(event))
+        info["type"] = "direct"
+        item["file"]["fileId"] = True
+        self.assertIsNone(bot._incoming_transfer(event))
+        conn = bot._connect()
+        try:
+            conn.execute(
+                "CREATE TABLE IF NOT EXISTS bot_state (key TEXT PRIMARY KEY, value TEXT)"
+            )
+            conn.execute(
+                "INSERT INTO contacts(contact_id,ignored) VALUES(?,1)", (contact,)
+            )
+            with mock.patch.object(bot.shutil, "disk_usage") as disk:
+                disk.return_value.free = 1024**3
+                self.assertFalse(bot._allow_transfer(contact, 1, 100, complete=False))
+                conn.execute(
+                    "UPDATE contacts SET ignored=0 WHERE contact_id=?", (contact,)
+                )
+                disk.return_value.free = 0
+                self.assertFalse(bot._allow_transfer(contact, 1, 100, complete=False))
+                disk.return_value.free = 1024**3
+                for fid in range(1, 5):
+                    self.assertTrue(
+                        bot._allow_transfer(contact, fid, 100, complete=False)
+                    )
+                self.assertFalse(bot._allow_transfer(contact, 1, 100, complete=False))
+                self.assertTrue(bot._allow_transfer(contact, 1, 100, complete=True))
+                self.assertFalse(bot._allow_transfer(contact, 1, 100, complete=True))
+                self.assertFalse(bot._allow_transfer(contact, 5, 100, complete=False))
+        finally:
+            conn.execute("DELETE FROM bot_state WHERE key='frontend_file_reservations'")
+            conn.execute("DELETE FROM contacts WHERE contact_id=?", (contact,))
+            conn.close()
+
     def test_search_regex_is_safe(self):
         """Pathological regexes are rejected while simple patterns still match."""
         row = {"name": "aaaa", "full_name": "", "description": "", "short_descr": ""}

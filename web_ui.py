@@ -66,6 +66,7 @@ from config import ConfigError, load_security_config
 from link_utils import (
     canonicalize_link_for_storage,
     clean_link,
+    public_profile_text,
 )
 from link_utils import is_short_community_link as _is_short_community_link
 from security_utils import (
@@ -3785,10 +3786,10 @@ def export_database():
             out_groups.append(
                 {
                     "community_type": ctype,
-                    "name": g["name"] or "",
-                    "full_name": g["full_name"] or "",
-                    "bio": g["short_descr"] or "",
-                    "description": g["description"] or "",
+                    "name": public_profile_text(g["name"]),
+                    "full_name": public_profile_text(g["full_name"]),
+                    "bio": public_profile_text(g["short_descr"]),
+                    "description": public_profile_text(g["description"]),
                     "welcome_message": "",
                     "member_count": int(g["member_count"]) if known else None,
                     "discovered_at": g["discovered_at"] or "",

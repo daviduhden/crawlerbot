@@ -73,7 +73,7 @@ SQLite columns match the compatibility contract):
 - `groups` — community catalog and membership/profile state: internal join
   identity `group_id`, names/descriptions, primary link, member count and
   `member_count_known`, discovery/update timestamps, status, message/media
-  counters, membership state, profile dedup hash (`public_group_id`), link ID,
+  counters, membership state, protocol ID or local `profile:` hint (`public_group_id`), link ID,
   duplicate parent, hidden/banned/captcha flags, image file, review-intro
   fields, bot member role/display name, and `is_channel` (legacy; generalized
   `community_type` is authoritative).
@@ -112,7 +112,9 @@ SQLite columns match the compatibility contract):
 - `user_reports` — per-contact reported group-name filter entries.
 - `bot_state` — key/value persisted bot state (offsets, sorts, community
   types, reported-name filters, report lists,
-  command signature, etc.).
+  command signature and the bounded frontend transfer ledger). The ledger
+  records local contact and file IDs, timestamps, sizes and completion flags.
+  Expired reservations are discarded on the next successful ledger write.
 - `read_state` — per-chat (`contact`/`group`) monotonic last-seen message ID
   for unread/read sync.
 - `broadcasts` — broadcast job snapshots/counters (`contact_ids`, message,

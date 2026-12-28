@@ -26,6 +26,25 @@ class BotPostgresTests(unittest.TestCase):
         cls.bot = bot
         bot.init_db()
 
+    def test_file_reservations_persist_across_connections(self):
+        from unittest import mock
+
+        bot = self.bot
+        conn = bot._connect()
+        try:
+            conn.execute("INSERT INTO contacts(contact_id,ignored) VALUES(990011,0)")
+            conn.commit()
+            with mock.patch.object(bot.shutil, "disk_usage") as disk:
+                disk.return_value.free = 1024**3
+                self.assertTrue(bot._allow_transfer(990011, 1, 200, complete=False))
+                self.assertFalse(bot._allow_transfer(990011, 1, 200, complete=False))
+                self.assertTrue(bot._allow_transfer(990011, 1, 200, complete=True))
+        finally:
+            conn.execute("DELETE FROM bot_state WHERE key='frontend_file_reservations'")
+            conn.execute("DELETE FROM contacts WHERE contact_id=990011")
+            conn.commit()
+            conn.close()
+
     def test_bot_submitted_link_and_group_search_roundtrip(self):
         """Bot DB wrappers and group search work against PostgreSQL."""
         bot = self.bot

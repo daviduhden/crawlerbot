@@ -9,9 +9,47 @@ No protocol links are fabricated; only text already extracted/validated by
 from __future__ import annotations
 
 import re
+import unicodedata
 import urllib.parse
 
 MAX_LINK_LEN = 4096
+
+
+def public_profile_text(value: str | None) -> str:
+    """Keep profile prose separate from verified managed invitations."""
+    if not value:
+        return ""
+
+    if value.isascii() and not any(ch in value for ch in (":", "#", "%", "=")):
+        return value
+
+    def redact(match: re.Match[str]) -> str:
+        token = match.group()
+        probe = unicodedata.normalize("NFKC", token).casefold()
+        for _ in range(3):
+            if "%" not in probe:
+                break
+            probe = urllib.parse.unquote(probe).casefold()
+        if any(
+            marker in probe
+            for marker in (
+                "simplex:",
+                "http:",
+                "https:",
+                "/g#",
+                "/c#",
+                "/a#",
+                "/contact#",
+                "/invitation#",
+                "smp:",
+                "smp=",
+                "%25",
+            )
+        ):
+            return "…"
+        return token
+
+    return re.sub(r"\S+", redact, value)
 
 
 def is_short_community_link(link: str) -> bool:
