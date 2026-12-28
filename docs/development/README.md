@@ -155,7 +155,8 @@ The validation matrix in `.github/workflows/ci.yml` provides these jobs:
 
 - `quality`: static checks, linting, catalog validation, YAML and topology
   checks, ShellCheck, Hadolint, dependency audit.
-- `unit-tests`: SQLite unit tests with coverage.
+- `unit-tests`: SQLite unit tests with coverage on Python 3.12 and 3.15.
+  Keep the minimum supported version and the runtime image version covered.
 - `postgres-integration`: optional PostgreSQL migrations and bot integration
   tests against a local test database.
 - `build-simplex` (`sqlite` and `postgres` matrix legs): source builds of the

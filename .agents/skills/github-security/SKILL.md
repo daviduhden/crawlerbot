@@ -20,7 +20,11 @@ reviewing GitHub-native security features.
    explicit owner authorization. Keep unfixed vulnerability details out of
    public issues, comments, commits, CI logs and docs until coordinated
    publication; use draft advisories and temporary private forks for fixes.
-3. Configure Dependabot version updates only for present ecosystems (`pip`,
+3. Check scanning alerts against the analyzed SHA and current main.
+   Distinguish GitHub-managed AI Scan from CodeQL and manual SARIF uploads.
+   Leave real findings pending a fresh scan. Document individual false
+   positives with evidence. Compare both runtime pins for shared packages.
+   Configure Dependabot version updates only for present ecosystems (`pip`,
    `github-actions`, `docker`) in `.github/dependabot.yml`; group minor/patch
    updates, keep majors separate, use root directories, avoid unjustified
    `ignore` rules and keep dependencies pinned. Dependabot alerts, security

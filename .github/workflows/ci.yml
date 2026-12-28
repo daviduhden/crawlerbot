@@ -175,6 +175,10 @@ jobs:
   # Fast unit tests use the default SQLite backend with synthetic fixtures
   # only (no PostgreSQL service, network or real data).
   unit-tests:
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.12", "3.15"]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
@@ -204,10 +208,10 @@ jobs:
             --expected-mq-sha256 "$EXPECTED_MQ_SHA256" \
             --expected-chat-commit "$EXPECTED_CHAT_COMMIT" \
             --expected-mq-commit "$EXPECTED_MQ_COMMIT"
-      - name: Set up Python 3.12
+      - name: Set up Python ${{ matrix.python }}
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: "3.12"
+          python-version: ${{ matrix.python }}
       - name: Install runtime and test dependencies
         run: |
           python -m pip install --upgrade pip

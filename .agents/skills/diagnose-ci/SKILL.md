@@ -19,7 +19,9 @@ reported CI failure during static review.
    `security-analysis.yml` remain `workflow_dispatch` only. Never add `push`,
    `pull_request`, `pull_request_target`, `workflow_run` or other automatic
    triggers.
-2. Keep CI jobs independent: `quality`, `unit-tests`, `postgres-integration`,
+2. Keep the SQLite unit matrix on the Python minimum and runtime image
+   version (currently 3.12 and 3.15) when reviewing Docker bumps.
+   Keep CI jobs independent: `quality`, `unit-tests`, `postgres-integration`,
    `build-simplex` (matrix `sqlite` and `postgres`), `simplex-integration`,
    `simplex-integration-postgres` and `containers`. When invoked with
    `simplex_candidate_artifact`, every job downloads that exact candidate
