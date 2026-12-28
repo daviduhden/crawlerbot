@@ -23,7 +23,7 @@ RUN groupadd -g 1000 webui \
 
 # Copy static dashboard assets, Python modules, migrations and catalogs owned
 # by the runtime user so no writable code directory is needed.
-COPY --chown=1000:1000 web_ui.py simplex_link_parser.py link_utils.py security_utils.py config.py db.py i18n.py community_model.py managed_links.py schema_contract.py index.html queue.html graph.html shared_styles.css chart-lite.js i18n.js ./
+COPY --chown=1000:1000 web_ui.py simplex_link_parser.py link_utils.py security_utils.py config.py db.py i18n.py community_model.py community_search.py managed_links.py schema_contract.py index.html queue.html graph.html shared_styles.css chart-lite.js i18n.js ./
 COPY --chown=1000:1000 migrations ./migrations
 COPY --chown=1000:1000 locales ./locales
 

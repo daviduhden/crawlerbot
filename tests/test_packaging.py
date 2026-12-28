@@ -27,6 +27,17 @@ def _local_imports(path: Path) -> set[str]:
     return found
 
 
+def _runtime_modules(entry: str) -> set[str]:
+    """Follow local imports even when a helper moves behind another module."""
+    pending = {entry}
+    seen: set[str] = set()
+    while pending:
+        name = pending.pop()
+        seen.add(name)
+        pending.update(_local_imports(ROOT / f"{name}.py") - seen)
+    return seen
+
+
 def _copy_tokens(dockerfile: Path) -> set[str]:
     text = dockerfile.read_text(encoding="utf-8")
     tokens: set[str] = set()
@@ -38,9 +49,10 @@ def _copy_tokens(dockerfile: Path) -> set[str]:
 
 class PackagingTests(unittest.TestCase):
     def test_bot_image_copies_bot_imports(self):
-        imports = _local_imports(ROOT / "bot.py") | {
+        imports = _runtime_modules("bot") | {
             "bot",
             "community_model",
+            "community_search",
             "managed_links",
             "simplex_link_parser",
             "security_utils",
@@ -54,9 +66,10 @@ class PackagingTests(unittest.TestCase):
         self.assertEqual(missing, [])
 
     def test_web_image_copies_web_imports(self):
-        imports = _local_imports(ROOT / "web_ui.py") | {
+        imports = _runtime_modules("web_ui") | {
             "web_ui",
             "community_model",
+            "community_search",
             "managed_links",
             "simplex_link_parser",
             "security_utils",

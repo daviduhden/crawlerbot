@@ -30,10 +30,9 @@ affect image contents.
    verifiable; verify downloaded binaries or build from pinned commits. Every
    local Python module imported by runtime code must be copied in Dockerfiles
    and bind-mounted in Compose; keep `tests/test_packaging.py` and the CI
-   image import smoke step passing. Known packaging defect to account for:
-   `Dockerfile.web` currently omits `community_search.py` even though
-   `web_ui.py` imports it; the Compose bind mount masks this, but a standalone
-   web image fails to import until the Dockerfile copy list is fixed.
+   image import smoke step passing. Check transitive imports in both
+   standalone images. Compose mounts can mask missing modules such as
+   `community_search.py`.
 
 ## Relevant files and canonical docs
 `Dockerfile`, `Dockerfile.simplex-cli`, `Dockerfile.tor`, `Dockerfile.web`,
