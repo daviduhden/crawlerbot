@@ -50,7 +50,9 @@ publication authorization, link rotation, revocation or discovery provenance.
 7. Detect absent/revoked links and mark their state revoked; never
    auto-regenerate. On startup recover an existing address; create an identity
    or address only on an explicit no-address response, never on timeout or
-   database outage. Known implementation gap: group deletion/dead-link
+   database outage. Check structured `chatCmdError` tags for `noActiveUser`
+   and `userContactLinkNotFound`. Never infer absence from free text or reuse
+   stale lookup results after a reconnect. Known implementation gap: group deletion/dead-link
    detection does not currently auto-revoke active `managed_links` rows, and
    revoking a group link updates active rows without filtering provenance;
    review operator authorization explicitly after such events.

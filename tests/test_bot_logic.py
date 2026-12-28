@@ -33,6 +33,133 @@ class BotLogicTests(unittest.TestCase):
             conn.close()
         assert cls.schema_missing == {}
 
+    def test_crawler_page_respects_ignore_and_discovers_before_reply(self):
+        import asyncio
+        from unittest import mock
+
+        contact_id = 882056
+        item = {
+            "chatInfo": {
+                "type": "direct",
+                "contact": {"contactId": contact_id, "localDisplayName": "crawler"},
+            },
+            "chatItem": {
+                "chatDir": {"type": "directRcv"},
+                "meta": {"itemId": 203},
+                "content": {
+                    "type": "rcvMsgContent",
+                    "msgContent": {"type": "text"},
+                },
+            },
+        }
+        conn = bot._connect()
+        try:
+            conn.execute(
+                "INSERT INTO contacts (contact_id, ignored) VALUES (?, 1)",
+                (contact_id,),
+            )
+            with (
+                mock.patch.dict(bot._BOT_REF),
+                mock.patch.object(bot, "send_message") as send,
+                mock.patch.object(bot, "extract_simplex_links", return_value=["link"]),
+                mock.patch.object(bot, "save_submitted_link") as save,
+            ):
+                frontend = bot.CrawlerBot()
+                frontend.role = "frontend"
+
+                def process(text: str = "Next page: /all 20") -> None:
+                    item["chatItem"]["content"]["msgContent"]["text"] = text
+                    asyncio.run(frontend._process_chat_item(item, skip_log=True))
+
+                process()
+                process("Send /next for more")
+                send.assert_not_called()
+                save.assert_not_called()
+                self.assertIsNone(bot.get_scrape_contact(contact_id))
+                conn.execute(
+                    "UPDATE contacts SET ignored=0 WHERE contact_id=?", (contact_id,)
+                )
+                with mock.patch.object(
+                    bot, "_connect", side_effect=bot.sqlite3.OperationalError
+                ):
+                    process()
+                send.assert_not_called()
+                process()
+                process()
+                save.assert_called_once_with("link", f"scrape_contact:{contact_id}")
+                send.assert_awaited_once_with(
+                    frontend.ws, f"@{contact_id}", "/all 20", prefix_maintenance=False
+                )
+                for offset in ("9" * 5000, "2147483647", "-1", "3extra"):
+                    self.assertIsNone(
+                        bot.compute_next_scrape_command(
+                            contact_id, "Next page: /all " + offset
+                        )
+                    )
+                self.assertEqual(bot.get_scrape_contact(contact_id)["next_offset"], 30)
+        finally:
+            conn.execute(
+                "DELETE FROM scrape_contacts WHERE contact_id=?", (contact_id,)
+            )
+            conn.execute("DELETE FROM contacts WHERE contact_id=?", (contact_id,))
+            conn.close()
+
+    def test_catalog_commands_and_persistent_filters(self):
+        import asyncio
+        from unittest import mock
+
+        contact_id = 882057
+        with (
+            mock.patch.dict(bot._BOT_REF),
+            mock.patch.object(bot, "send_message") as send,
+            mock.patch.object(bot, "save_submitted_link") as save,
+            mock.patch.object(bot, "RATE_LIMITS_ENABLED", False),
+            mock.patch.object(bot, "HEAVY_DM_COMMANDS_ENABLED", True),
+            mock.patch.object(bot, "search_groups", return_value=([], 0)) as search,
+            mock.patch.object(bot, "get_all_groups", return_value=([{}], 3)) as browse,
+            mock.patch.object(bot.CrawlerBot, "_format_result", return_value="result"),
+        ):
+
+            def process(text: str, item_id: int) -> None:
+                frontend = bot.CrawlerBot()
+                frontend.role = "frontend"
+                item = {
+                    "chatInfo": {
+                        "type": "direct",
+                        "contact": {
+                            "contactId": contact_id,
+                            "localDisplayName": "reader",
+                        },
+                    },
+                    "chatItem": {
+                        "chatDir": {"type": "directRcv"},
+                        "meta": {"itemId": item_id},
+                        "content": {
+                            "type": "rcvMsgContent",
+                            "msgContent": {"type": "text", "text": text},
+                        },
+                    },
+                }
+                asyncio.run(frontend._process_chat_item(item, skip_log=True))
+
+            process("/search", 1)
+            search.assert_not_called()
+            process('/search "two words" -hidedead', 2)
+            self.assertEqual(search.call_args.args[0].strip(), '"two words"')
+            self.assertTrue(search.call_args.kwargs["hide_dead"])
+            save.assert_not_called()
+            process("/all channels -popular -filterresults", 3)
+            process("/next", 4)
+            self.assertEqual(browse.call_args.args[0], 1)
+            self.assertEqual(browse.call_args.kwargs["sort"], "popular")
+            self.assertTrue(browse.call_args.kwargs["filter_blacklist"])
+            self.assertEqual(browse.call_args.kwargs["community_type"], "channel")
+            send.reset_mock()
+            with mock.patch.object(bot, "HEAVY_DM_COMMANDS_ENABLED", False):
+                process("/fastview", 5)
+            send.assert_awaited_once()
+            self.assertIn("/fastview", send.call_args.args[2])
+
     def test_source_archive_download_and_cache(self):
         """Source ZIP download is validated, bounded and cached before send."""
         import io
@@ -390,6 +517,77 @@ class BotLogicTests(unittest.TestCase):
             bot.build_delete_item_command("@1", "1; rm")
         with self.assertRaises(ValueError):
             bot.build_delete_item_command("garbage", 1)
+
+    def test_restart_reindex_skips_ignored_outgoing_and_search_messages(self):
+        from unittest import mock
+
+        conn = bot._connect()
+        try:
+            conn.execute(
+                "INSERT INTO contacts (contact_id, ignored) VALUES (882058, 1)"
+            )
+            conn.executemany(
+                "INSERT INTO messages (contact_id, sender, text) VALUES (?, ?, ?)",
+                [
+                    (882059, "reader", "/add allowed"),
+                    (882059, "reader", "allowed"),
+                    (882058, "ignored", "skip"),
+                    (882059, "Bot", "skip"),
+                    (882059, "reader", " /search skip"),
+                ],
+            )
+            with (
+                mock.patch.object(
+                    bot, "extract_simplex_links", return_value=["link"]
+                ) as extract,
+                mock.patch.object(bot, "save_submitted_link", return_value=True),
+            ):
+                self.assertEqual(bot.reindex_dm_links(3), 2)
+                self.assertEqual(
+                    extract.call_args_list,
+                    [mock.call("allowed"), mock.call("/add allowed")],
+                )
+        finally:
+            conn.execute("DELETE FROM messages WHERE contact_id IN (882058,882059)")
+            conn.execute("DELETE FROM contacts WHERE contact_id=882058")
+            conn.close()
+
+    def test_reconnect_cannot_recreate_user_from_stale_or_ambiguous_errors(self):
+        import asyncio
+        from unittest import mock
+
+        missing = {
+            "type": "chatCmdError",
+            "chatError": {"type": "error", "errorType": {"type": "noActiveUser"}},
+        }
+        ambiguous = {"type": "chatCmdError", "message": "no address, no active user"}
+        self.assertFalse(bot._is_explicit_no_user(ambiguous))
+        self.assertFalse(bot._is_explicit_no_address(ambiguous))
+        self.assertTrue(
+            bot._is_explicit_no_address(
+                {
+                    "type": "chatCmdError",
+                    "chatError": {
+                        "type": "errorStore",
+                        "storeError": {"type": "userContactLinkNotFound"},
+                    },
+                }
+            )
+        )
+        for previous, replies in [(1, [missing] * 5), (None, [missing] + [None] * 4)]:
+            with (
+                mock.patch.dict(bot._BOT_REF),
+                mock.patch.object(bot, "send_cmd", return_value="request") as send,
+                mock.patch.object(bot.asyncio, "sleep"),
+                mock.patch.object(
+                    bot.CrawlerBot, "_wait_response", side_effect=replies
+                ),
+            ):
+                frontend = bot.CrawlerBot()
+                frontend.user_id = previous
+                with self.assertRaisesRegex(RuntimeError, "active user"):
+                    asyncio.run(frontend.initialize(None))
+                self.assertEqual(send.await_args_list, [mock.call(None, "/user")] * 5)
 
     def test_explicit_no_user_detection_pinned_shape(self):
         """Newer CLI noActiveUser error is recognized as safe first-run signal."""

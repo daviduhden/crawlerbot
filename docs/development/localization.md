@@ -17,7 +17,9 @@ service is used and no user data is sent for translation.
   are never automatically translated.
 - Key responses (welcome, help, links, language, notifications, exports,
   leaderboard and errors) use catalog keys; add new user-facing strings to all
-  four catalogs.
+  four catalogs. Check that the `/search` usage message, `/all` sort options,
+  `/fastview` disabled message and 42-hour `/hot` labels match the
+  [command reference](../reference/commands.md) in every locale.
 - Result formatting, `/help`, `/notify` syntax, `/groups` and `/channels`
   headers, community type labels (`bot.fmt_group_header`,
   `bot.fmt_channel_header`, `bot.fmt_community_header`), subscriber labels and

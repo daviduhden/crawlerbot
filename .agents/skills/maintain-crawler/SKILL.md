@@ -83,16 +83,15 @@ idempotent actions, no credential/web DB crossing, packaging tests passing.
 Exact CLI JSON shapes, timeouts, concurrency and SimpleX smoke behavior need
 integration CI against the pinned snapshot; browser CSRF/CSP behavior and
 reverse-proxy/TLS deployment are runtime/operator concerns. Static review
-cannot prove concurrency safety. Known implementation defects to keep in
-mind (do not assume current code is correct): disabled `member_index_worker`
-is still restarted repeatedly by the supervisor; Pillow previews are
-undeclared; ignored-contact checks happen after some automatic crawler
-pagination; `/api/queue/links` can leak a DB connection on exception;
+cannot prove concurrency safety. Register the optional member index worker
+only when enabled. Drain reader and auxiliary tasks after startup failure.
+Check contact policy before automatic pagination and DM reindexing. Keep
+Directory follow-ups scoped to scrape contacts. Reset reconnect delay only
+after successful initialization. Keep offsets, filters, type
+and sort together in a transaction. Pillow previews remain undeclared,
 bot/web OSINT search fields differ; some multi-statement mutations run
 outside `db.transaction(conn)`; token/link parser and dedup/merge paths have
-known edge bugs; `Dockerfile.web` omits `community_search.py` (masked by the
-Compose bind mount). Fixing them is code work outside a documentation-only
-change.
+known edge bugs.
 
 ## Maintenance & Continuous Learning
 When event handling, command allowlists, worker/recovery flows, CLI builders,

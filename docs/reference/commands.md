@@ -14,23 +14,25 @@ see [Using the chat bot](../user-guide/bot.md); for query grammar, see the
   advertising. Every command, including `/exportdatabase` and `/osint`, is free
   and bounded only by the generic per-user rate limits and per-feature
   cooldowns/caps.
-- **Ignored contacts** (`contacts.ignored=1`) are skipped for normal command
-  replies and processing. Known caveat: automatic external-crawler pagination
-  runs before the ignore check, so an ignored contact matching those
-  heuristics may still receive an automated command.
+- **Ignored contacts** (`contacts.ignored=1`) receive no command replies or
+  automatic pagination requests. The bot skips DM processing if it cannot
+  read the contact's ignore setting.
 - **Scrape-only contacts** (configured via `SCRAPE_ONLY_CONTACT_IDS`,
   registered in `scrape_contacts`, or a contact display name exactly
   `crawler`) have links scraped and may be auto-paginated by the bot, but never
-  receive command replies. External crawler `Next page:` replies are handled
-  separately. SimpleX system notices are ignored.
+  receive command replies. The bot extracts links from pages that include a
+  `Next page:` marker and builds the next `/all` request from a bounded
+  decimal offset. Directory `/next` automation requires a scrape contact.
+  Configure the Directory contact in `SCRAPE_ONLY_CONTACT_IDS`. SimpleX
+  system notices are ignored.
 - **Unknown slash commands** get `Unknown command. Try /help` (translated).
-  This includes `/search`, `/leave` and `/admin`, which are not implemented.
+  This includes `/leave` and `/admin`.
 - **No group administration commands.** Leave, ban/unban, hide/unhide, rejoin,
   managed links, captcha answers, broadcasts and maintenance are dashboard/API
   actions; see [Using the web dashboard](../user-guide/dashboard.md).
-- `HEAVY_DM_COMMANDS_ENABLED=0` disables `/all`, `/new`, `/next` and `/hot`
-  with explanatory replies. It does not gate `/fastview`, keyword search,
-  `/groups`, `/channels`, `/searchlink` or `/osint`.
+- `HEAVY_DM_COMMANDS_ENABLED=0` disables `/all`, `/new`, `/next`, `/hot` and
+  `/fastview` with explanatory replies. Keyword search, `/search`, `/groups`,
+  `/channels`, `/searchlink` and `/osint` remain available under their own rules.
 
 ## Command list
 
@@ -41,13 +43,13 @@ see [Using the chat bot](../user-guide/bot.md); for query grammar, see the
 | `/requestlink` | — | Show the frontend bot's short/full address | No |
 | `/add <link>` | bare link | Queue a group/channel invite link | No |
 | `/searchlink <link>` | — | Find a known community by exact link, or queue it | No |
-| keyword text | — | Search the public catalog | No |
+| keyword text | `/search <query>` | Search the public catalog | No |
 | `/groups [query]` | — | Search only groups (with type-filter caveat) | No |
 | `/channels [query]` | — | Search only channels (with type-filter caveat) | No |
 | `/new [groups\|channels] [-filterresults]` | — | Newest visible communities | Yes |
-| `/all [groups\|channels] [-members\|-name] [-filterresults]` | — | Paged catalog browse | Yes |
+| `/all [groups\|channels] [-popular\|-members\|-name] [-filterresults]` | — | Paged catalog browse | Yes |
 | `/next [-filterresults]` | — | Next `/all` (or `/hot`) page | Yes |
-| `/fastview [groups\|channels] [-filterresults]` | — | Compact all-communities name list | **No** |
+| `/fastview [groups\|channels] [-filterresults]` | — | Compact name list | Yes |
 | `/hot [groups\|channels] [-filterresults]` | — | Activity-sorted browse (42h window) | Yes |
 | `/notify list` / `/notify off N` / `/notify off all` | — | Saved-search notifications | No |
 | `/notify <query>` | — | Save a search for notifications | No |
@@ -61,8 +63,6 @@ see [Using the chat bot](../user-guide/bot.md); for query grammar, see the
 | `/reportlisting` | — | Send numbered list for reporting | No |
 | `/report <n> [n ...]` | — | Report listed names for `-filterresults` | No |
 | 👍 / 👎 reaction | — | Vote on a bot result message in a DM | No |
-
-`/search` is not implemented. `/leave` and `/admin` are not implemented.
 
 ## Commands in detail
 
@@ -141,8 +141,11 @@ the SimpleX bot command menu and listed by `/help` in all four bundled catalogs.
 - If not found, queues the link as a new submission with submitter
   `searchlink:<id>` and replies that it was saved or is already known/pending.
 
-### Keyword search (message not starting with `/`)
+### Keyword search and `/search <query>`
 
+- Send plain keywords or use the rate-limited `/search` command. Empty
+  queries and queries over 200 characters display usage with `/search`.
+  Links in the query are never queued.
 - Bot-output prefixes are ignored to avoid reply loops. SimpleX system notices
   and `/a#`-only messages are handled separately.
 - Search covers name, full name, short description and description with
@@ -195,14 +198,14 @@ the SimpleX bot command menu and listed by `/help` in all four bundled catalogs.
 ### `/all [...]`
 
 - Gated; when disabled sends a localized disabled message.
-- Arguments accepted: `-filterresults`, `-members` or `-name` (persisted sort
-  preference per contact in `bot_state`), and `groups`/`group` or
+- Accepts `-filterresults`, a sort flag (`-members`, `-popular` or `-name`,
+  stored per contact in `bot_state`), and `groups`/`group` or
   `channels`/`channel` (persisted type preference). Any other token triggers
   `invalid_sort_argument`. Default when no preference is stored is `recent`
   (first discovery); later bare `/all` calls inherit stored sort/type
   (including `hot` stored by `/hot`), and there is no `-recent` reset.
-  **`-popular` is rejected**, even though the localized error text advertises
-  `[-popular|-members|-name]`.
+  `-popular` orders communities by 42-hour activity and then member count.
+  Browse sorts break ties by descending group row ID.
 - Resets/stores the pagination offset and sends a page of `DM_PAGE_SIZE`
   (default 50) results with a header including page/pages, total and optional
   `[filtered]` tag, followed by result cards and either a `/next` prompt or
@@ -213,21 +216,21 @@ the SimpleX bot command menu and listed by `/help` in all four bundled catalogs.
 ### `/next`
 
 - Gated; when disabled sends a localized disabled message.
-- Uses the stored offset, sort and type preferences from `/all` or `/hot`.
+- Uses the offset, sort, type and `-filterresults` setting from `/all` or
+  `/hot`, including after a restart.
   If the offset is 0, replies `Use /all, /new, or /hot first to start browsing
   groups.` (so `/next` after `/new` does not continue it).
-- `-filterresults` is detected in the message text and applies the contact's
-  report blacklist. Sends the next page with a header (current page/total
+- You can also specify `/next -filterresults` to hide names you reported.
+  The bot sends the next page with a header (current page/total
   pages), result cards, and either a further `/next` prompt or end/no-more
   message.
 
 ### `/fastview [groups|channels] [-filterresults]`
 
-- **Not gated by `HEAVY_DM_COMMANDS_ENABLED`.**
-- Reads all visible communities matching public visibility directly (no
-  pagination or `MAX_GROUP_SCAN_ROWS` cap), optionally filters by type
-  (`groups`/`group` or `channels`/`channel`; other tokens are ignored), and
-  applies `-filterresults` reported names if present. It does **not** call the
+- Requires `HEAVY_DM_COMMANDS_ENABLED`.
+- Reads up to `MAX_GROUP_SCAN_ROWS` visible communities before filtering by type
+  (`groups`/`group` or `channels`/`channel`, other tokens are ignored) and
+  applying `-filterresults` if present. It does **not** call the
   dead-link exclusion used by `/all`, `/new` and `/hot`, so communities whose
   links are all permanently dead can remain listed.
 - Sends a header with count and `[filtered]` tag, then a numbered name list
@@ -235,9 +238,8 @@ the SimpleX bot command menu and listed by `/help` in all four bundled catalogs.
   shows the name (colored with SimpleX markup `!2 ...!` when likes exceed
   dislikes, `!1 ...!` when dislikes exceed likes) and `👍N 👎M` when any votes
   exist, followed by a tip to search by name or use `/all`.
-- Because it can emit the whole catalog, it can generate many outbound messages
-  and is subject to per-user send rate limits and the global 0.85-second send
-  throttle.
+- This unpaged list can generate many outbound messages. Per-user send
+  limits and the global 0.85-second send throttle apply.
 
 ### `/hot [groups|channels] [-filterresults]`
 
@@ -249,10 +251,6 @@ the SimpleX bot command menu and listed by `/help` in all four bundled catalogs.
 - Resets/stores pagination offset and sends a page of `DM_PAGE_SIZE` (default
   50) with a header and `/next`/end prompts. With `-filterresults` applies the
   contact's report blacklist.
-- **Label mismatch:** the localized header, empty-result message and one
-  profile-preferences command label mention 48 hours, while the SQL activity
-  window is 42 hours (`datetime('now','-42 hours')`). Localized `/help` does
-  not mention 48 hours.
 
 ### `/notify`
 
@@ -405,8 +403,8 @@ processed.
   config). `RATE_LIMITS_ENABLED=0` disables both pre-dispatch checks and the
   per-send limiter, and also disables `/exportdatabase`'s cooldown check.
 - **Per-user pre-dispatch limit** for `RATE_LIMITED_COMMANDS`:
-  `/all`, `/new`, `/next`, `/hot`, `/groups`, `/channels`, `/search` (not
-  implemented), `/searchlink`, `/osint`, `/reportlisting`, `/rank`,
+  `/all`, `/new`, `/next`, `/hot`, `/groups`, `/channels`, `/search`,
+  `/searchlink`, `/osint`, `/reportlisting`, `/rank`,
   `/fastview`, `/source`. Defaults: **250 messages per 300-second window**
   (`RATE_LIMIT_MAX_MESSAGES`, `RATE_LIMIT_WINDOW_SEC`) for normal users, and
   **150 per 300 seconds** (`RATE_LIMIT_INCOGNITO_MAX`) for contacts
@@ -462,58 +460,42 @@ and the [web API reference](web-api.md).
 
 ## Known implementation caveats
 
-1. **`/search` is unimplemented** but remains in `RATE_LIMITED_COMMANDS`; a
-   user sending it passes through the rate-limit gate and then gets the
-   unknown-command reply.
-2. **`/all -popular` is advertised but rejected:** the localized invalid-sort
-   error says `Usage: /all [-filterresults] [-popular|-members|-name]`, but the
-   parser only accepts `-members` and `-name` (plus `groups`/`channels`);
-   `-popular` is available as a keyword search sort flag.
-3. **`/hot` says 48h but uses 42h:** localized header, empty-result text and
-   one legacy profile-preferences command label say 48 hours; SQL and result
-   cards use 42 hours. Localized `/help` does not mention 48 hours.
-4. **`/new` does not establish `/next` pagination:** it neither sets nor
+1. **`/new` does not establish `/next` pagination:** it neither sets nor
    advances the stored offset; dispatch resets offsets for non-`/next`/`/all`
    commands, and `/next` then asks to start with `/all`, `/new` or `/hot`.
-5. **`/fastview` is ungated and inconsistent:** it ignores
-   `HEAVY_DM_COMMANDS_ENABLED`, has no pagination/scan limit and can emit the
-   whole catalog as 1,800-character chunks; it also omits the all-links-dead
-   exclusion used by other search/browse paths, so dead-link communities can
-   appear.
-6. **`/notify` ignores `-hidedead` and sort flags** during matching (and does
+2. **`/fastview` can include communities with only dead links.** It uses
+   the visibility rules without the additional dead-link filter.
+3. **`/notify` ignores `-hidedead` and sort flags** during matching (and does
    not apply `-filterresults` personal reports).
-7. **`/groups`/`/channels` type override can widen:** appending `type:group`/
+4. **`/groups`/`/channels` type override can widen:** appending `type:group`/
    `type:channel` combines with an explicit opposite `type:` filter in the
    query (filters are a set), returning both types.
-8. **`/add` rejection message conflation:** missing argument and invalid/
+5. **`/add` rejection message conflation:** missing argument and invalid/
    non-group input (including `/a#` personal links passed to `/add`) all yield
    the same "Invalid or missing link" reply; bare `/a#` links get the specific
    personal-contact notice, and `/searchlink` distinguishes missing-argument
    usage from no-valid-link errors.
-9. **`/groups`/`/channels` result cap is 10 by default** (`min(DM_PAGE_SIZE,
+6. **`/groups`/`/channels` result cap is 10 by default** (`min(DM_PAGE_SIZE,
    SEARCH_RESULTS_MAX)` with stock 50/10), not 50; keyword search returns up to
    50.
-10. **`/exportdatabase` cooldown check is skipped when `RATE_LIMITS_ENABLED=0`**;
+7. **`/exportdatabase` cooldown check is skipped when `RATE_LIMITS_ENABLED=0`**;
     `/source`'s cooldown is independent of that switch.
-11. **Incognito detection is heuristic and pre-dispatch only**, and the
+8. **Incognito detection is heuristic and pre-dispatch only**, and the
     per-send limiter always applies the normal 250-message window.
-12. **`/requestlink` is implemented and registered** and listed by `/help` in
+9. **`/requestlink` is implemented and registered** and listed by `/help` in
     all four bundled catalogs.
-13. **Ignored-contact auto-pagination edge:** the ignore check runs after some
-    external-crawler pagination branches, so an ignored contact matching those
-    patterns may still receive an automated outbound command.
-14. **Bot-side manual/auto rejoin reset is unreachable for known groups** in
+10. **Bot-side manual/auto rejoin reset is unreachable for known groups** in
     `save_submitted_link` because the known-group early return happens before
     the manual-reset update; use the dashboard force-rejoin endpoints for
     explicit rejoin. Short-link joins can also leave `group_link_id` empty
     because the backfill SQL uses `COALESCE` on an empty-string default.
-15. **Automatic group deletion/dead-link detection does not revoke active
+11. **Automatic group deletion/dead-link detection does not revoke active
     managed links**, and revoking a group link currently updates active rows
     without filtering provenance; review publication authorization explicitly.
-16. **Scheme-less short links and some parser/cleaner edge cases are broken**
+12. **Scheme-less short links and some parser/cleaner edge cases are broken**
     (for example scheme-less domain links and `simplex/` normalization);
     validate links with tests or fix code before relying on those forms.
-17. **Locale text drift:** bundled catalogs omit `type:unknown`/`role:unknown`
+13. **Locale text drift:** bundled catalogs omit `type:unknown`/`role:unknown`
     in `/help` and `/notify` syntax, `source_failed` mentions only download
     failure, `/groups`/`/channels` headers lack a separator before the query,
     and notification syntax still says "once per matching community" although

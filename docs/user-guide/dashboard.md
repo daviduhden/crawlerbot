@@ -234,9 +234,8 @@ solving panel in the current dashboard HTML:
   CLI command. Broadcasts run one at a time via the frontend outbox; progress
   and queued count are shown in the modal and global progress bar.
 - **Ignore contact:** toggles `contacts.ignored`; the bot skips normal replies
-  and notifications/broadcasts for that contact. Known caveat: some automatic
-  external-crawler pagination paths run before the ignore check, so an ignored
-  contact matching those heuristics may still receive an automated command.
+  and notifications/broadcasts for that contact. The same check applies before
+  automatic Directory and external crawler pagination.
   **Hide contact** soft-hides the contact row (`hidden=1`) while retaining
   messages.
 - **Rate-limit exemption:** toggles `contacts.rate_limit_exempt`, bypassing the

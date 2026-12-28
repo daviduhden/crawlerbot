@@ -81,10 +81,10 @@ or backups.
   has static ReDoS guards/limits, SQL is parameterized (including parameterized
   `LIKE` escaping), managed links use official SimpleX operations, exports use
   explicit allowlists, and `/source` ZIPs are bounded and reject VCS, env/secret,
-  database and key paths. Ignored contacts are not answered on normal DM paths
-  (automatic external-crawler/Directory pagination is a known exception
-  described in [privacy](privacy.md)); member endpoints are gated on the
-  OSINT/member-indexing opt-in (`OSINT_ENABLED` and `MEMBER_INDEX_ENABLED`).
+  database and key paths. The bot checks the contact's ignore setting before
+  DM replies and automatic crawler or Directory pagination. If the lookup
+  fails, it skips the reply. Member indexing requires both `OSINT_ENABLED`
+  and `MEMBER_INDEX_ENABLED`. See [Privacy](privacy.md).
 
 ## Limits and residual risks
 

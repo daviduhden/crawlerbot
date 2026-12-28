@@ -106,7 +106,7 @@ Both require GHC 9.14.2 and Cabal 3.16.1.0 from the pinned GHCup metadata. See
 | `TOR_SOCKS_HOST` / `TOR_SOCKS_PORT` | `tor` / `9050` | Tor SOCKS5 endpoint used by non-SimpleX fetches (Compose sets per-profile static Tor IP); host must not contain whitespace/control characters |
 | `SEND_MESSAGE_MIN_INTERVAL` | `0.85` | Global minimum interval in seconds between outbound SimpleX sends (0.05–30.0) |
 | `RATE_LIMITS_ENABLED` | `1` | Enable per-user rate limits; per-user limits themselves are fixed in code (250 messages per 5 minutes, 150 for incognito, over the listed high-volume commands) |
-| `HEAVY_DM_COMMANDS_ENABLED` | `1` | Gates `/all`, `/new`, `/next` and `/hot` in DM; `/fastview`, `/groups`, `/channels` and `/osint` are not gated by this flag. `/search` is not an implemented command. |
+| `HEAVY_DM_COMMANDS_ENABLED` | `1` | Gates `/all`, `/new`, `/next`, `/hot` and `/fastview` in DMs. Keyword search, `/search`, `/groups`, `/channels` and `/osint` are independent of this flag. |
 | `RECONNECT_DELAY` | `5.0` | WebSocket reconnect delay in seconds (1–300) |
 | `REQUESTED_STALE_MINUTES` | `15` | Age in minutes after which requested/connecting links count as stale (1–1440) |
 | `DM_PAGE_SIZE` | `50` | Direct-message result page size (1–200) |

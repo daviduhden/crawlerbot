@@ -69,9 +69,9 @@ matching without diacritic folding, CJK segmentation or PostgreSQL full-text
 dictionaries; verify new normalization behavior in CI. Static validation
 checks keys/placeholders, not translation quality or browser rendering. Some
 legacy bot responses, maintenance notice/menu labels and dynamic dashboard
-labels remain hardcoded English; help text also carries known command-syntax
-drift (`/all -popular`, 48h vs 42h, missing report/notify details) that should
-be corrected in all four catalogs together.
+labels remain hardcoded English. Check `/search` usage, `/fastview` gating,
+`/all -popular` and the 42-hour activity window across all catalogs. Help
+still omits some report and notification options.
 
 ## Maintenance & Continuous Learning
 When catalogs, placeholder rules, locale selection, command aliases or web

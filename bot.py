@@ -10,6 +10,7 @@ Security:
 """
 
 import asyncio
+import contextlib
 import hashlib
 import json
 import logging
@@ -443,42 +444,26 @@ def _is_error_response(resp: Any) -> bool:
 
 
 def _is_explicit_no_user(resp: Any) -> bool:
-    if not isinstance(resp, dict):
-        return False
-    if resp.get("type") not in ("chatCmdError", "chatError", "userError"):
-        return False
-    text = _response_text(resp)
-    return any(
-        token in text
-        for token in (
-            "noactiveuser",
-            "no active user",
-            "nouser",
-            "no users",
-            "user not found",
-            "usernotfound",
-            "no profile",
-            "noprofile",
-        )
-    )
+    match resp:
+        case {
+            "type": "chatCmdError",
+            "chatError": {"type": "error", "errorType": {"type": "noActiveUser"}},
+        }:
+            return True
+    return False
 
 
 def _is_explicit_no_address(resp: Any) -> bool:
-    if not isinstance(resp, dict):
-        return False
-    if resp.get("type") not in ("chatCmdError", "chatError", "userError"):
-        return False
-    text = _response_text(resp)
-    return any(
-        token in text
-        for token in (
-            "usercontactlinknotfound",
-            "seusercontactlinknotfound",
-            "no chat address",
-            "no address",
-            "contact link not found",
-        )
-    )
+    match resp:
+        case {
+            "type": "chatCmdError",
+            "chatError": {
+                "type": "errorStore",
+                "storeError": {"type": "userContactLinkNotFound"},
+            },
+        }:
+            return True
+    return False
 
 
 def _is_explicit_no_group_link(resp: Any) -> bool:
@@ -3770,14 +3755,11 @@ def find_contact_id_by_link_token(token: str):
 
 def compute_next_scrape_command(
     contact_id: int, text: str, default_page_size: int = 10
-) -> str:
-    """Return the next /all command for an external crawler bot.
-
-    Supports both formats:
-      - `Next page: /all 10` (use exactly what it gives)
-      - `Next page:` only (send /all 10, /all 20, ...)
-    """
-    explicit = re.search(r"Next page:\s*(/all\s+\d+)", text or "", flags=re.IGNORECASE)
+) -> str | None:
+    """Build /all from a bounded decimal offset or the stored page position."""
+    explicit = re.search(r"Next page:\s*/all\s+(\S+)", text or "", flags=re.IGNORECASE)
+    if explicit and not re.fullmatch(r"[0-9]{1,10}", explicit.group(1)):
+        return None
     conn = _connect()
     try:
         row = conn.execute(
@@ -3787,14 +3769,16 @@ def compute_next_scrape_command(
         page_size = int(
             (row["page_size"] if row else default_page_size) or default_page_size
         )
-        if explicit:
-            cmd = re.sub(r"\s+", " ", explicit.group(1).strip())
-            m = re.search(r"(\d+)", cmd)
-            next_offset = (int(m.group(1)) + page_size) if m else page_size
-        else:
-            current = int((row["next_offset"] if row else page_size) or page_size)
-            cmd = f"/all {current}"
-            next_offset = current + page_size
+        current = (
+            int(explicit.group(1))
+            if explicit
+            else int((row["next_offset"] if row else page_size) or page_size)
+        )
+        next_offset = current + page_size
+        # Both backends must be able to persist the next PostgreSQL INTEGER.
+        if current < 0 or page_size <= 0 or next_offset > 2_147_483_647:
+            return None
+        cmd = f"/all {current}"
         conn.execute(
             """
             INSERT INTO scrape_contacts (contact_id, page_size, next_offset, active, last_command_at, last_seen_at)
@@ -4063,25 +4047,36 @@ def reindex_dm_links(limit: int | None = 80):
 
     Startup scan is intentionally tiny to avoid boot stalls. Use a larger limit offline.
     """
-    conn = _connect()
-    sql = "SELECT contact_id, text FROM messages WHERE contact_id IS NOT NULL AND text IS NOT NULL AND text != '' ORDER BY id DESC"
+    sql = """
+        SELECT m.contact_id, m.text FROM messages m
+        LEFT JOIN contacts c ON c.contact_id=m.contact_id
+        WHERE m.contact_id IS NOT NULL AND m.group_id IS NULL
+          AND COALESCE(c.ignored, 0)=0 AND COALESCE(m.sender, '') <> 'Bot'
+          AND m.text IS NOT NULL AND m.text != ''
+        ORDER BY m.id DESC
+    """
     params = ()
     if limit and limit > 0:
         sql += " LIMIT ?"
         params = (limit,)
-    rows = conn.execute(sql, params).fetchall()
-    conn.close()
+    with contextlib.closing(_connect()) as conn:
+        rows = conn.execute(sql, params).fetchall()
     total_added = 0
     for row in rows:
         cid = row["contact_id"]
-        text = row["text"]
+        text = row["text"].strip()
+        if text.startswith("/") and text.split(maxsplit=1)[0].lower() not in (
+            "/add",
+            "/searchlink",
+        ):
+            continue
         links = extract_simplex_links(text)
         for link in links:
             try:
                 if save_submitted_link(link, f"contact:{cid}"):
                     total_added += 1
-            except sqlite3.OperationalError as e:
-                log.warning("DM reindex skipped link because DB was busy: %s", e)
+            except sqlite3.OperationalError:
+                log.warning("DM reindex skipped link after a database error")
     log.info(
         "DM reindex completed: scanned %d messages, found %d new links",
         len(rows),
@@ -5261,11 +5256,11 @@ def search_groups(
 
 def _sort_clause(sort: str) -> str:
     if sort == "hot" or sort == "popular":
-        return "msg_42h DESC, g.member_count DESC"
+        return "msg_42h DESC, g.member_count DESC, g.id DESC"
     if sort == "members":
-        return "g.member_count DESC"
+        return "g.member_count DESC, g.id DESC"
     if sort == "name":
-        return "g.name COLLATE NOCASE ASC"
+        return "g.name COLLATE NOCASE ASC, g.id DESC"
     # NOTE: "recent" sorts by FIRST DISCOVERY of the group, not by
     # the current canonical row's id. On rejoin the CLI assigns a new
     # group_id and upsert_group() inserts a NEW row (very high id) which
@@ -6192,6 +6187,7 @@ class CrawlerBot:
         # Set when /connect responds with connLink.connFullLink (long link resolved by the CLI).
         # Popped when userJoinedGroup arrives with viaGroupLinkUri (long link).
         self._inflight_long_to_link = {}
+        self.all_filters: dict[int, bool] = {}
         self.all_offsets = {}  # contact_id -> offset for /all command
         self.all_sorts = {}  # contact_id -> sort mode ("recent", "popular", "members")
         self.all_types = {}  # contact_id -> optional /all community type filter
@@ -6229,71 +6225,44 @@ class CrawlerBot:
     def _load_state(self):
         """Load persistent state from DB so nothing is lost on restart."""
         try:
-            conn = _connect()
-            # Create state table if not exists
-            conn.execute(
-                "CREATE TABLE IF NOT EXISTS bot_state (key TEXT PRIMARY KEY, value TEXT)"
-            )
-            conn.commit()
-            # Load all_offsets
-            row = conn.execute(
-                "SELECT value FROM bot_state WHERE key='all_offsets'"
-            ).fetchone()
-            if row and row[0]:
-                self.all_offsets = json.loads(row[0])
-                # Convert string keys back to int
-                self.all_offsets = {int(k): v for k, v in self.all_offsets.items()}
-            # Load all_sorts
-            row_sort = conn.execute(
-                "SELECT value FROM bot_state WHERE key='all_sorts'"
-            ).fetchone()
-            if row_sort and row_sort[0]:
-                self.all_sorts = json.loads(row_sort[0])
-                self.all_sorts = {int(k): v for k, v in self.all_sorts.items()}
-            row_types = conn.execute(
-                "SELECT value FROM bot_state WHERE key='all_types'"
-            ).fetchone()
-            if row_types and row_types[0]:
-                loaded_types = json.loads(row_types[0])
-                self.all_types = {int(k): v for k, v in loaded_types.items() if v}
-            # Load report_lists
-            row_reports = conn.execute(
-                "SELECT value FROM bot_state WHERE key='report_lists'"
-            ).fetchone()
-            if row_reports and row_reports[0]:
-                self.report_lists = json.loads(row_reports[0])
-                self.report_lists = {int(k): v for k, v in self.report_lists.items()}
-            conn.close()
-        except Exception as e:
-            log.warning("Could not load state: %s", e)
+            with contextlib.closing(_connect()) as conn:
+                conn.execute(
+                    "CREATE TABLE IF NOT EXISTS bot_state (key TEXT PRIMARY KEY, value TEXT)"
+                )
+                for key, state in self._state_fields().items():
+                    row = conn.execute(
+                        "SELECT value FROM bot_state WHERE key=?", (key,)
+                    ).fetchone()
+                    if row and row[0]:
+                        data = json.loads(row[0])
+                        if isinstance(data, dict):
+                            state.update({int(k): v for k, v in data.items()})
+        except (sqlite3.Error, TypeError, ValueError) as exc:
+            log.warning("Could not load state: %s", type(exc).__name__)
 
-    def _save_state(self):
-        """Save persistent state to DB."""
+    def _state_fields(self) -> dict[str, dict]:
+        return {
+            "all_offsets": self.all_offsets,
+            "all_sorts": self.all_sorts,
+            "all_types": self.all_types,
+            "all_filters": self.all_filters,
+            "report_lists": self.report_lists,
+        }
+
+    def _save_state(self) -> None:
+        """Commit offsets and their corresponding filters together."""
         try:
-            conn = _connect()
-            conn.execute(
-                "CREATE TABLE IF NOT EXISTS bot_state (key TEXT PRIMARY KEY, value TEXT)"
-            )
-            conn.execute(
-                "INSERT OR REPLACE INTO bot_state (key, value) VALUES ('all_offsets', ?)",
-                (json.dumps(self.all_offsets),),
-            )
-            conn.execute(
-                "INSERT OR REPLACE INTO bot_state (key, value) VALUES ('all_sorts', ?)",
-                (json.dumps(self.all_sorts),),
-            )
-            conn.execute(
-                "INSERT OR REPLACE INTO bot_state (key, value) VALUES ('all_types', ?)",
-                (json.dumps(self.all_types),),
-            )
-            conn.execute(
-                "INSERT OR REPLACE INTO bot_state (key, value) VALUES ('report_lists', ?)",
-                (json.dumps(self.report_lists),),
-            )
-            conn.commit()
-            conn.close()
-        except Exception as e:
-            log.warning("Could not save state: %s", e)
+            with contextlib.closing(_connect()) as conn, db_layer.transaction(conn):
+                conn.execute(
+                    "CREATE TABLE IF NOT EXISTS bot_state (key TEXT PRIMARY KEY, value TEXT)"
+                )
+                for key, state in self._state_fields().items():
+                    conn.execute(
+                        "INSERT OR REPLACE INTO bot_state (key, value) VALUES (?, ?)",
+                        (key, json.dumps(state)),
+                    )
+        except (sqlite3.Error, TypeError, ValueError) as exc:
+            log.warning("Could not save state: %s", type(exc).__name__)
 
     async def initialize(self, ws):
         """Recover/create identity and address, then finish per-role setup.
@@ -6311,20 +6280,17 @@ class CrawlerBot:
         # Get or create user. Only create an identity when the CLI explicitly
         # reports that no user profile exists; timeouts/database outages must
         # never create a new identity.
+        previous_user = self.user_id
+        self.initialized = False
+        active_user = None
         explicit_no_user = False
         for _uid_attempt in range(5):
             cid = await send_cmd(ws, "/user")
             resp = await self._wait_response(cid)
             if resp and resp.get("type") == "activeUser":
-                self.user_id = resp["user"]["userId"]
-                log.info(
-                    "initialize(): active user detected user_id=%s (attempt %d)",
-                    self.user_id,
-                    _uid_attempt + 1,
-                )
+                active_user = resp["user"]["userId"]
                 break
-            if _is_explicit_no_user(resp):
-                explicit_no_user = True
+            explicit_no_user = _is_explicit_no_user(resp)
             log.warning(
                 "initialize(): /user attempt %d/%d did not return activeUser (got %s), retrying in 3s...",
                 _uid_attempt + 1,
@@ -6332,7 +6298,7 @@ class CrawlerBot:
                 resp.get("type") if resp else "timeout",
             )
             await asyncio.sleep(3)
-        if not self.user_id and explicit_no_user:
+        if not active_user and previous_user is None and explicit_no_user:
             create_payload = {
                 "profile": {
                     "displayName": "crawlerbot",
@@ -6347,17 +6313,13 @@ class CrawlerBot:
             )
             resp = await self._wait_response(cid, timeout=30)
             if resp and resp.get("type") == "activeUser":
-                self.user_id = resp["user"]["userId"]
-                log.info(
-                    "initialize(): first-run user created user_id=%s", self.user_id
-                )
+                active_user = resp["user"]["userId"]
 
-        if not self.user_id:
-            log.error(
-                "Cannot determine user ID; refusing to create a new identity without explicit no-user response"
-            )
-            raise RuntimeError("Cannot determine user ID")
-        log.info("initialize(): proceeding with user_id=%s", self.user_id)
+        if type(active_user) is not int or active_user <= 0:
+            raise RuntimeError("Cannot determine active user ID")
+        if previous_user is not None and previous_user != active_user:
+            raise RuntimeError("Active user changed during reconnect")
+        self.user_id = active_user
 
         # Get or create the permanent bot address. Existing addresses are
         # recovered unchanged; a new address is created only on first-run when
@@ -6398,28 +6360,25 @@ class CrawlerBot:
             if isinstance(cl, dict):
                 link_id = str(cl.get("userContactLinkId") or "")
 
-        if link or link_short:
-            log.info(
-                "initialize(): bot address ready role=%s short=%s",
-                self.role,
-                bool(link_short),
-            )
-            if self.role == "frontend":
-                conn = _connect()
-                try:
-                    conn.execute(
-                        "UPDATE stats SET bot_address = ?, bot_address_short = ? WHERE id = 1",
-                        (link, link_short or ""),
-                    )
-                    managed_links.record_address(
-                        conn, "frontend", link, link_short, link_id
-                    )
-                    conn.commit()
-                finally:
-                    conn.close()
-                log.info("Bot address stored for frontend (short=%s)", bool(link_short))
-            else:
-                log.info("Scraper profile address ready (short=%s)", bool(link_short))
+        if not (link or link_short):
+            raise RuntimeError("Missing address in SimpleX response")
+        log.info(
+            "initialize(): bot address ready role=%s short=%s",
+            self.role,
+            bool(link_short),
+        )
+        if self.role == "frontend":
+            with contextlib.closing(_connect()) as conn, db_layer.transaction(conn):
+                conn.execute(
+                    "UPDATE stats SET bot_address = ?, bot_address_short = ? WHERE id = 1",
+                    (link, link_short or ""),
+                )
+                managed_links.record_address(
+                    conn, "frontend", link, link_short, link_id
+                )
+            log.info("Bot address stored for frontend (short=%s)", bool(link_short))
+        else:
+            log.info("Scraper profile address ready (short=%s)", bool(link_short))
 
         # Auto-accept is on by default when using /_address; no extra command needed
 
@@ -6560,7 +6519,7 @@ class CrawlerBot:
                         {
                             "type": "command",
                             "keyword": "hot",
-                            "label": "Show most active groups (48h)",
+                            "label": "Show most active groups (42h)",
                         },
                         {
                             "type": "command",
@@ -8256,6 +8215,10 @@ class CrawlerBot:
         _schedule_direct_item.
         """
         if not getattr(self, "initialized", False):
+            if len(self.init_event_queue) >= EVENT_QUEUE_MAXSIZE:
+                self.event_queue_dropped += 1
+                log.warning("Initialization event queue full")
+                return
             self.init_event_queue.append(msg)
             return
         resp = msg.get("resp", {})
@@ -10386,6 +10349,24 @@ class CrawlerBot:
         if is_sent or is_sent_content:
             return
 
+        # Apply the operator's ignore decision before any automatic pagination
+        # or command. A failed lookup must leave the item eligible for replay.
+        if chat_type == "direct" and text and contact_id:
+            try:
+                conn = _connect()
+                try:
+                    policy = conn.execute(
+                        "SELECT ignored FROM contacts WHERE contact_id=?",
+                        (contact_id,),
+                    ).fetchone()
+                finally:
+                    conn.close()
+            except sqlite3.Error:
+                log.warning("Skipping DM because contact policy is unavailable")
+                return
+            if policy and policy["ignored"]:
+                return
+
         # Dedup: skip command processing for messages we've already fully handled.
         # NOTE: use chat_item_id (unique per message) as dedup key.
         # PREVIOUS BUG: used (contact_id, text[:80]) which caused /help sent twice
@@ -10409,35 +10390,6 @@ class CrawlerBot:
             for k in list(self._processed_msgs)[:2000]:
                 self._processed_msgs.discard(k)
 
-        # Auto-pagination for scraping external crawlers (DMs only, never groups).
-        # Only enabled for registered scrape contacts / bot-like contacts, and commands
-        # are sent without maintenance/user-facing prefixes.
-        if chat_type == "direct" and text and contact_id and "Next page:" in text:
-            sender_lower_pre = (sender or "").lower()
-            if get_scrape_contact(contact_id) or is_scrape_like_profile(
-                sender_lower_pre
-            ):
-                next_cmd = compute_next_scrape_command(contact_id, text, 10)
-                auto_ref = f"@{contact_id}"
-                log.info(
-                    "External crawler pagination: sending %s to %s", next_cmd, auto_ref
-                )
-                asyncio.create_task(
-                    send_message(self.ws, auto_ref, next_cmd, prefix_maintenance=False)
-                )
-                return  # Don't process pagination messages as search keywords
-
-        # Auto-pagination for SimpleX Directory bot (DMs only, never groups)
-        if chat_type == "direct" and text and "Send /next for" in text:
-            auto_ref = f"@{contact_id}"
-            log.info(
-                "Directory bot pagination triggered: sending /next to %s", auto_ref
-            )
-            asyncio.create_task(
-                send_message(self.ws, auto_ref, "/next", prefix_maintenance=False)
-            )
-            # Don't return, we still want to extract links from this message
-
         # Extract links from group messages
         if group_id and text:
             links = extract_simplex_links(text)
@@ -10452,21 +10404,6 @@ class CrawlerBot:
 
         # Handle direct messages (search / submit link)
         if chat_type == "direct" and text and contact_id:
-            # Respect operator decisions: ignored contacts are not answered.
-            try:
-                _ic = _connect()
-                try:
-                    _ir = _ic.execute(
-                        "SELECT COALESCE(ignored,0) AS ignored FROM contacts WHERE contact_id=?",
-                        (contact_id,),
-                    ).fetchone()
-                finally:
-                    _ic.close()
-                if _ir and _ir["ignored"]:
-                    log.info("Ignoring DM from ignored contact @%s", contact_id)
-                    return
-            except Exception:
-                pass
             chat_ref = f"@{contact_id}"
             user_lang = _user_locale(contact_id)
             if is_simplex_system_notice(text):
@@ -10493,15 +10430,15 @@ class CrawlerBot:
                             )
                 if "Next page:" in text:
                     next_cmd = compute_next_scrape_command(contact_id, text, 10)
-                    log.info(
-                        "External crawler pagination: sending %s to @%s",
-                        next_cmd,
-                        contact_id,
-                    )
+                    if next_cmd:
+                        await send_message(
+                            self.ws, chat_ref, next_cmd, prefix_maintenance=False
+                        )
+                elif "Send /next for" in text:
                     await send_message(
-                        self.ws, chat_ref, next_cmd, prefix_maintenance=False
+                        self.ws, chat_ref, "/next", prefix_maintenance=False
                     )
-                return  # Never reply to scrape-only contacts and other bots
+                return  # Never send ordinary replies to scrape-only contacts
 
             # ─────────────────────────────────────────────────────────────
             # NOTE: DM Maintenance Mode (silent).
@@ -10566,7 +10503,7 @@ class CrawlerBot:
                 arg = " ".join(parts[1:]) if len(parts) > 1 else ""
                 # NOTE: reset all_offsets on new command (non /next)
                 if cmd_name not in ("/next", "/all"):
-                    self.all_offsets[contact_id] = 0
+                    self.all_offsets.pop(contact_id, None)
 
                 # NOTE: Per-user rate limit — 250 msg / 5 min (150 for incognito),
                 # defined by the RATE_LIMIT_* constants above.
@@ -10640,6 +10577,17 @@ class CrawlerBot:
                             )
                         return
 
+                if cmd_name == "/search":
+                    query = text.strip().split(maxsplit=1)
+                    if len(query) == 1 or len(query[1]) > MAX_QUERY_LEN:
+                        await send_message(
+                            self.ws, chat_ref, i18n.t(user_lang, "bot.search_usage")
+                        )
+                    else:
+                        await self._send_search(
+                            chat_ref, contact_id, user_lang, query[1]
+                        )
+                    return
                 if cmd_name == "/language":
                     available = ", ".join(i18n.available_locales())
                     if not arg.strip():
@@ -11142,7 +11090,7 @@ class CrawlerBot:
                     _new_type = None
                     _bad_arg = False
                     for _ap in _all_parts:
-                        if _ap in ("-members", "-name"):
+                        if _ap in ("-members", "-name", "-popular"):
                             _new_sort = _ap.replace("-", "")
                         elif _ap in ("groups", "group"):
                             _new_type = community.COMMUNITY_GROUP
@@ -11166,9 +11114,9 @@ class CrawlerBot:
                     if _new_type:
                         self.all_types[contact_id] = _new_type
                     _all_type = self.all_types.get(contact_id)
-                    self._save_state()
-
                     self.all_offsets[contact_id] = 0
+                    self.all_filters[contact_id] = filter_b
+                    self._save_state()
                     results, total = get_all_groups(
                         0,
                         DM_PAGE_SIZE,
@@ -11243,10 +11191,9 @@ class CrawlerBot:
                     sort_pref = self.all_sorts.get(contact_id, "recent")
                     _all_type = self.all_types.get(contact_id)
 
-                    # Detect -filterresults
-                    filter_b = False
-                    if "-filterresults" in text.lower():
-                        filter_b = True
+                    filter_b = self.all_filters.get(contact_id, False) or (
+                        "-filterresults" in text.lower()
+                    )
 
                     if offset == 0:
                         await send_message(
@@ -11264,6 +11211,7 @@ class CrawlerBot:
                             community_type=_all_type,
                         )
                         if results:
+                            self.all_filters[contact_id] = filter_b
                             self.all_offsets[contact_id] = offset + len(results)
                             self._save_state()
                             filter_tag = (
@@ -11327,15 +11275,18 @@ class CrawlerBot:
                                 i18n.t(user_lang, "bot.browse_no_more"),
                             )
                 elif cmd_name == "/fastview":
+                    if not HEAVY_DM_COMMANDS_ENABLED:
+                        await send_message(
+                            self.ws,
+                            chat_ref,
+                            i18n.t(user_lang, "bot.fastview_disabled"),
+                        )
+                        return
                     # Detect -filterresults
                     filter_b = False
                     if "-filterresults" in text.lower():
                         filter_b = True
 
-                    conn = _connect()
-                    # NOTE: show ALL groups (including pending) in /new, /all, search.
-                    # The user sees the same groups a normal search would return.
-                    # The status_note [pending_approval] / [left] / etc. is removed (see below).
                     _fast_parts = {
                         x.strip().lower() for x in (arg or "").split() if x.strip()
                     }
@@ -11344,10 +11295,11 @@ class CrawlerBot:
                         _fast_type = community.COMMUNITY_GROUP
                     elif "channels" in _fast_parts or "channel" in _fast_parts:
                         _fast_type = community.COMMUNITY_CHANNEL
-                    rows = conn.execute(
-                        f"SELECT g.group_id, g.name, g.status, g.group_link_id, COALESCE(g.community_type,'unknown') AS community_type, COALESCE(g.hidden,0) AS hidden, COALESCE(g.banned,0) AS banned, (SELECT COUNT(*) FROM group_votes WHERE group_id=g.group_id AND vote='like') AS likes, (SELECT COUNT(*) FROM group_votes WHERE group_id=g.group_id AND vote='dislike') AS dislikes FROM groups g WHERE {_PUBLIC_GROUP_SQL} ORDER BY g.name ASC"
-                    ).fetchall()
-                    conn.close()
+                    with contextlib.closing(_connect()) as conn:
+                        rows = conn.execute(
+                            f"SELECT g.group_id, g.name, g.status, g.group_link_id, COALESCE(g.community_type,'unknown') AS community_type, COALESCE(g.hidden,0) AS hidden, COALESCE(g.banned,0) AS banned, (SELECT COUNT(*) FROM group_votes WHERE group_id=g.group_id AND vote='like') AS likes, (SELECT COUNT(*) FROM group_votes WHERE group_id=g.group_id AND vote='dislike') AS dislikes FROM groups g WHERE {_PUBLIC_GROUP_SQL} ORDER BY g.name ASC, g.id DESC LIMIT ?",
+                            (MAX_GROUP_SCAN_ROWS,),
+                        ).fetchall()
 
                     blacklist = (
                         get_user_blacklist_set(contact_id) if filter_b else set()
@@ -11572,6 +11524,7 @@ class CrawlerBot:
                     else:
                         self.all_types.pop(contact_id, None)
                     self.all_offsets[contact_id] = 0
+                    self.all_filters[contact_id] = filter_b
                     self._save_state()
 
                     results, total = get_all_groups(
@@ -12443,15 +12396,6 @@ class CrawlerBot:
                     )
                     await send_message(self.ws, chat_ref, msg)
             else:
-                # Extract -filterresults flag if present
-                text_clean, filter_b = _remove_search_flag_outside_quotes(
-                    text, r"(^|\s)-+filterresults(?=\s|$)\s*"
-                )
-                # NOTE: -hidedead flag — hide groups with no working link
-                text_clean, hide_dead_b = _remove_search_flag_outside_quotes(
-                    text_clean, r"(^|\s)-+hidedead(?=\s|$)\s*"
-                )
-
                 # Prevent looping on our own responses or system errors
                 bot_prefixes = (
                     "🔍",
@@ -12480,48 +12424,60 @@ class CrawlerBot:
                 if any(text.startswith(p) for p in bot_prefixes):
                     return
 
-                # NOTE: reset all_offsets on keyword search
-                self.all_offsets[contact_id] = 0
-                results, total = search_groups(
-                    text_clean,
-                    limit=DM_PAGE_SIZE,
-                    contact_id=contact_id,
-                    filter_blacklist=filter_b,
-                    hide_dead=hide_dead_b,
+                await self._send_search(chat_ref, contact_id, user_lang, text)
+
+    async def _send_search(
+        self, chat_ref: str, contact_id: int, user_lang: str, text: str
+    ) -> None:
+        # Extract -filterresults flag if present
+        text_clean, filter_b = _remove_search_flag_outside_quotes(
+            text, r"(^|\s)-+filterresults(?=\s|$)\s*"
+        )
+        # NOTE: -hidedead flag — hide groups with no working link
+        text_clean, hide_dead_b = _remove_search_flag_outside_quotes(
+            text_clean, r"(^|\s)-+hidedead(?=\s|$)\s*"
+        )
+
+        # NOTE: reset all_offsets on keyword search
+        self.all_offsets.pop(contact_id, None)
+        results, total = search_groups(
+            text_clean,
+            limit=DM_PAGE_SIZE,
+            contact_id=contact_id,
+            filter_blacklist=filter_b,
+            hide_dead=hide_dead_b,
+        )
+        if results:
+            await send_message(
+                self.ws,
+                chat_ref,
+                i18n.t(
+                    user_lang,
+                    "bot.search_found",
+                    total=total,
+                    query=text_clean[:MAX_QUERY_LEN],
+                    shown=len(results),
+                ),
+            )
+            for r in results:
+                await send_message(self.ws, chat_ref, self._format_result(r, user_lang))
+                await asyncio.sleep(0.15)
+            if total > len(results):
+                await send_message(
+                    self.ws,
+                    chat_ref,
+                    i18n.t(user_lang, "bot.search_more"),
                 )
-                if results:
-                    await send_message(
-                        self.ws,
-                        chat_ref,
-                        i18n.t(
-                            user_lang,
-                            "bot.search_found",
-                            total=total,
-                            query=text_clean,
-                            shown=len(results),
-                        ),
-                    )
-                    for r in results:
-                        await send_message(
-                            self.ws, chat_ref, self._format_result(r, user_lang)
-                        )
-                        await asyncio.sleep(0.15)
-                    if total > len(results):
-                        await send_message(
-                            self.ws,
-                            chat_ref,
-                            i18n.t(user_lang, "bot.search_more"),
-                        )
-                else:
-                    await send_message(
-                        self.ws,
-                        chat_ref,
-                        i18n.t(
-                            user_lang,
-                            "bot.search_none",
-                            query=text_clean[:100],
-                        ),
-                    )
+        else:
+            await send_message(
+                self.ws,
+                chat_ref,
+                i18n.t(
+                    user_lang,
+                    "bot.search_none",
+                    query=text_clean[:100],
+                ),
+            )
 
     def _format_result(self, r: dict, lang: str = i18n.DEFAULT_LOCALE) -> str:
         name = r.get("name", "?")
@@ -15191,7 +15147,6 @@ async def main():
                 close_timeout=10,
             ) as ws:
                 log.info("main(): websocket connected role=%s", bot.role)
-                reconnect_delay = max(1.0, float(RECONNECT_DELAY))
                 # NOTE: no clear-on-connect here — clearing the flag shortly
                 # after writing it races the entrypoint's 10s polling loop
                 # (the flag would be deleted before the entrypoint sees it).
@@ -15202,14 +15157,14 @@ async def main():
 
                 try:
                     await bot.initialize(ws)
-                except Exception:
-                    log.exception("main(): initialize failed role=%s", bot.role)
+                except (Exception, asyncio.CancelledError):
+                    # Awaiting a canceled task directly can replace the original
+                    # startup error with CancelledError and stop reconnection.
                     event_task.cancel()
-                    try:
-                        await event_task
-                    except Exception:
-                        pass
+                    await asyncio.gather(event_task, return_exceptions=True)
+                    await bot.cancel_aux_tasks()
                     raise
+                reconnect_delay = max(1.0, float(RECONNECT_DELAY))
                 # Worker factories so any background worker that dies can be
                 # restarted automatically (the old code removed dead workers and
                 # left them dead, e.g. delete_worker -> DB backlog grew forever).
@@ -15242,7 +15197,6 @@ async def main():
                             "prune_worker": bot.prune_worker,
                             "index_worker": bot.index_worker,
                             "stale_review_worker": bot.stale_review_worker,
-                            "member_index_worker": bot.member_index_worker,
                             "command_worker": bot.command_worker,
                             "directory_import_worker": bot.directory_import_worker,
                             "periodic_group_catchup_worker": bot.periodic_group_catchup_worker,
@@ -15254,6 +15208,11 @@ async def main():
                             "periodic_repair_worker": lambda: periodic_repair_worker(),
                         }
                     )
+
+                    if MEMBER_INDEX_ENABLED:
+                        worker_factories["member_index_worker"] = (
+                            bot.member_index_worker
+                        )
 
                 tasks = [event_task]
                 task_name = {event_task: "event_loop"}

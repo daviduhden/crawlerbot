@@ -110,7 +110,8 @@ SQLite columns match the compatibility contract):
 - `directory_import_runs` — directory import run history/status and counts.
 - `export_rate_limits` — per-contact last export timestamp for `/exportdatabase`.
 - `user_reports` — per-contact reported group-name filter entries.
-- `bot_state` — key/value persisted bot state (offsets, sorts, report lists,
+- `bot_state` — key/value persisted bot state (offsets, sorts, community
+  types, reported-name filters, report lists,
   command signature, etc.).
 - `read_state` — per-chat (`contact`/`group`) monotonic last-seen message ID
   for unread/read sync.

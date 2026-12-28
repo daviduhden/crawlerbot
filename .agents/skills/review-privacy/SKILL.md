@@ -70,6 +70,9 @@ CI jobs (`quality`, `unit-tests`, `postgres-integration`,
 explicit consent/publication flags enforced consistently, retention documented
 and exercised by CI.
 
+Keep the CLI child streams out of container logs. Upstream WebSocket
+diagnostics can include complete commands. Preserve supervisor events.
+
 ## Limitations
 Operator policy and legal consent remain deployment responsibilities. Static
 inspection cannot prove actual deletion, backup contents or runtime data flow;
@@ -79,8 +82,8 @@ Do not hide known retention gaps documented in
 OSINT-send temp cleanup may not run under default Compose; captcha DB rows,
 answers and flag files are not pruned; many operational tables and avatars
 have no general expiry; member profile names/bios are still scanned for links
-when OSINT is disabled; ignored-contact checks occur after some automatic
-pagination paths. Keep these limitations visible when changing retention or
+when OSINT is disabled. Check ignored contacts before crawler or Directory
+pagination and skip replies if the policy lookup fails. Keep these limitations visible when changing retention or
 cleanup behavior.
 
 ## Maintenance & Continuous Learning

@@ -136,10 +136,12 @@ does not strip diacritics or fold all Unicode case variants (for example
 
 CJK matching is substring-based; no tokenizer or full-text dictionary is used.
 Original group names are never translated. All queries are parameterized and
-bounded; bot search/list functions scan up to `MAX_GROUP_SCAN_ROWS` before
-Python filtering, so very large catalogs can truncate results and totals
-(`/fastview` and chunked dashboard `/api/groups` paging are not globally capped
-by that constant). Public catalog paths exclude hidden,
+bounded. Bot search and browse commands, including `/fastview`, scan up to
+`MAX_GROUP_SCAN_ROWS` before Python filtering, so very large catalogs can
+truncate results and totals. Chunked dashboard `/api/groups` paging has no
+global scan cap. The bot saves each contact's page offset, sort, type and
+reported-name filter together in `bot_state` for `/next` after restart.
+Public catalog paths exclude hidden,
 banned/dont_join, deleted and duplicate groups (left/leaving rows may remain
 visible), while dead-link filtering differs between keyword search and some
 browse commands. Result formatting shows community type, member/subscriber
@@ -194,9 +196,11 @@ See [Localization](../development/localization.md).
 numeric/enums before launching; `ws_check.sh` uses `flock`/cooldown and
 verifies recovery; `sx_watchdog.sh` keeps bounded logs and atomic state; the bot
 reconnects with jittered backoff, bounded DM/event queues and tracked auxiliary
-tasks; managed-link and command workers recover stale claims; failed bot worker
-factories are restarted after a short fixed delay (about one second), not a
-graded backoff. No recovery script deletes databases, keys, WAL/SHM/journal
+tasks. On initialization failure, the bot cancels and drains its WebSocket
+reader and auxiliary tasks before retrying. Managed-link and command workers
+recover stale claims. The supervisor restarts failed workers after about one
+second and registers the member index worker only when both OSINT and member
+indexing are enabled. No recovery script deletes databases, keys, WAL/SHM/journal
 files or identity data. Tor and PostgreSQL startup/loss checks are TCP-level,
 not full SOCKS/bootstrap or authenticated-query probes; see
 [Security](../security/README.md) and

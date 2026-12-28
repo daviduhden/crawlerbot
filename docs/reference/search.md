@@ -85,7 +85,7 @@ flags are detected with simple checks (see caveats below).
 | `-regex` (also accepts extra leading hyphens in the shared parser) | Treat term(s) as safe regular expressions | Keyword search, `/groups`, `/channels`, `/notify` validation/matching, dashboard `/api/groups` query (its parser still strips `-regex` even with flags disabled) |
 | `-hidedead` | Require at least one submitted link with status `connected` | Keyword search and `/groups`/`/channels` through `search_groups`; ignored by `/notify` matching; not a standalone option for `/all`/`/new`/`/hot`/`/fastview` |
 | `-members` | Sort by member count descending | Keyword search/`search_groups`; accepted by `/all`; parsed but ignored by `/notify` |
-| `-popular` | Sort by 42-hour activity then member count | Keyword search/`search_groups`; **rejected by `/all`** despite its error text; parsed but ignored by `/notify` |
+| `-popular` | Sort by 42-hour activity then member count | Keyword search/`search_groups` and `/all`. Parsed but ignored by `/notify` |
 | `-name` | Sort by name (case-insensitive ascending) | Keyword search/`search_groups`; accepted by `/all`; parsed but ignored by `/notify` |
 | `-filterresults` | Hide names reported by this contact via `/report` | Keyword search, `/all`, `/next`, `/fastview`, `/hot`, `/new` (detected outside quotes in keyword search; simple occurrence checks in list commands). Not part of notification matching |
 | `groups` / `channels` words (and singular `group`/`channel`) | Community type convenience tokens for list commands | `/new`, `/all`, `/fastview`, `/hot` (not a search flag in keyword text); `/next` inherits stored type/sort state and does not parse new type words |
@@ -178,9 +178,9 @@ Safety bounds (`security_utils.py`):
   match.
 - Maximum visible rows scanned from SQL: **`MAX_GROUP_SCAN_ROWS`** (default
   **20,000**, configurable 100–200,000) applies to bot `search_groups`,
-  `get_all_groups` and `get_recent_groups`: they fetch at most this many rows
-  before Python-side filter/matching, so catalogs larger than the scan window
-  are only partially searched/browsed. `/fastview` has no LIMIT, and dashboard
+  `get_all_groups`, `get_recent_groups` and `/fastview`. These fetch up to this
+  many rows before filtering, so larger catalogs can yield incomplete results
+  and counts. The dashboard
   `/api/groups` uses bounded per-query chunks up to `offset + limit` matches
   without a global `MAX_GROUP_SCAN_ROWS` cap, so it can scan the whole table.
 - Result caps: `search_groups` returns at most `min(requested_limit, 50)`
@@ -227,8 +227,10 @@ Public catalog queries (`search_groups`, `get_all_groups`, `get_recent_groups`,
 - `members`: `member_count` descending.
 - `name`: case-insensitive name ascending (`COLLATE NOCASE` in SQLite;
   approximated with `LOWER` in PostgreSQL translation). `/fastview` uses a
-  separate SQLite binary `ORDER BY g.name ASC` order, so its listing can differ
-  from `-name` sort.
+  separate SQLite binary name order, so its listing can differ from `-name`.
+
+Bot browse queries break ties by descending row ID (`g.id DESC`). This keeps
+the order stable across pages when the underlying catalog is unchanged.
 
 ## Command-specific caveats
 
@@ -240,21 +242,21 @@ Public catalog queries (`search_groups`, `get_all_groups`, `get_recent_groups`,
   handled by `/groups`/`/channels` and is treated as query text.
 - **`/new`** accepts only optional `groups|channels` and `-filterresults`;
   sort is always `recent`, and it does not establish `/next` pagination.
-- **`/all`** accepts `groups|channels` (and singular aliases), `-members` or
-  `-name`, and `-filterresults`; `-popular` is advertised in the localized
-  invalid-sort error but rejected by the parser. Sort/type choices persist per
-  contact across later `/all` calls and `/next`; a later bare `/all` inherits
-  stored `hot`/other sort and type preferences (no `-recent` reset).
-- **`/hot`** always uses `hot` sort (42-hour window) and ignores unrecognized
-  arguments; its labels say 48 hours.
+- **`/all`** accepts `groups|channels` (and singular aliases), a sort flag
+  (`-members`, `-popular` or `-name`) and `-filterresults`. A later bare `/all`
+  inherits the stored sort and type preferences. There is no `-recent` reset.
+- **`/hot`** uses 42-hour activity and ignores unrecognized arguments.
+- **`/next`** continues the previous `/all` or `/hot` page with the same sort,
+  type and `-filterresults` setting, even after a restart.
+- **`/search <query>`** runs a rate-limited keyword search. An empty argument
+  displays usage. Query text never queues a link.
 - **Keyword search** does not apply the all-links-dead filter used by `/all`,
   `/new` and `/hot`; `-hidedead` independently requires a `connected` link.
   Very large catalogs are truncated by `MAX_GROUP_SCAN_ROWS` before Python
-  filtering, so totals and reachable rows can be incomplete; sort modes other
-  than recent lack complete tie-breakers.
-- **`/fastview`** sorts by SQLite binary name order, ignores unknown arguments,
-  has no pagination/scan limit, is not gated by `HEAVY_DM_COMMANDS_ENABLED`,
-  and can include communities whose links are all permanently dead.
+  filtering, so totals and reachable rows can be incomplete.
+- **`/fastview`** requires `HEAVY_DM_COMMANDS_ENABLED`, sorts by name and
+  ignores unknown arguments. The list is unpaged and bounded by the scan
+  limit. It can include communities whose links are all permanently dead.
 - **`/notify`** parses and validates search syntax including `-regex` and
   type/role filters, but notification matching ignores `-hidedead` and sort
   flags and requires an authorized public link consistent with the filters.

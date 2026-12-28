@@ -32,8 +32,9 @@ disclosed.
 
 ## Searching
 
-Send a plain keyword message (not starting with `/`) to search names, full
-names, short descriptions and descriptions.
+Send plain keywords or type `/search <query>` to search names, full names,
+short descriptions and descriptions. For example, try `/search linux -popular`.
+The command never queues links. Use `/add` for submissions.
 
 - Matching is case-insensitive and Unicode-normalized (NFKD plus lowercasing,
   so styled Unicode letters match plain ASCII). NFKD decomposes accents rather
@@ -74,28 +75,23 @@ names, short descriptions and descriptions.
   pagination**.
 - `/all` shows a page of visible communities. Default when no preference is
   stored is recent (first discovery). It accepts `groups`/`channels` (and
-  singular `group`/`channel`) and `-members` or `-name` sort options; these
-  choices persist per contact across later `/all` pages/calls and restarts.
+  singular `group`/`channel`) and `-members`, `-popular` or `-name` for sorting.
+  These choices persist across pages and restarts.
   A later bare `/all` inherits the stored sort/type (including `hot` stored by
   `/hot`), and there is no `/all -recent` reset. It also accepts
-  `-filterresults`. `-popular` is **not** accepted by `/all` even though the
-  localized error text advertises it.
-- `/next` shows the next page after `/all` (and, as implemented, after `/hot`).
+  `-filterresults` to hide names you reported.
+- `/next` continues `/all` or `/hot` with your previous filters, including
+  `-filterresults`, even after a restart.
   After `/new`, `/next` asks you to start browsing first because `/new` does
   not set a pagination offset.
 - `/hot` shows communities ordered by 42-hour activity, with optional
-  `groups`/`channels` and `-filterresults`. Its header and empty-result text
-  say "48h"/"48 hours", but the implementation actually uses a **42-hour**
-  window.
-- `/fastview` returns a compact numbered list of **all** visible communities
+  `groups`/`channels` and `-filterresults`.
+- `/fastview` returns a compact numbered list of visible communities
   sorted by name, split into 1,800-character messages, with like/dislike counts
   and green/red coloring for vote margins. It accepts `groups`/`channels` and
-  `-filterresults`. Unlike the other browse commands, it is **not gated by
-  `HEAVY_DM_COMMANDS_ENABLED`**, has no pagination/scan cap and can emit the
-  whole catalog (subject to message rate limits). It also does **not** apply the
-  all-links-dead filter used by `/all`, `/new` and `/hot`, so a community whose
-  links are all permanently dead can still appear in `/fastview`. It shows
-  names only, not links.
+  `-filterresults`. The bot scans up to `MAX_GROUP_SCAN_ROWS` communities
+  (20,000 by default) before filtering. The list can include names of
+  communities whose links are all permanently dead. It contains no links.
 - `/groups [query]` and `/channels [query]` search only the requested
   community type. They append `type:group` or `type:channel` to your query, but
   an explicit opposite `type:` filter in your query is combined with it
@@ -156,8 +152,7 @@ names, short descriptions and descriptions.
   to notify. Each contact is notified at most once per community cluster while
   the `notify_sent` row exists; rows older than 90 days are pruned by retention,
   after which a later matching event can notify that cluster again. Ignored,
-  hidden or closed contacts are skipped (see ignored-contact pagination caveat
-  below).
+  hidden or closed contacts are skipped.
 - `-hidedead` and sort flags such as `-members`/`-popular`/`-name` are parsed
   but **ignored** by notification matching; only the query text and
   type/role filters are applied. `-filterresults` personal reports are not
@@ -265,9 +260,7 @@ in group chats are not processed.
   notice).
 - The guarded command set is `/all`, `/new`, `/next`, `/hot`, `/groups`,
   `/channels`, `/search`, `/searchlink`, `/osint`, `/reportlisting`, `/rank`,
-  `/fastview`, `/source`. `/search` is listed but **not implemented**; it falls
-  through to the unknown-command reply. `/exportdatabase` is not in this set
-  and uses its own cooldown.
+  `/fastview`, `/source`. `/exportdatabase` uses its own cooldown.
 - Contacts marked `rate_limit_exempt` by the operator bypass the per-user
   limit. Rate-limited commands send one notice (then stay silent during the
   same window) and stop processing. Notification delivery, broadcast/outbox
@@ -282,9 +275,9 @@ in group chats are not processed.
   source cooldowns can be recorded without confirmed delivery; `/source`
   cooldown is in-memory and resets on restart, while `/exportdatabase` cooldown
   is persisted.
-- `HEAVY_DM_COMMANDS_ENABLED=0` disables `/all`, `/new`, `/next` and `/hot`
-  with explanatory replies. It does not disable `/fastview`, keyword search,
-  `/groups`, `/channels`, `/searchlink` or `/osint`.
+- `HEAVY_DM_COMMANDS_ENABLED=0` disables `/all`, `/new`, `/next`, `/hot` and
+  `/fastview` with explanatory replies. Search commands and `/osint` remain
+  subject to their own settings.
 
 ## What is not available
 
@@ -293,28 +286,18 @@ in group chats are not processed.
   Leaving, banning/unbanning, hiding/unhiding, rejoining, editing managed
   links, captcha answers, broadcasts and maintenance mode are dashboard/API
   actions (see [Using the web dashboard](dashboard.md)).
-- `/search` is not a command; use a plain keyword message, `/groups`,
-  `/channels`, `/all`, `/new`, `/hot` or `/fastview`.
 - The frontend bot does not answer in group chats; group chat messages are
   ingested by the scraper profile only.
-- Contacts the operator marked ignored are skipped for normal replies and
-  processing; known caveat: some automatic external-crawler pagination paths
-  run before the ignore check, so an ignored matching contact may still
-  receive an automated command. Contacts configured as scrape-only (or with
-  display name exactly `crawler`) are treated as external scrapers/bots: the
-  bot scrapes links and may auto-paginate them but never sends command
-  replies. SimpleX system notices are ignored.
+- The bot skips replies and automatic pagination for ignored contacts. It
+  collects links from scrape-only contacts and contacts named `crawler`,
+  including pages with a next-page prompt. It can request the next page
+  from those contacts. SimpleX system notices are ignored.
 
 ## Known implementation limitations
 
-- `/search` appears in the rate-limit command set but is unimplemented.
-- `/all`'s localized invalid-argument error advertises `-popular`, but the
-  `/all` parser rejects `-popular`; use `-members`/`-name` with `/all`, or
-  `-popular` with keyword search.
-- `/hot` labels say 48 hours, while the query uses a 42-hour window.
 - `/new` does not set pagination state, so `/next` does not continue it.
-- `/fastview` is not gated by `HEAVY_DM_COMMANDS_ENABLED`, is not capped to one
-  page and omits the all-links-dead filter used by `/all`, `/new` and `/hot`.
+- `/fastview` can span many messages and omits the all-links-dead filter
+  used by `/all`, `/new` and `/hot`.
 - `/notify` ignores `-hidedead` and sort flags during matching.
 - `/groups`/`/channels` can be widened by an explicit opposite `type:` filter.
 - `/add` uses the same "Invalid or missing link" reply for a missing argument

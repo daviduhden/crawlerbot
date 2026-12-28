@@ -7,6 +7,9 @@ for invitation and publication policy see
 [Configuration](../reference/configuration.md); for system context see
 [Architecture](../architecture/README.md).
 
+Startup link recovery skips ignored contacts, outgoing bot messages and
+slash commands other than `/add` and `/searchlink`.
+
 ## Data categories and minimization
 
 - **Public community metadata:** group/channel type, names, descriptions,
@@ -38,6 +41,11 @@ for invitation and publication policy see
   import history) have no general expiry; see the retention gaps below.
 
 ## OSINT and user protection
+
+Ignoring a contact blocks DM command processing and automatic pagination
+requests to that contact, including external crawlers and the Directory.
+The normal DM retention period still applies. If the bot cannot read the
+ignore setting, it skips processing before recording the item as handled.
 
 `OSINT_ENABLED=0` by default disables roster indexing, `/osint`, and web member
 APIs (including group member listing); endpoints and worker paths require the
@@ -133,8 +141,5 @@ These are current implementation limitations, not intended policy:
   exists.
 - A group with a pending/captcha knock can retain all its messages beyond the
   global 1000-row cap until knocking ends.
-- Ignored-contact handling is checked after some automatic external-crawler
-  pagination paths, so an ignored contact matching those heuristics may still
-  receive an automated outbound command.
 - Some operational tables and contact/group avatars should be reviewed manually
   during cleanup or retention audits until code-side pruning is added.

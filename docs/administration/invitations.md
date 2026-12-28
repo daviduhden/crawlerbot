@@ -7,6 +7,11 @@ See the [architecture overview](../architecture/README.md) and
 [security and privacy guide](../security/README.md) for the surrounding trust
 model.
 
+During initialization the CLI must report structured `noActiveUser` or
+`userContactLinkNotFound` errors for first-time creation. The bot checks the
+active user again after reconnecting and stops initialization if it changes.
+The frontend stores the recovered address and managed record together.
+
 ## Types
 
 - **Permanent contact address** (frontend component): created with official

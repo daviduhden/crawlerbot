@@ -78,11 +78,11 @@ Search runs in Python over bounded rows with NFKD normalization/lowercasing,
 without diacritic folding, PostgreSQL full-text dictionaries, `pg_trgm` or CJK
 segmentation; CJK and non-ASCII substring behavior and performance need CI
 validation. Static review cannot benchmark `MAX_GROUP_SCAN_ROWS` or prove
-query-plan behavior. Menus/help must state only implemented syntax; known
-drift to fix or document includes `/search` in rate-limit lists without a
-handler, `/all -popular` error text vs rejection, `/hot` 42h code vs 48h
-labels, `/fastview` lacking the heavy-command gate/dead-link filter, and
-`/all`/`/next` pagination state quirks.
+query-plan behavior. Menus/help must state only implemented syntax. Keep
+`/search` on the keyword parser and out of link submission. Preserve
+`/all -popular`, 42-hour activity labels, the `/fastview` heavy-command gate
+and scan cap, stable tie ordering and persisted `/next` filters. Reject the
+whole boolean query if any regex term fails validation, including under NOT.
 
 ## Maintenance & Continuous Learning
 Update this skill and
