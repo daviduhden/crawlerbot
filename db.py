@@ -43,6 +43,7 @@ def _cleanup_error_types() -> tuple[type[BaseException], ...]:
 
 
 _CLEANUP_ERRORS = _cleanup_error_types()
+_PG_OPERATION_ERRORS = _CLEANUP_ERRORS + (ValueError,)
 
 BACKEND = (os.getenv("CRAWLER_DB_BACKEND", "sqlite") or "sqlite").strip().lower()
 if BACKEND not in ("postgres", "sqlite"):
@@ -504,7 +505,7 @@ class PGConnection:
         # Best-effort safety net for a missed close: return the pooled
         # connection instead of leaking a pool slot. Explicit close remains
         # the normal path.
-        with contextlib.suppress(_CLEANUP_ERRORS):
+        with contextlib.suppress(*_CLEANUP_ERRORS):
             self.close()
 
     @property
@@ -651,6 +652,7 @@ def _get_pool():
             "row_factory": row_factory,
             "autocommit": True,
             "application_name": "crawlerbot",
+            "connect_timeout": max(2, POOL_TIMEOUT_S),
             "options": (
                 f"-c statement_timeout={STATEMENT_TIMEOUT_MS} "
                 f"-c lock_timeout={LOCK_TIMEOUT_MS} "
@@ -669,10 +671,10 @@ def _get_pool():
                 open=True,
                 kwargs=kwargs,
             )
-        except Exception as exc:
+        except _PG_OPERATION_ERRORS as exc:
             raise sqlite3.OperationalError(
-                f"cannot create PostgreSQL pool: {exc}"
-            ) from exc
+                f"cannot create PostgreSQL pool: {type(exc).__name__}"
+            ) from None
         _POOL = pool
         return pool
 
@@ -731,10 +733,10 @@ def connect(*, osint: bool = False) -> Any:
     pool = _get_pool()
     try:
         conn = pool.getconn(timeout=POOL_TIMEOUT_S)
-    except Exception as exc:
+    except _PG_OPERATION_ERRORS as exc:
         raise sqlite3.OperationalError(
-            f"PostgreSQL connection unavailable: {exc}"
-        ) from exc
+            f"PostgreSQL connection unavailable: {type(exc).__name__}"
+        ) from None
     return PGConnection(pool, conn, pool)
 
 
@@ -758,11 +760,18 @@ def ensure_migrations() -> None:
     with _MIGRATIONS_LOCK:
         if _MIGRATIONS_DONE:
             return
+        files = sorted(MIGRATIONS_DIR.glob("*.sql"))
+        if not files:
+            raise sqlite3.OperationalError("PostgreSQL migration files are missing")
         pool = _get_pool()
         try:
             conn = pool.getconn(timeout=POOL_TIMEOUT_S)
-        except Exception as exc:
-            raise sqlite3.OperationalError(f"PostgreSQL unavailable: {exc}") from exc
+        except _PG_OPERATION_ERRORS as exc:
+            raise sqlite3.OperationalError(
+                f"PostgreSQL unavailable: {type(exc).__name__}"
+            ) from None
+        unlocked = False
+        stage = "schema_migrations"
         try:
             with conn.cursor() as cur:
                 # Session-level advisory lock; released explicitly in finally.
@@ -780,15 +789,11 @@ def ensure_migrations() -> None:
                     )
                     cur.execute("SELECT version FROM schema_migrations")
                     applied = {row[0] for row in cur.fetchall()}
-                    files = (
-                        sorted(MIGRATIONS_DIR.glob("*.sql"))
-                        if MIGRATIONS_DIR.is_dir()
-                        else []
-                    )
                     for path in files:
                         version = path.name
                         if version in applied:
                             continue
+                        stage = version
                         sql_text = path.read_text(encoding="utf-8")
                         # Apply each versioned migration and its version record
                         # atomically: a failure rolls the whole file back so a
@@ -800,15 +805,24 @@ def ensure_migrations() -> None:
                                 (version,),
                             )
                         applied.add(version)
+                    stage = "advisory lock release"
                 finally:
                     cur.execute(
                         "SELECT pg_advisory_unlock(hashtext('crawlerbot_migrations'))"
                     )
-        except Exception as exc:
+                    row = cur.fetchone()
+                    if not row or row[0] is not True:
+                        raise RuntimeError("unconfirmed advisory unlock")
+                    unlocked = True
+        except _PG_OPERATION_ERRORS as exc:
             raise sqlite3.OperationalError(
-                f"PostgreSQL migration failed: {exc}"
-            ) from exc
+                f"PostgreSQL migration failed at {stage}: {type(exc).__name__}"
+            ) from None
         finally:
+            # Returning a live session with a possible advisory lock would
+            # block other processes. The pool replaces closed connections.
+            if not unlocked:
+                conn.close()
             try:
                 pool.putconn(conn)
             except _CLEANUP_ERRORS:

@@ -1,7 +1,11 @@
-"""SQLite->PostgreSQL SQL translation tests (pure static translation, no DB)."""
+"""SQL translation, SQLite transactions and simulated PostgreSQL pool failures."""
 
 import os
+import sqlite3
+import tempfile
 import unittest
+from pathlib import Path
+from unittest.mock import MagicMock, patch
 
 # Select the compatibility backend before importing db (read at import time).
 os.environ["CRAWLER_DB_BACKEND"] = "sqlite"
@@ -62,8 +66,6 @@ class DbTranslationTests(unittest.TestCase):
 
     def test_transaction_helper_rolls_back_sqlite(self):
         """The shared transaction helper provides atomic rollback on SQLite."""
-        import sqlite3
-
         conn = sqlite3.connect(":memory:", isolation_level=None)
         conn.execute("CREATE TABLE t (id INTEGER PRIMARY KEY, value TEXT)")
         try:
@@ -84,6 +86,69 @@ class DbTranslationTests(unittest.TestCase):
             db._is_ignorable_pg_ddl("ALTER TABLE contacts ADD COLUMN x TEXT")
         )
         self.assertFalse(db._is_ignorable_pg_ddl("INSERT INTO contacts VALUES (1)"))
+
+
+class PoolCleanupTests(unittest.TestCase):
+    def test_finalizer_suppresses_known_cleanup_errors(self):
+        conn = db.PGConnection(MagicMock(), MagicMock(), None)
+        with patch.object(conn, "close", side_effect=RuntimeError):
+            conn.__del__()
+        with (
+            patch.object(conn, "close", side_effect=ValueError),
+            self.assertRaises(ValueError),
+        ):
+            conn.__del__()
+        conn.close()
+
+    def test_pool_errors_exclude_driver_text(self):
+        with (
+            patch.object(db, "BACKEND", "postgres"),
+            patch.object(db, "_get_pool") as get_pool,
+        ):
+            get_pool.return_value.getconn.side_effect = RuntimeError("private detail")
+            with self.assertRaises(sqlite3.OperationalError) as raised:
+                db.connect()
+            self.assertNotIn("private detail", str(raised.exception))
+            self.assertIn("RuntimeError", str(raised.exception))
+
+    def test_missing_migrations_prevent_pool_checkout(self):
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.object(db, "MIGRATIONS_DIR", Path(tmp)),
+            patch.object(db, "BACKEND", "postgres"),
+            patch.object(db, "_MIGRATIONS_DONE", False),
+            patch.object(db, "_get_pool") as get_pool,
+            self.assertRaisesRegex(sqlite3.OperationalError, "files are missing"),
+        ):
+            db.ensure_migrations()
+        get_pool.assert_not_called()
+
+    def test_failed_unlock_discards_session_before_retry(self):
+        with (
+            patch.object(db, "BACKEND", "postgres"),
+            patch.object(db, "_MIGRATIONS_DONE", False),
+            patch.object(db, "_get_pool") as get_pool,
+        ):
+            pool = get_pool.return_value
+            failed, retry = MagicMock(), MagicMock()
+            pool.getconn.side_effect = [failed, retry]
+            for conn, unlocked in ((failed, False), (retry, True)):
+                cursor = conn.cursor.return_value.__enter__.return_value
+                cursor.fetchall.return_value = [
+                    (p.name,) for p in db.MIGRATIONS_DIR.glob("*.sql")
+                ]
+                cursor.fetchone.return_value = (unlocked,)
+            pool.putconn.side_effect = lambda conn: (
+                conn.close.assert_called_once() if conn is failed else None
+            )
+            with self.assertRaisesRegex(sqlite3.OperationalError, "advisory lock"):
+                db.ensure_migrations()
+            pool.putconn.assert_called_once_with(failed)
+            self.assertFalse(db._MIGRATIONS_DONE)
+            db.ensure_migrations()
+            pool.putconn.assert_called_with(retry)
+            retry.close.assert_not_called()
+            self.assertTrue(db._MIGRATIONS_DONE)
 
 
 if __name__ == "__main__":

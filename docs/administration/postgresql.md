@@ -90,7 +90,8 @@ When `CRAWLER_DB_BACKEND=postgres`, `db.py` uses psycopg 3 and psycopg-pool
 
 - Bounded pools (`CRAWLER_DB_POOL_MAX`, default 4, clamped 1-20), pool
   acquisition timeout (`CRAWLER_DB_POOL_TIMEOUT_SECONDS`, default 5 s, clamped
-  1-60 s), statement timeout (`CRAWLER_DB_STATEMENT_TIMEOUT_MS`, default
+  1-60 s), libpq connection timeout (the pool timeout with a 2 s minimum),
+  statement timeout (`CRAWLER_DB_STATEMENT_TIMEOUT_MS`, default
   15000 ms, clamped 1000-60000 ms), lock timeout
   (`CRAWLER_DB_LOCK_TIMEOUT_MS`, default 5000 ms, clamped 500-60000 ms) and a
   30 s idle-in-transaction timeout. A DSN is required
@@ -118,7 +119,14 @@ Migrations live in `migrations/postgres/` and are versioned, non-destructive
 and applied per file atomically (file statements plus the `schema_migrations`
 record) under `pg_advisory_lock(hashtext('crawlerbot_migrations'))` at bot
 initialization and lazily on the dashboard's first database use when
-PostgreSQL is enabled. They are:
+PostgreSQL is enabled. Startup rejects an empty or missing migration directory.
+If PostgreSQL cannot confirm lock release, the process closes the session
+before returning it to the pool for replacement. The next initialization
+rechecks the migration history. Pool and migration errors include exception
+types and, where available, the migration filename. Keep raw driver messages
+out of shared logs.
+
+The migrations are listed below.
 
 - `001_crawlerbot_schema.sql` — base crawlerbot tables.
 - `002_managed_links_and_preferences.sql` — managed links and preferences.

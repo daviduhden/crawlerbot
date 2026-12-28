@@ -92,8 +92,11 @@ and close connections without leaks. Never edit an applied migration or rely
 on count verification as content proof. Known caveats to check when touching
 this area: direct CLI SQLite reads are disabled by crawlerbot's own
 `CRAWLER_DB_BACKEND=postgres` even in mixed modes, address-action dedupe has a
-PostgreSQL race without a unique backend constraint, and session advisory
-lock cleanup should not return a connection to the pool with the lock held.
+PostgreSQL race without a unique backend constraint. Reject missing or empty
+migration directories and require a positive
+`pg_advisory_unlock` result before reusing a migration session. Close an
+uncertain session before returning it to the pool for replacement. Keep
+connection timeouts bounded and driver text out of pool/migration diagnostics.
 
 ## Checks and acceptance
 Run static checks per [validation](../../guidelines/validation.md), including
