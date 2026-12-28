@@ -2,3 +2,4 @@
 websockets==17.4
 psycopg[binary]==3.3.11
 psycopg-pool==3.3.4
+google-re2==1.1.20261208

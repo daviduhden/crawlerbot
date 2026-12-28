@@ -1,8 +1,7 @@
 """Shared security helpers for crawlerbot.
 
-Pure-Python helpers with no external dependencies. Used by both the bot and
-the web dashboard to enforce conservative input limits and safe regular
-expressions (guarding against ReDoS and accidental resource exhaustion).
+The bot and web dashboard share input limits and a non-backtracking
+regular expression engine for untrusted queries.
 """
 
 from __future__ import annotations
@@ -11,6 +10,8 @@ import functools
 import hmac
 import re
 from typing import Any
+
+import re2
 
 # Conservative limits applied to all untrusted user input.
 MAX_QUERY_LEN = 200
@@ -37,7 +38,7 @@ class UnsafeRegexError(ValueError):
     """Raised when a user-supplied regular expression is rejected."""
 
 
-def _analyze_regex(pattern: str) -> None:
+def _analyze_regex(pattern: str) -> str:
     """Reject expressions with constructs that can cause catastrophic
     backtracking or excessive complexity. This is a conservative static
     guard, not a proof of linear-time execution; it is combined with input
@@ -55,6 +56,7 @@ def _analyze_regex(pattern: str) -> None:
     if len(pattern) > MAX_REGEX_LEN:
         raise UnsafeRegexError(f"regex too long (max {MAX_REGEX_LEN})")
 
+    omitted_lower_bounds: list[int] = []
     stack: list[dict[str, bool]] = []
     quantifiers = 0
     i = 0
@@ -128,6 +130,8 @@ def _analyze_regex(pattern: str) -> None:
                 bounds = m.group(0)[1:-1].split(",")
                 if any(len(bound) > 3 for bound in bounds):
                     raise UnsafeRegexError("repeat bound exceeds three digits")
+                if not bounds[0]:
+                    omitted_lower_bounds.append(i + 1)
                 i += len(m.group(0))
                 quantifiers += 1
                 if quantifiers > MAX_REGEX_QUANTIFIERS:
@@ -146,20 +150,26 @@ def _analyze_regex(pattern: str) -> None:
     if stack:
         raise UnsafeRegexError("unbalanced parentheses")
 
+    # RE2 requires an explicit lower bound. Only rewrite parsed repeats.
+    for offset in reversed(omitted_lower_bounds):
+        pattern = pattern[:offset] + "0" + pattern[offset:]
+    return pattern
+
 
 @functools.lru_cache(maxsize=256)
-def compile_safe_regex(pattern: str, flags: int = re.IGNORECASE) -> re.Pattern[str]:
-    """Compile a user-supplied regex after static safety checks.
-
-    Compilation is cached (bounded to 256 pattern/flag pairs). Raises
-    UnsafeRegexError (a ValueError) when the pattern is invalid or rejected by
-    policy; ``re.error`` is wrapped in UnsafeRegexError.
-    """
-    _analyze_regex(pattern)
+def compile_safe_regex(pattern: str, flags: int = re.IGNORECASE) -> Any:
+    """Compile untrusted expressions with bounded memory and no backtracking."""
+    pattern = _analyze_regex(pattern)
+    if flags not in (0, re.IGNORECASE):
+        raise UnsafeRegexError("unsupported flags")
+    options = re2.Options()
+    options.case_sensitive = not bool(flags & re.IGNORECASE)
+    options.log_errors = False
+    options.max_mem = 256 * 1024
     try:
-        return re.compile(pattern, flags)
-    except (re.error, OverflowError) as exc:
-        raise UnsafeRegexError(str(exc)) from exc
+        return re2.compile(pattern, options=options)
+    except (re2.error, UnicodeError) as exc:
+        raise UnsafeRegexError("invalid or unsupported expression") from exc
 
 
 def safe_regex_search(pattern: str, text: str, flags: int = re.IGNORECASE) -> bool:

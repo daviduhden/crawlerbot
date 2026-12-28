@@ -61,6 +61,12 @@ class CommunitySearchTests(unittest.TestCase):
         for query in ("NOT", "foo NOT", "NOT AND foo", "AND foo", "(foo"):
             self.assertFalse(cs.row_matches_search(row, query, None, False), query)
 
+    def test_boolean_depth_boundary(self):
+        for depth in (32, 33):
+            query = "(" * depth + "foo" + ")" * depth
+            self.assertEqual(cs.eval_boolean_search(query, "foo"), depth == 32)
+        self.assertFalse(cs.eval_boolean_search("(" * 33, "foo"))
+
     def test_regex_parentheses_are_pattern_not_boolean_grouping(self):
         foo_baz = {
             "name": "foo baz",

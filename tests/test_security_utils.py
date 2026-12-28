@@ -28,6 +28,13 @@ class SecurityUtilsTests(unittest.TestCase):
         self.assertTrue(su.safe_regex_search("^a{,3}$", "aaa"))
         self.assertTrue(su.safe_regex_search("a{invalid}", "a{invalid}"))
 
+    def test_overlapping_repeats_use_linear_engine(self):
+        pattern = ".*" * 8 + "Z"
+        self.assertFalse(su.safe_regex_search(pattern, "a" * 4096))
+        self.assertTrue(su.safe_regex_search(pattern, "a" * 4096 + "z"))
+        self.assertTrue(su.safe_regex_search(r"^a{,}$", "aaa"))
+        self.assertTrue(su.safe_regex_search(r"^a\{,3}$", "a{,3}"))
+
     def test_simple_regex_allowed(self):
         """Checks a simple alternation pattern under the default regex flags."""
         self.assertTrue(su.safe_regex_search(r"lin(u|i)x", "GNU Linux"))

@@ -42,7 +42,8 @@ static validator output, or preparing validation evidence for reviewers.
 Security-sensitive parsing changes must preserve conservative bounds and avoid
 injectable or ambiguous regular expressions. Link cleanup should use bounded
 manual suffix handling or narrowly constrained regexes; user regexes must
-remain behind `_analyze_regex`/`compile_safe_regex`; filesystem paths must stay
+use RE2 behind `_analyze_regex`/`compile_safe_regex` with no fallback to
+Python backtracking. Keep both runtime requirements aligned. Paths must stay
 inside resolved allowlisted roots; outbound HTTPS contexts must require TLS
 1.2 or higher.
 

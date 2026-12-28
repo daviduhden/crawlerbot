@@ -138,8 +138,8 @@ type:group role:observer openbsd
 
 ## Regular expressions (`-regex`)
 
-With `-regex`, terms are treated as Python regular expressions with
-`re.IGNORECASE` and matched against the NFKD-normalized, lowercased haystack
+With `-regex`, terms are treated as case-insensitive RE2 expressions and
+matched against the NFKD-normalized, lowercased haystack
 (the pattern is NFKD-normalized too). If the query has no explicit uppercase
 boolean operators or quotes, the whole query is compiled as one regex (or the
 exact phrase when one quoted phrase is used); with boolean operators/quotes,
@@ -165,9 +165,10 @@ Safety bounds (`security_utils.py`):
   catastrophic-backtracking shapes). Nested complexity flags propagate to
   enclosing groups.
 - Compiled patterns are cached in a bounded LRU cache (256 pattern/flag pairs).
-  The guard is a conservative static check, not a proof of linear time; query
-  length, term count, row scan bounds and safe search wrapper are combined with
-  it.
+  RE2 bounds matching time linearly in the input size and has a 256 KiB
+  memory budget per pattern. Unsupported Python syntax fails closed. RE2
+  uses ASCII shorthand classes such as `\w` and supports Unicode properties
+  such as `\p{L}`. Omitted lower bounds such as `{,3}` become `{0,3}`.
 - Regex terms are still counted as boolean tokens (max 256 tokens) and the
   overall query length cap (200) applies.
 

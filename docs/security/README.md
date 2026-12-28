@@ -78,7 +78,7 @@ or backups.
   static Compose checker does not cover every hardening detail, so review
   Compose and Dockerfile changes manually as well.
 - **Untrusted input handling:** the link parser validates group links, regex
-  has static ReDoS guards/limits, SQL is parameterized (including parameterized
+  uses RE2 with static complexity limits, SQL is parameterized (including parameterized
   `LIKE` escaping), managed links use official SimpleX operations, exports use
   explicit allowlists, and `/source` ZIPs are bounded and reject VCS, env/secret,
   database and key paths. The bot checks the contact's ignore setting before
