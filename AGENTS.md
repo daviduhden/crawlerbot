@@ -134,6 +134,11 @@ Before finishing a task:
    workflows synchronized; run `python3 scripts/ci/check-github-security.py`
    before proposing changes.
 
+For validator output changes, check both the human and machine formats.
+Keep control characters in file names escaped in terminal output and
+preserve the original paths in decoded JSON. Neither rendering mode changes
+the status or exit code.
+
 See the [Agent Knowledge Validation Contract](.agents/agent-knowledge-validation.md)
 for rules, JSON output, configuration and extension details, and
 [knowledge-maintenance](.agents/guidelines/knowledge-maintenance.md) for the
