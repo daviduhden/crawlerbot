@@ -18,6 +18,14 @@ os.environ["OSINT_ENABLED"] = "0"
 import web_ui
 
 
+async def _send_image(response, scope, send):
+    """Complete one request, then wait for a disconnect or the end of the stream."""
+    incoming = asyncio.Queue()
+    incoming.put_nowait({"type": "http.request", "body": b"", "more_body": False})
+    async with asyncio.timeout(10):
+        await response(scope, incoming.get, send)
+
+
 class WebUiSecurityTests(unittest.TestCase):
     def test_group_query_regex_rejected_when_unsafe(self):
         """Unsafe regex queries match nothing while plain queries still match."""
@@ -160,9 +168,9 @@ class WebUiSecurityTests(unittest.TestCase):
             root = Path(tmp) / "media-host"
             root.mkdir()
             path = root / "example image.png"
-            for headers, status, expected in (
-                ([], 200, b"original"),
-                ([(b"range", b"bytes=1-3")], 206, b"rig"),
+            for spec, headers, status, expected in (
+                ("2.3", [], 200, b"original"),
+                ("2.4", [(b"range", b"bytes=1-3")], 206, b"rig"),
             ):
                 path.write_bytes(b"original")
                 with mock.patch.object(web_ui, "DB_PATH", str(root.parent / "test.db")):
@@ -174,10 +182,11 @@ class WebUiSecurityTests(unittest.TestCase):
                     "type": "http",
                     "method": "GET",
                     "headers": headers,
+                    "asgi": {"version": "3.0", "spec_version": spec},
                     "extensions": {"http.response.pathsend": {}},
                 }
                 send = mock.AsyncMock()
-                asyncio.run(response(scope, mock.AsyncMock(), send))
+                asyncio.run(_send_image(response, scope, send))
                 messages = [call.args[0] for call in send.await_args_list]
                 self.assertEqual(messages[0]["status"], status)
                 self.assertEqual(
@@ -200,10 +209,15 @@ class WebUiSecurityTests(unittest.TestCase):
                 self.assertEqual(serve("nested/" + name).status_code, 400)
                 self.assertEqual(serve("member_absent.png").status_code, 204)
                 response = serve(name)
-            scope = {"type": "http", "method": "GET", "headers": []}
+            scope = {
+                "type": "http",
+                "method": "GET",
+                "headers": [],
+                "asgi": {"version": "3.0", "spec_version": "2.4"},
+            }
             send = mock.AsyncMock(side_effect=RuntimeError("disconnected"))
             with self.assertRaisesRegex(RuntimeError, "disconnected"):
-                asyncio.run(response(scope, mock.AsyncMock(), send))
+                asyncio.run(_send_image(response, scope, send))
             self.assertTrue(response._image.closed)
 
     def test_avatar_head_and_conditional_get(self):

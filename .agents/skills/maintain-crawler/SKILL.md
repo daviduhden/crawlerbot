@@ -55,7 +55,9 @@ web request security, or runtime module packaging.
    both opens because a string check cannot guard against a rename.
    Keep the checked regular file open until streaming
    finishes or fails. Cover renames, range reads and conditional requests
-   with synthetic fixtures.
+   with synthetic fixtures. An ASGI receive fixture must yield control
+   after the request body. Use a queue and bound the whole response with
+   a timeout. Test both the pre-2.4 disconnect listener and 2.4 sends.
 6. Packaging sync: every local Python module imported at runtime must appear
    in Dockerfile `COPY` lists and Compose bind mounts; keep Dockerfile copy
    lists, compose mounts and packaging tests synchronized. Verify module
