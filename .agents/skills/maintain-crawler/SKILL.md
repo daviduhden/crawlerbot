@@ -46,7 +46,11 @@ web request security, or runtime module packaging.
    browser-cached Basic credentials, set CSP and security headers, enforce
    `WEBUI_MAX_BODY_BYTES` without Content-Length bypass, and apply global and
    auth-failure rate limits. No credentials in web, no CLI DB access, no
-   external CDNs/trackers, no secret or private-content logging.
+   external CDNs/trackers, no secret or private-content logging. Open avatar
+   and media basenames relative to their directory descriptors without
+   following symlinks. Keep the checked regular file open until streaming
+   finishes or fails. Cover renames, range reads and conditional requests
+   with synthetic fixtures.
 6. Packaging sync: every local Python module imported at runtime must appear
    in Dockerfile `COPY` lists and Compose bind mounts; keep Dockerfile copy
    lists, compose mounts and packaging tests synchronized. Verify module

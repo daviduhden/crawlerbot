@@ -37,11 +37,13 @@ faulthandler.register(signal.SIGUSR1)
 import logging
 import os
 import sqlite3
+import stat
 import threading
 import time
 from collections import deque
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import BinaryIO
 
 from fastapi import FastAPI, HTTPException, Query
 
@@ -52,9 +54,10 @@ import urllib.parse
 
 import uvicorn
 from fastapi import Request
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from pydantic import BaseModel, Field, field_validator
 from starlette.responses import Response
+from starlette.types import Receive, Scope, Send
 
 import community_model
 import community_search
@@ -636,31 +639,109 @@ def _purge_group_member_data(conn, gid: int) -> None:
         )
 
 
-def _safe_avatar_path(filename: str) -> Path | None:
-    """Resolve an avatar filename strictly inside AVATAR_DIR.
+_IMAGE_TYPES = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".gif": "image/gif",
+    ".webp": "image/webp",
+    ".bmp": "image/bmp",
+}
 
-    Rejects empty names, separators, dot names, unexpected parent traversal,
-    symlinks pointing outside the avatar root and non-image extensions.
-    """
-    raw = str(filename or "").strip()
+
+def _open_image(
+    root: Path, filename: str, *, avatar: bool = False
+) -> tuple[BinaryIO, os.stat_result] | None:
+    """Open one regular image below a configured directory without following links."""
     if (
-        not raw
-        or raw in (".", "..")
-        or raw.startswith(".")
-        or not re.fullmatch(r"[A-Za-z0-9._-]{1,200}", raw)
+        not isinstance(filename, str)
+        or not 1 <= len(filename) <= 255
+        or filename.startswith(".")
+        or "\\" in filename
+        or any(ord(char) < 32 or ord(char) == 127 for char in filename)
+        or (avatar and not re.fullmatch(r"[A-Za-z0-9._-]{1,200}", filename))
     ):
         return None
-    ext = raw.rsplit(".", 1)[-1].lower() if "." in raw else ""
-    if ext not in ("png", "jpg", "jpeg", "gif", "webp", "bmp"):
+    name = os.path.basename(filename)
+    if name != filename or Path(name).suffix.lower() not in _IMAGE_TYPES:
         return None
-    root = Path(AVATAR_DIR).resolve()
     try:
-        candidate = (root / raw).resolve()
-    except OSError:
+        with contextlib.ExitStack() as owner:
+            directory = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            try:
+                # O_NONBLOCK lets us reject FIFOs without waiting for a writer.
+                fd = os.open(
+                    name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory
+                )
+                owner.callback(os.close, fd)
+            finally:
+                os.close(directory)
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode):
+                return None
+            image = os.fdopen(fd, "rb")
+            owner.pop_all()
+            return image, info
+    except (OSError, ValueError):
         return None
-    if not candidate.is_relative_to(root) or candidate == root:
+
+
+class _ImageResponse(FileResponse):
+    """Keep the checked file open through Starlette's range and streaming logic."""
+
+    def __init__(
+        self, image: BinaryIO, info: os.stat_result, mime: str, headers: dict[str, str]
+    ) -> None:
+        self._image = image
+        # Linux procfs refers to this open inode even after a rename or unlink.
+        super().__init__(
+            f"/proc/self/fd/{image.fileno()}",
+            stat_result=info,
+            media_type=mime,
+            headers=headers,
+        )
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        with self._image:
+            # A server handling pathsend could open the path after we close it.
+            extensions = scope.get("extensions", {})
+            if "http.response.pathsend" in extensions:
+                extensions = dict(extensions)
+                del extensions["http.response.pathsend"]
+                scope = {**scope, "extensions": extensions}
+            await super().__call__(scope, receive, send)
+
+
+def _image_response(
+    root: Path, filename: str, *, avatar: bool = False, request: Request | None = None
+) -> Response | None:
+    opened = _open_image(root, filename, avatar=avatar)
+    if opened is None:
         return None
-    return candidate if candidate.is_file() else None
+    image, info = opened
+    with contextlib.ExitStack() as owner:
+        owner.callback(image.close)
+        mime = _IMAGE_TYPES[Path(filename).suffix.lower()]
+        headers = {}
+        if request is not None:
+            etag = f'"{filename}-{info.st_size}-{int(info.st_mtime)}"'
+            headers = {"ETag": etag, "Cache-Control": "no-cache", "Vary": "Accept"}
+        response = _ImageResponse(image, info, mime, headers)
+        if not os.path.exists(response.path):
+            return None
+        if request is not None:
+            if request.headers.get("if-none-match") == headers["ETag"]:
+                return Response(status_code=304, headers=headers)
+            if request.method == "HEAD":
+                headers["Content-Length"] = str(info.st_size)
+                return Response(media_type=mime, headers=headers)
+        owner.pop_all()
+        return response
+
+
+def _avatar_response(filename: str, request: Request | None = None) -> Response:
+    response = _image_response(Path(AVATAR_DIR), filename, avatar=True, request=request)
+    return response if response is not None else Response(status_code=204)
 
 
 # ── Pages and self-hosted assets ──────────────────────────────────
@@ -1748,8 +1829,6 @@ def get_captcha_image(captcha_id: int):
     host_path = _resolve_captcha_path(row["image_path"])
     if not host_path or not host_path.is_file():
         raise HTTPException(404, "image file not found")
-    from fastapi.responses import FileResponse
-
     return FileResponse(str(host_path), media_type="image/png")
 
 
@@ -1959,12 +2038,7 @@ def get_contacts(
 
 
 # ── API: Avatar ───────────────────────────────────────────────────
-import os as _os_avatar
-
-from fastapi.responses import FileResponse
-from fastapi.responses import Response as _Resp
-
-AVATAR_DIR = _os_avatar.getenv("AVATAR_DIR", str(Path(DB_PATH).parent / "avatars"))
+AVATAR_DIR = os.getenv("AVATAR_DIR", str(Path(DB_PATH).parent / "avatars"))
 
 # In-process bounded cache of "image filename -> truncated SHA-256 of bytes".
 # Computed lazily when a row has image_file but no image_hash. Regenerated
@@ -1988,12 +2062,15 @@ def _hash_avatar_file(image_file: str) -> str:
     try:
         import hashlib
 
-        safe_path = _safe_avatar_path(image_file)
-        if safe_path is None or safe_path.stat().st_size > _AVATAR_MAX_BYTES:
-            digest = ""
-        else:
-            with safe_path.open("rb") as fh:
-                digest = hashlib.sha256(fh.read(_AVATAR_MAX_BYTES)).hexdigest()[:32]
+        digest = ""
+        opened = _open_image(Path(AVATAR_DIR), image_file, avatar=True)
+        if opened is not None:
+            image, info = opened
+            with image:
+                if info.st_size <= _AVATAR_MAX_BYTES:
+                    data = image.read(_AVATAR_MAX_BYTES + 1)
+                    if len(data) <= _AVATAR_MAX_BYTES:
+                        digest = hashlib.sha256(data).hexdigest()[:32]
     except Exception:
         digest = ""
     _OSINT_HASH_CACHE[image_file] = digest
@@ -2009,43 +2086,14 @@ def _hash_avatar_file(image_file: str) -> str:
 def get_contact_avatar(contact_id: int, request: Request):
     """Serve a contact's profile picture with ETag/HEAD support.
 
-    Returns 204 when missing, 304 on matching If-None-Match, and refuses
-    image filenames containing path separators or ``..``.
+    Return 204 when missing or invalid and 304 on matching If-None-Match.
     """
     with _db() as conn:
         row = conn.execute(
             "SELECT COALESCE(image_file,'') AS image_file FROM contacts WHERE contact_id=?",
             (int(contact_id),),
         ).fetchone()
-    if not row or not row["image_file"]:
-        return _Resp(status_code=204)
-    fname = row["image_file"]
-    safe_path = _safe_avatar_path(fname)
-    if safe_path is None:
-        return _Resp(status_code=204)
-    path = str(safe_path)
-    low = fname.lower()
-    media_type = "image/jpeg"
-    if low.endswith(".png"):
-        media_type = "image/png"
-    elif low.endswith(".gif"):
-        media_type = "image/gif"
-    elif low.endswith(".webp"):
-        media_type = "image/webp"
-    try:
-        st = _os_avatar.stat(path)
-        etag = '"' + fname + "-" + str(st.st_size) + "-" + str(int(st.st_mtime)) + '"'
-    except Exception:
-        etag = '"' + fname + '"'
-    inm = request.headers.get("if-none-match")
-    if inm == etag:
-        return _Resp(
-            status_code=304, headers={"ETag": etag, "Cache-Control": "no-cache"}
-        )
-    hdrs = {"ETag": etag, "Cache-Control": "no-cache", "Vary": "Accept"}
-    if request.method == "HEAD":
-        return _Resp(status_code=200, media_type=media_type, headers=hdrs)
-    return FileResponse(path, media_type=media_type, headers=hdrs)
+    return _avatar_response(row["image_file"] if row else "", request)
 
 
 @app.api_route("/api/avatar/group/{group_id}", methods=["GET", "HEAD"])
@@ -2056,35 +2104,7 @@ def get_group_avatar(group_id: int, request: Request):
             "SELECT COALESCE(image_file,'') AS image_file FROM groups WHERE group_id=?",
             (group_id,),
         ).fetchone()
-    if not row or not row["image_file"]:
-        return Response(status_code=204)
-    fname = row["image_file"]
-    safe_path = _safe_avatar_path(fname)
-    if safe_path is None:
-        return Response(status_code=204)
-    path = str(safe_path)
-    low = fname.lower()
-    media_type = "image/jpeg"
-    if low.endswith(".png"):
-        media_type = "image/png"
-    elif low.endswith(".gif"):
-        media_type = "image/gif"
-    elif low.endswith(".webp"):
-        media_type = "image/webp"
-    try:
-        st = _os_avatar.stat(path)
-        etag = '"' + fname + "-" + str(st.st_size) + "-" + str(int(st.st_mtime)) + '"'
-    except Exception:
-        etag = '"' + fname + '"'
-    inm = request.headers.get("if-none-match")
-    if inm == etag:
-        return Response(
-            status_code=304, headers={"ETag": etag, "Cache-Control": "no-cache"}
-        )
-    hdrs = {"ETag": etag, "Cache-Control": "no-cache", "Vary": "Accept"}
-    if request.method == "HEAD":
-        return Response(status_code=200, media_type=media_type, headers=hdrs)
-    return FileResponse(path, media_type=media_type, headers=hdrs)
+    return _avatar_response(row["image_file"] if row else "", request)
 
 
 @app.get("/api/avatar/member-file/{filename}")
@@ -2096,24 +2116,14 @@ def get_member_avatar_by_file(filename: str):
     """
     if not _osint_enabled():
         return Response(status_code=404)
-    fname = os.path.basename((filename or "").strip())
-    if not fname or "/" in fname or ".." in fname or "\\" in fname:
+    if (
+        not filename.startswith("member_")
+        or "/" in filename
+        or "\\" in filename
+        or ".." in filename
+    ):
         return Response(status_code=400)
-    if not fname.startswith("member_"):
-        return Response(status_code=400)
-    safe_path = _safe_avatar_path(fname)
-    if safe_path is None:
-        return Response(status_code=204)
-    full_path = str(safe_path)
-    ext = (fname.rsplit(".", 1)[-1] or "jpg").lower()
-    mime = {
-        "jpg": "image/jpeg",
-        "jpeg": "image/jpeg",
-        "png": "image/png",
-        "webp": "image/webp",
-        "gif": "image/gif",
-    }.get(ext, "image/jpeg")
-    return FileResponse(full_path, media_type=mime)
+    return _avatar_response(filename)
 
 
 @app.get("/api/avatar/member/{member_id:path}")
@@ -2139,21 +2149,7 @@ def get_member_avatar(member_id: str):
             ).fetchone()
         if not row or not row["image_file"]:
             return Response(status_code=204)
-        fname = os.path.basename(row["image_file"])
-        safe_path = _safe_avatar_path(fname)
-        if safe_path is None:
-            return Response(status_code=204)
-        full_path = str(safe_path)
-        ext = (fname.rsplit(".", 1)[-1] or "jpg").lower()
-        mime = {
-            "jpg": "image/jpeg",
-            "jpeg": "image/jpeg",
-            "png": "image/png",
-            "webp": "image/webp",
-            "gif": "image/gif",
-            "bmp": "image/bmp",
-        }.get(ext, "image/jpeg")
-        return FileResponse(full_path, media_type=mime)
+        return _avatar_response(row["image_file"])
     except Exception:
         log.exception("member avatar lookup failed")
         return JSONResponse(status_code=500, content={"error": "avatar unavailable"})
@@ -4210,25 +4206,9 @@ def search_members_alias(
 def get_media_file(filename: str):
     """Serve chat/captcha images from fixed data roots with traversal guards.
 
-    Only basename image extensions in the allowlist are served; candidate paths
-    must resolve inside one of the configured roots and must not be symlinks.
+    Open only regular files with an allowlisted image extension and a single
+    basename. Keep the file descriptor alive until the response is sent.
     """
-    # Sanitize to prevent directory traversal; only image files are served.
-    filename = os.path.basename((filename or "").strip())
-    if not filename or filename.startswith(".") or "/" in filename or "\\" in filename:
-        return JSONResponse(status_code=404, content={"detail": "Not Found"})
-    ext = filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
-    allowed_ext = {"png", "jpg", "jpeg", "gif", "webp", "bmp"}
-    if ext not in allowed_ext:
-        return JSONResponse(status_code=404, content={"detail": "Not Found"})
-    mime = {
-        "png": "image/png",
-        "jpg": "image/jpeg",
-        "jpeg": "image/jpeg",
-        "gif": "image/gif",
-        "webp": "image/webp",
-        "bmp": "image/bmp",
-    }.get(ext, "image/jpeg")
     _data_root = Path(DB_PATH).parent
     _media_roots_list = [
         _data_root / "media-host",
@@ -4243,26 +4223,10 @@ def get_media_file(filename: str):
                 Path("/app/data/avatars/osint-send"),
             ]
         )
-    _media_roots = tuple(_media_roots_list)
-    _seen_roots: set[str] = set()
-    for root in _media_roots:
-        if str(root) in _seen_roots:
-            continue
-        _seen_roots.add(str(root))
-        if not os.path.isdir(root):
-            continue
-        try:
-            root_resolved = Path(root).resolve()
-            raw_candidate = root_resolved / filename
-            if raw_candidate.is_symlink():
-                continue
-            candidate = raw_candidate.resolve()
-            if not candidate.is_relative_to(root_resolved):
-                continue
-            if candidate.is_file():
-                return FileResponse(str(candidate), media_type=mime)
-        except OSError:
-            continue
+    for root in dict.fromkeys(_media_roots_list):
+        response = _image_response(root, filename)
+        if response is not None:
+            return response
     return JSONResponse(status_code=404, content={"detail": "Not Found"})
 
 

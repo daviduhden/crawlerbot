@@ -1,8 +1,11 @@
 """Static tests for web dashboard security helpers (no HTTP server started)."""
 
+import asyncio
 import os
 import tempfile
 import unittest
+from pathlib import Path
+from unittest import mock
 
 # Point the dashboard at a disposable SQLite DB and disable auth/OSINT before
 # importing web_ui, whose configuration is read at import time.
@@ -108,24 +111,110 @@ class WebUiSecurityTests(unittest.TestCase):
 
     def test_avatar_path_traversal_and_symlink_rejected(self):
         """Avatar helper stays inside AVATAR_DIR and rejects symlink escapes."""
-        import tempfile
-        from pathlib import Path
-        from unittest import mock
-
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / "avatars"
             outer = Path(tmp) / "outside.jpg"
             root.mkdir()
             outer.write_bytes(b"secret")
             (root / "ok.jpg").write_bytes(b"image")
-            try:
-                (root / "link.jpg").symlink_to(outer)
-            except OSError:
-                pass
-            with mock.patch.object(web_ui, "AVATAR_DIR", str(root)):
-                self.assertIsNotNone(web_ui._safe_avatar_path("ok.jpg"))
-                self.assertIsNone(web_ui._safe_avatar_path("../outside.jpg"))
-                self.assertIsNone(web_ui._safe_avatar_path("link.jpg"))
+            (root / "link.jpg").symlink_to(outer)
+            (root / "alias.jpg").symlink_to(root / "ok.jpg")
+            (root / "directory.png").mkdir()
+            (root / "other.svg").write_bytes(b"fixture")
+            linked_root = Path(tmp) / "linked"
+            linked_root.symlink_to(root, target_is_directory=True)
+            self.assertIsNone(web_ui._open_image(linked_root, "ok.jpg"))
+            for name in (
+                "../outside.jpg",
+                "nested/ok.jpg",
+                "nested\\ok.jpg",
+                str(outer),
+                "link.jpg",
+                "alias.jpg",
+                "directory.png",
+                "other.svg",
+                "ok\x00.jpg",
+            ):
+                for avatar in (False, True):
+                    with self.subTest(name=name, avatar=avatar):
+                        self.assertIsNone(web_ui._open_image(root, name, avatar=avatar))
+            image, info = web_ui._open_image(root, "ok.jpg", avatar=True)
+            with image:
+                self.assertEqual(info.st_size, 5)
+                self.assertEqual(image.read(), b"image")
+
+    def test_media_streams_the_open_file_and_preserves_ranges(self):
+        """A renamed image stays pinned until even a partial response finishes."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "media-host"
+            root.mkdir()
+            path = root / "example image.png"
+            for headers, status, expected in (
+                ([], 200, b"original"),
+                ([(b"range", b"bytes=1-3")], 206, b"rig"),
+            ):
+                path.write_bytes(b"original")
+                with mock.patch.object(web_ui, "DB_PATH", str(root.parent / "test.db")):
+                    response = web_ui.get_media_file(path.name)
+                self.assertIsInstance(response, web_ui._ImageResponse)
+                path.unlink()
+                path.write_bytes(b"replaced")
+                scope = {
+                    "type": "http",
+                    "method": "GET",
+                    "headers": headers,
+                    "extensions": {"http.response.pathsend": {}},
+                }
+                send = mock.AsyncMock()
+                asyncio.run(response(scope, mock.AsyncMock(), send))
+                messages = [call.args[0] for call in send.await_args_list]
+                self.assertEqual(messages[0]["status"], status)
+                self.assertEqual(
+                    b"".join(m.get("body", b"") for m in messages), expected
+                )
+                self.assertIn("http.response.pathsend", scope["extensions"])
+                self.assertTrue(response._image.closed)
+
+    def test_member_avatar_gate_and_aborted_response(self):
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            mock.patch.object(web_ui, "AVATAR_DIR", tmp),
+        ):
+            name = "member_example.png"
+            (Path(tmp) / name).write_bytes(b"fixture")
+            serve = web_ui.get_member_avatar_by_file
+            with mock.patch.object(web_ui, "_osint_enabled", return_value=False):
+                self.assertEqual(serve(name).status_code, 404)
+            with mock.patch.object(web_ui, "_osint_enabled", return_value=True):
+                self.assertEqual(serve("nested/" + name).status_code, 400)
+                self.assertEqual(serve("member_absent.png").status_code, 204)
+                response = serve(name)
+            scope = {"type": "http", "method": "GET", "headers": []}
+            send = mock.AsyncMock(side_effect=RuntimeError("disconnected"))
+            with self.assertRaisesRegex(RuntimeError, "disconnected"):
+                asyncio.run(response(scope, mock.AsyncMock(), send))
+            self.assertTrue(response._image.closed)
+
+    def test_avatar_head_and_conditional_get(self):
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            mock.patch.object(web_ui, "AVATAR_DIR", tmp),
+        ):
+            name = "profile.jpg"
+            (Path(tmp) / name).write_bytes(b"fixture")
+            head = web_ui.Request({"type": "http", "method": "HEAD", "headers": []})
+            response = web_ui._avatar_response(name, head)
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.headers["content-length"], "7")
+            self.assertEqual(response.body, b"")
+            request = web_ui.Request(
+                {
+                    "type": "http",
+                    "method": "GET",
+                    "headers": [(b"if-none-match", response.headers["etag"].encode())],
+                }
+            )
+            self.assertEqual(web_ui._avatar_response(name, request).status_code, 304)
 
     def test_export_has_explicit_fields(self):
         """Export contract is versioned/allowlisted and must not leak contact_id."""

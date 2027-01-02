@@ -48,6 +48,11 @@ Every request passes through the security middleware:
   inline scripts/styles, and rate-limit buckets are per-process/in-memory and
   keyed by peer address (so clients behind a local reverse proxy can share a
   bucket).
+- **Avatars and media:** use real directories for avatar and media roots.
+  The dashboard accepts a single image basename and rejects symlinks at the
+  root or file. On Linux, keep `/proc/self/fd` available inside the web
+  container. Streaming and byte-range requests use the open file descriptor
+  so that renaming or replacing the image cannot redirect a pending response.
 - The server binds `WEBUI_HOST` (default `127.0.0.1`) and `WEBUI_PORT` (default
   `8000`) with `proxy_headers=False`; forwarded client-IP headers are not
   trusted for loopback/remote decisions.
