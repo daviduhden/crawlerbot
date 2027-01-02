@@ -661,12 +661,18 @@ def _open_image(
         return None
     if avatar and (len(filename) > 200 or " " in filename):
         return None
-    name = os.path.basename(filename)
-    if name != filename or Path(name).suffix.lower() not in _IMAGE_TYPES:
-        return None
     try:
+        # Bind relative configuration to one absolute directory. Check
+        # lexical containment without resolving an untrusted symlink.
+        base = os.path.abspath(root)
+        candidate = os.path.normpath(os.path.join(base, filename))
+        if not candidate.startswith(os.path.join(base, "")):
+            return None
+        name = os.path.basename(candidate)
+        if name != filename or Path(name).suffix.lower() not in _IMAGE_TYPES:
+            return None
         with contextlib.ExitStack() as owner:
-            directory = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            directory = os.open(base, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
             try:
                 # O_NONBLOCK lets us reject FIFOs without waiting for a writer.
                 fd = os.open(

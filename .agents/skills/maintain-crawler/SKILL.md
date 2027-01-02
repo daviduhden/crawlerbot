@@ -50,7 +50,9 @@ web request security, or runtime module packaging.
    and media basenames relative to their directory descriptors without
    following symlinks. Match the filename alphabet used by the bot and
    allow embedded spaces only in media. Reject unmatched names instead
-   of rewriting them to a different file.
+   of rewriting them to a different file. Normalize against the configured
+   absolute directory before taking the basename. Retain O_NOFOLLOW on
+   both opens because a string check cannot guard against a rename.
    Keep the checked regular file open until streaming
    finishes or fails. Cover renames, range reads and conditional requests
    with synthetic fixtures.

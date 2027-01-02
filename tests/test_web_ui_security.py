@@ -144,7 +144,9 @@ class WebUiSecurityTests(unittest.TestCase):
                 if filename != "ok image.jpg":
                     self.assertIsNone(web_ui._open_image(root, filename))
             (root / "Example image-cafe1234.JPEG").write_bytes(b"fixture")
-            media, _ = web_ui._open_image(root, "Example image-cafe1234.JPEG")
+            relative = Path(os.path.relpath(root))
+            media, _ = web_ui._open_image(relative, "Example image-cafe1234.JPEG")
+            self.assertIsNone(web_ui._open_image(relative, "../outside.jpg"))
             with media:
                 self.assertEqual(media.read(), b"fixture")
             image, info = web_ui._open_image(root, "ok.jpg", avatar=True)
