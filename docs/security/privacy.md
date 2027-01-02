@@ -27,8 +27,8 @@ slash commands other than `/add` and `/searchlink`.
   pending/captcha groups keep all messages until knocking ends. Full member
   indexing is opt-in OSINT only. Contact profile image data URIs are not stored
   in `contacts.image` (only bounded avatar files); member endpoints and OSINT
-  temporary image routes are gated on `OSINT_ENABLED`. Legacy `contacts.image`
-  data URIs are cleared on startup/contact update.
+  temporary image routes require both `OSINT_ENABLED` and `MEMBER_INDEX_ENABLED`.
+  Legacy `contacts.image` data URIs are cleared on startup/contact update.
 - **Retention:** received media copies follow `MEDIA_RETENTION_DAYS` and captcha
   image files follow `CAPTCHA_RETENTION_DAYS`; cached member avatars and OSINT
   rows follow `OSINT_RETENTION_DAYS` (pruning still runs when OSINT collection

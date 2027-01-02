@@ -13,8 +13,10 @@ member indexing, media handling or notification features.
    member data, operational data and consented publication. Keep fields
    minimized to the purpose and never expand member correlation without
    explicit opt-in policy and consent; profile hashes are not anonymity.
-2. Verify OSINT remains default-off (`OSINT_ENABLED=0`) and gate member
-   endpoints/media routes on it. OSINT retention pruning must still run when
+2. Verify OSINT remains default-off (`OSINT_ENABLED=0`). With OSINT on and
+   `MEMBER_INDEX_ENABLED=0`, check that member commands, API and media
+   endpoints remain unavailable and passive events store no member profiles
+   or avatars. OSINT retention pruning must still run when
    collection is later disabled so old member data does not persist. Never
    answer ignored contacts. Validate incoming media/file descriptors are
    bounded, numeric-token checked and logged without filenames or captions.

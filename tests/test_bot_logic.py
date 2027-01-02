@@ -160,6 +160,33 @@ class BotLogicTests(unittest.TestCase):
             send.assert_awaited_once()
             self.assertIn("/fastview", send.call_args.args[2])
 
+            send.reset_mock()
+            with (
+                mock.patch.object(bot, "OSINT_ENABLED", True),
+                mock.patch.object(bot, "MEMBER_INDEX_ENABLED", False),
+                mock.patch.object(bot, "_osint_connect") as roster,
+                mock.patch.object(bot.i18n, "t", wraps=bot.i18n.t) as translate,
+            ):
+                process("/osint fixture", 6)
+                send.assert_awaited_once()
+                translate.assert_any_call(mock.ANY, "bot.osint_disabled")
+                roster.assert_not_called()
+
+    def test_disabled_index_skips_passive_member_storage(self):
+        from unittest import mock
+
+        with (
+            mock.patch.object(bot, "OSINT_ENABLED", True),
+            mock.patch.object(bot, "MEMBER_INDEX_ENABLED", False),
+            mock.patch.object(bot, "_connect") as connect,
+            mock.patch.object(bot, "_write_avatar_if_changed") as write,
+        ):
+            bot.upsert_member_presence(123, "fixture")
+            avatar = bot.save_member_avatar("fixture", "data:image/png;base64,YQ==")
+            self.assertEqual(avatar, ("", ""))
+            connect.assert_not_called()
+            write.assert_not_called()
+
     def test_source_archive_download_and_cache(self):
         """Source ZIP download is validated, bounded and cached before send."""
         import io
