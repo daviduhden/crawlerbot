@@ -46,7 +46,10 @@ external fetches/notifications, healthchecks or Tor configuration.
    bounded size, numeric `fileId` validation and bounded auto-accept; OSINT
    temporary media routes are gated on OSINT enabled.
 5. Route non-SimpleX crawler fetches through
-   `net_utils.http_get_via_socks`. Host-side ntfy/proxy/notification delivery
+   `net_utils.http_get_via_socks`. Keep the default certificate and hostname
+   checks and set a TLS 1.2 or higher minimum before wrapping the SOCKS
+   socket. Mock both the proxy connection and the TLS context in regression
+   tests, including handshake failures. Host-side ntfy/proxy/notification delivery
    is intentionally outside the container egress path; document that caveat
    and update provenance when notification paths change.
 

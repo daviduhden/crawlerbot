@@ -60,8 +60,10 @@ Related guides: [PostgreSQL](../administration/postgresql.md),
    address. The entrypoint rejects a runtime database backend that differs from
    the compiled client-store marker and rejects passwords embedded in the DSN.
 6. Non-SimpleX directory import and `/source` GitHub archive fetches use
-   `net_utils.http_get_via_socks` through Tor and fail closed. Host-side `ntfy`
-   alerts are optional and documented separately.
+   `net_utils.http_get_via_socks` through Tor. HTTPS requires TLS 1.2 or
+   higher, verifies the server certificate and hostname, and closes the
+   connection if the handshake fails. Host-side `ntfy` alerts are optional
+   and documented separately.
 
 **Guarantees and limits:** the static topology plus runtime checks ensure no
 intended clearnet route from the SimpleX CLIs. A compromised host or container
