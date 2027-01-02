@@ -11,6 +11,12 @@ class LinkParserTests(unittest.TestCase):
         link = "https://smp4.simplex.im/g#72X2DR7TekQ4RP-5sUaH_wdRkBBR0NHbcCHS408Jpi8"
         self.assertEqual(p.extract_simplex_links("see " + link + " here"), [link])
 
+    def test_spaced_link_query_keeps_hyphens_and_stops_at_punctuation(self):
+        """The second pass must treat the hyphen as a literal."""
+        link = "https://smp.example/g#" + "A" * 43 + "?h=test-host"
+        spaced = link.replace("https://", "https ://")
+        self.assertEqual(p.extract_simplex_links(spaced + ",next"), [link])
+
     def test_personal_contact_link_ignored(self):
         """/a# personal contact links are never treated as joinable groups."""
         link = "https://203.0.113.7/a#tAKEesrXArisTK3ZrLzscwahWa_lhZ0Vus3k8dUUd_4"

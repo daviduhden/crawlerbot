@@ -114,7 +114,10 @@ the SimpleX bot command menu and listed by `/help` in all four bundled catalogs.
   links per message and 4,096 characters per link (its 65,536-character
   internal cap is not reachable through chat). Link tokens are
   validated/canonicalized; only joinable SimpleX group (`/g#`) and channel
-  (`/c#`/public-group) links are accepted.
+  (`/c#`/public-group) links are accepted. Shared cleanup trims repeated
+  `Added` and `Crawlersimplex` suffixes during canonicalization. An ampersand
+  preceding a query parameter is preserved when trimming protocol fragments
+  from a short link.
 - Queue behavior: a new link becomes a `pending` row and records a discovered
   `managed_links` entry (provenance `discovered`, unpublished, unknown role).
   Active queue cap is `MAX_PENDING_LINKS` (default 5,000 rows in

@@ -8,6 +8,10 @@ dashboard catalog (`community_search.py`, `community_model.py`,
 
 ## Query length and normalization
 
+The [`/add` command](commands.md#add-link-and-bare-links) and link submissions
+use separate cleanup rules. The search parser does not strip `Added` or
+`Crawlersimplex` suffixes from search terms.
+
 - Queries are sanitized by removing NUL bytes and truncating to
   `MAX_QUERY_LEN = 200` characters (`security_utils.py`).
 - Search text is Unicode-normalized with **NFKD** and lowercased for

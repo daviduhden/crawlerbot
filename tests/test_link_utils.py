@@ -66,6 +66,23 @@ class LinkUtilsTests(unittest.TestCase):
             ),
             "https://smp.example/g#abc",
         )
+        base = "https://smp.example/g#abc"
+        self.assertEqual(lu.clean_link(base + "Added" * 24), base)
+        self.assertEqual(
+            lu.canonicalize_link_for_storage(base + "aDdEdCRAWLERSIMPLEX" * 12), base
+        )
+        self.assertEqual(lu.clean_link(base + "(Found(Added"), base)
+        self.assertEqual(lu.clean_link(base + "42.Example"), base)
+
+    def test_short_link_tail_keeps_parameters(self):
+        for kind in ("g", "c"):
+            base = f"https://smp.example/{kind}#" + "A" * 43
+            for tail in ("?h=test-host", "&p=443", "&https=1"):
+                self.assertEqual(
+                    lu.trim_short_group_link_tail(base + tail), base + tail
+                )
+            for tail in ("&http", "&https://example.test", "simplex:/"):
+                self.assertEqual(lu.trim_short_group_link_tail(base + tail), base)
 
 
 if __name__ == "__main__":

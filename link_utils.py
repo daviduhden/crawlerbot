@@ -106,26 +106,39 @@ def trim_short_group_link_tail(link: str) -> str:
     _mtail = re.search(r"(/(?:g|c)#[A-Za-z0-9_-]{43})(.*)$", link, flags=re.IGNORECASE)
     if _mtail:
         tail = _mtail.group(2)
-        if tail.startswith(("+", "&")):
-            tail = tail[1:]
-        tail_low = tail.lower()
-        if tail_low.startswith(
-            ("http://", "https://", "simplex:/", "simplex/", "https")
+        # A leading ampersand can also introduce a real query parameter.
+        fragment = tail[1:] if tail.startswith(("+", "&")) else tail
+        fragment = fragment.lower()
+        if fragment in ("http", "https") or fragment.startswith(
+            ("http://", "https://", "simplex:", "simplex/")
         ):
-            tail = ""
-        link = link[: _mtail.start(2)] + tail
+            link = link[: _mtail.start(2)]
     return link
+
+
+def _strip_link_suffixes(link: str, *, include_crawler: bool = False) -> str:
+    """Scan fixed-size suffixes backwards and copy the retained prefix once."""
+    suffixes = ("added", "crawlersimplex") if include_crawler else ("added",)
+    end = len(link)
+    while end:
+        for suffix in suffixes:
+            start = end - len(suffix)
+            if start >= 0 and link[start:end].lower() == suffix:
+                end = start
+                break
+        else:
+            break
+    return link[:end]
 
 
 def clean_link(raw: str) -> str:
     """Remove whitespace/trailing garbage and normalize the protocol of a link."""
     link = re.sub(r"\s+", "", raw or "").strip()
     # Strip glued parenthesized suffixes like (Found, (Added, (Discovered.
-    open_paren = link.rfind("(")
-    if open_paren >= 0 and ")" not in link[open_paren:]:
+    open_paren = link.find("(", link.rfind(")") + 1)
+    if open_paren >= 0:
         link = link[:open_paren]
-    while link.lower().endswith("added"):
-        link = link[:-5].rstrip()
+    link = _strip_link_suffixes(link)
     # If a JSON-encoded groupLinkId is present, keep through its terminator.
     m_end = re.search(
         r"(%7D|})(?=[^/?#&=]*$|[A-Z][A-Za-z0-9_.-]*$)", link, flags=re.IGNORECASE
@@ -194,15 +207,7 @@ def canonicalize_link_for_storage(raw: str) -> str:
         return ""
     if any(ch in link for ch in ('"', "'", "`", ";", "|")):
         return ""
-    changed = True
-    while changed:
-        old = link
-        low = link.lower()
-        if low.endswith("crawlersimplex"):
-            link = link[: -len("Crawlersimplex")].rstrip()
-        while link.lower().endswith("added"):
-            link = link[:-5].rstrip()
-        changed = old != link
+    link = _strip_link_suffixes(link, include_crawler=True)
     try:
         u = urllib.parse.urlsplit(link)
         if (
