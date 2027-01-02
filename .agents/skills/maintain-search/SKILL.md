@@ -15,8 +15,9 @@ queries, or SQLite/PostgreSQL search parity.
    helpers; the web dashboard's admin `/api/groups` query currently has a
    separate match path and searches extra link/error fields, so keep parity
    deliberate rather than assuming identical behavior. Trim pasted link
-   suffixes with a decreasing index and fixed-size comparisons. Keep query
-   separators unless a glued protocol fragment is confirmed. Cover these
+   suffixes with a decreasing index and fixed-size comparisons. Strip mixed
+   markers before truncating prose, preserving complete fixed-length values.
+   Keep query separators unless a glued protocol fragment is confirmed. Cover these
    boundaries for both short link types in `tests/test_link_utils.py`.
 2. Preserve the supported boolean grammar: uppercase AND/OR/NOT,
    quotes/phrases, parentheses and grouping combined with

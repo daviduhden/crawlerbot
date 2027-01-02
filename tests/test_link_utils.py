@@ -74,6 +74,17 @@ class LinkUtilsTests(unittest.TestCase):
         self.assertEqual(lu.clean_link(base + "(Found(Added"), base)
         self.assertEqual(lu.clean_link(base + "42.Example"), base)
 
+    def test_short_link_values_ending_in_paste_markers(self):
+        for kind in ("g", "c"):
+            for suffix in ("Added", "Crawlersimplex"):
+                token = "A" * (43 - len(suffix)) + suffix
+                host = "B" * (56 - len(suffix)) + suffix
+                base = f"https://smp.example/{kind}#" + token
+                for link in (base, base + "?c=" + token, base + "?h=" + host):
+                    with self.subTest(link=link):
+                        self.assertEqual(lu.clean_link(link), link)
+                        self.assertEqual(lu.canonicalize_link_for_storage(link), link)
+
     def test_short_link_tail_keeps_parameters(self):
         for kind in ("g", "c"):
             base = f"https://smp.example/{kind}#" + "A" * 43

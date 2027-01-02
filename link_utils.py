@@ -116,9 +116,16 @@ def trim_short_group_link_tail(link: str) -> str:
     return link
 
 
-def _strip_link_suffixes(link: str, *, include_crawler: bool = False) -> str:
+def _strip_link_suffixes(link: str) -> str:
     """Scan fixed-size suffixes backwards and copy the retained prefix once."""
-    suffixes = ("added", "crawlersimplex") if include_crawler else ("added",)
+    # A complete short-link value can itself end in a paste marker.
+    if is_short_community_link(link) and re.search(
+        r"(?:(?:/[gc]#|[?&]c=)[A-Za-z0-9_-]{43}|[?&]h=[A-Za-z0-9_-]{56})$",
+        link,
+        flags=re.IGNORECASE | re.ASCII,
+    ):
+        return link
+    suffixes = ("added", "crawlersimplex")
     end = len(link)
     while end:
         for suffix in suffixes:
@@ -207,7 +214,7 @@ def canonicalize_link_for_storage(raw: str) -> str:
         return ""
     if any(ch in link for ch in ('"', "'", "`", ";", "|")):
         return ""
-    link = _strip_link_suffixes(link, include_crawler=True)
+    link = _strip_link_suffixes(link)
     try:
         u = urllib.parse.urlsplit(link)
         if (
