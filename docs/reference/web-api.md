@@ -50,7 +50,9 @@ Every request passes through the security middleware:
   bucket).
 - **Avatars and media:** use real directories for avatar and media roots.
   The dashboard accepts a single image basename and rejects symlinks at the
-  root or file. On Linux, keep `/proc/self/fd` available inside the web
+  root or file. Names use ASCII letters, digits, underscores, hyphens
+  and non-leading dots. Media names may also contain embedded spaces.
+  On Linux, keep `/proc/self/fd` available inside the web
   container. Streaming and byte-range requests use the open file descriptor
   so that renaming or replacing the image cannot redirect a pending response.
 - The server binds `WEBUI_HOST` (default `127.0.0.1`) and `WEBUI_PORT` (default

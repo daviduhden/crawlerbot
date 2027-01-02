@@ -138,6 +138,15 @@ class WebUiSecurityTests(unittest.TestCase):
                 for avatar in (False, True):
                     with self.subTest(name=name, avatar=avatar):
                         self.assertIsNone(web_ui._open_image(root, name, avatar=avatar))
+            for filename in ("unrecorded@name.png", " encoded.jpg", "ok image.jpg"):
+                (root / filename).write_bytes(b"fixture")
+                self.assertIsNone(web_ui._open_image(root, filename, avatar=True))
+                if filename != "ok image.jpg":
+                    self.assertIsNone(web_ui._open_image(root, filename))
+            (root / "Example image-cafe1234.JPEG").write_bytes(b"fixture")
+            media, _ = web_ui._open_image(root, "Example image-cafe1234.JPEG")
+            with media:
+                self.assertEqual(media.read(), b"fixture")
             image, info = web_ui._open_image(root, "ok.jpg", avatar=True)
             with image:
                 self.assertEqual(info.st_size, 5)

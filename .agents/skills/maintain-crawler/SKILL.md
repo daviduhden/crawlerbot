@@ -48,7 +48,10 @@ web request security, or runtime module packaging.
    auth-failure rate limits. No credentials in web, no CLI DB access, no
    external CDNs/trackers, no secret or private-content logging. Open avatar
    and media basenames relative to their directory descriptors without
-   following symlinks. Keep the checked regular file open until streaming
+   following symlinks. Match the filename alphabet used by the bot and
+   allow embedded spaces only in media. Reject unmatched names instead
+   of rewriting them to a different file.
+   Keep the checked regular file open until streaming
    finishes or fails. Cover renames, range reads and conditional requests
    with synthetic fixtures.
 6. Packaging sync: every local Python module imported at runtime must appear

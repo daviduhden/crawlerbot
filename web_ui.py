@@ -653,14 +653,13 @@ def _open_image(
     root: Path, filename: str, *, avatar: bool = False
 ) -> tuple[BinaryIO, os.stat_result] | None:
     """Open one regular image below a configured directory without following links."""
-    if (
-        not isinstance(filename, str)
-        or not 1 <= len(filename) <= 255
-        or filename.startswith(".")
-        or "\\" in filename
-        or any(ord(char) < 32 or ord(char) == 127 for char in filename)
-        or (avatar and not re.fullmatch(r"[A-Za-z0-9._-]{1,200}", filename))
-    ):
+    if not isinstance(filename, str):
+        return None
+    # Match the names emitted by the bot, including collision suffixes.
+    # Only received media can contain spaces. Never rewrite a requested name.
+    if not re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9._ -]{0,254}", filename):
+        return None
+    if avatar and (len(filename) > 200 or " " in filename):
         return None
     name = os.path.basename(filename)
     if name != filename or Path(name).suffix.lower() not in _IMAGE_TYPES:
